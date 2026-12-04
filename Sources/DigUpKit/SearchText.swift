@@ -114,6 +114,34 @@ public enum SearchText {
         return false
     }
 
+    /// `text` as sentences: split after the sentence-ending punctuation of Latin scripts and of Chinese, Japanese
+    /// and Korean (. ! ? ; 。 ! ? ; including their full-width forms), each keeping its terminator, and at newlines.
+    /// What sentence picking highlights: `ranges` are into the text as it's written. Fragments under a word join the
+    /// sentence before them (a closing quote or bracket isn't a sentence of its own).
+    public static func sentences(_ text: String) -> [Range<String.Index>] {
+        let enders: Set<Character> = [".", "!", "?", ";", "\n", "\r", "\u{3002}", "\u{FF01}", "\u{FF1F}", "\u{FF1B}"]
+        var sentences: [Range<String.Index>] = []
+        var start = text.startIndex
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(after: index)
+            if enders.contains(text[index]) {
+                // A run of enders is one break, as is the closing quote or bracket right after it.
+                var end = next
+                while end < text.endIndex, enders.contains(text[end]) { end = text.index(after: end) }
+                let close: Set<Character> = ["\u{201D}", "\u{2019}", "\u{FF09}", "\u{300B}", "\u{300D}", "\u{300F}", "\u{3011}", ")", "]", "}", "\""]
+                while end < text.endIndex, close.contains(text[end]) { end = text.index(after: end) }
+                sentences.append(start..<end)
+                start = end
+                index = end
+            } else {
+                index = next
+            }
+        }
+        if start < text.endIndex { sentences.append(start..<text.endIndex) }
+        return sentences
+    }
+
     /// Where `word` is in `text` as keyword search would find it (normalized, ignoring case and accents), as ranges of
     /// the text as it's written: whole words, and for a word of a language that attaches endings, the whole word it
     /// starts ("কুমির" marks all of "কুমিরের"). For marking matches on what's shown (it never splits a letter from its

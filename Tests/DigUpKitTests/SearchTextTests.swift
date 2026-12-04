@@ -204,6 +204,20 @@ import Testing
 }
 
 extension SearchTextTests {
+    @Test func textSplitsIntoSentences() {
+        let text = "第一句。第二句!还一句?末尾没有标点"
+        let parts = SearchText.sentences(text).map { String(text[$0]) }
+        #expect(parts == ["第一句。", "第二句!", "还一句?", "末尾没有标点"])
+    }
+
+    @Test func closingQuotesStayWithTheirSentence() {
+        let text = "He said \u{201C}hi.\u{201D} Then left.\n\nNext para."
+        let parts = SearchText.sentences(text).map { String(text[$0]) }
+        #expect(parts == ["He said \u{201C}hi.\u{201D}", " Then left.\n\n", "Next para."])
+    }
+}
+
+extension SearchTextTests {
     @Test func aPhrasePrefixGoesOutsideTheQuotes() {
         // Inside the quotes FTS5's tokenizer drops the star and the search requires the exact token.
         #expect(Searcher.patterns(["预算20"], prefixLast: true) == ["\"预 算 20\"*"])

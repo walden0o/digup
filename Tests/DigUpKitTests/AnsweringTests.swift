@@ -33,6 +33,15 @@ import Testing
         #expect(sources[0].text.hasSuffix("…"))
     }
 
+    @Test func longPassagesKeepWhatTheSearchFound() {
+        let ocr = String(repeating: "x", count: 3000) + " total due 42 " + String(repeating: "y", count: 3000)
+        let passage = Answering.window(of: ocr, room: 100, around: "… «total» due 42 …")
+        #expect(passage.contains("total due 42"))
+        #expect(passage.hasPrefix("…") && passage.hasSuffix("…"))
+        #expect(Answering.window(of: ocr, room: 100, around: nil) == String(repeating: "x", count: 100) + "…")
+        #expect(Answering.window(of: "short", room: 100, around: "«total»") == "short")
+    }
+
     @Test func titlesNameThePlace() {
         let page = Answering.sources(from: [hit(1, .page, path: "/x/report.pdf", loc: 3)]) { _ in "t" }
         #expect(page[0].title == "report.pdf, p. 3")

@@ -90,7 +90,11 @@ public enum Answering {
             let context = String(excerpt[excerpt.index(after: open)...].filter { $0 != "«" && $0 != "»" }
                 .prefix { $0 != "…" }.prefix(24))
             let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
-            if let found = text.range(of: context, options: options) ?? text.range(of: word, options: options) {
+            // The excerpt folds line breaks into spaces: any run of white space in the text matches one.
+            let pattern = context.split(whereSeparator: \.isWhitespace)
+                .map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "\\s+")
+            if let found = text.range(of: pattern, options: [.regularExpression, .caseInsensitive])
+                ?? text.range(of: word, options: options) {
                 start = text.index(found.lowerBound, offsetBy: -room / 4, limitedBy: text.startIndex) ?? text.startIndex
             }
         }

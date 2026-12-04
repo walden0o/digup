@@ -44,6 +44,8 @@ import Testing
         #expect(Answering.window(of: tail, room: 100, around: "«total» due").count == 101)
         let sub = "subtotal 7 " + String(repeating: "x", count: 3000) + " total due 42 " + String(repeating: "y", count: 300)
         #expect(Answering.window(of: sub, room: 100, around: "… «total» due 42 …").contains("total due 42"))
+        let lines = "total\ndue 42 " + String(repeating: "x", count: 3000) + " total due 7 " + String(repeating: "y", count: 300)
+        #expect(Answering.window(of: lines, room: 100, around: "«total» due 42").contains("total\ndue 42"))
     }
 
     @Test func titlesNameThePlace() {

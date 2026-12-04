@@ -163,25 +163,38 @@ public enum SearchText {
         }
         let firstIsWordEdge = needle.first.map(latinWord) ?? false
         let lastIsWordEdge = needle.last.map(latinWord) ?? false
-        var found: [Range<String.Index>] = []
-        var searchRange = NSRange(location: 0, length: haystack.length)
-        while found.count < 500 {
-            let hit = haystack.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive], range: searchRange)
-            guard hit.location != NSNotFound else { break }
-            searchRange = NSRange(location: hit.upperBound, length: haystack.length - hit.upperBound)
-            guard var range = folded.original(hit) else { continue }
-            if firstIsWordEdge, range.lowerBound > text.startIndex,
-               latinWord(text[text.index(before: range.lowerBound)]) {
-                continue
+        func scan(extend: Bool) -> [Range<String.Index>] {
+            var found: [Range<String.Index>] = []
+            var searchRange = NSRange(location: 0, length: haystack.length)
+            while found.count < 500 {
+                let hit = haystack.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive],
+                                         range: searchRange)
+                guard hit.location != NSNotFound else { break }
+                searchRange = NSRange(location: hit.upperBound, length: haystack.length - hit.upperBound)
+                guard var range = folded.original(hit) else { continue }
+                if firstIsWordEdge, range.lowerBound > text.startIndex,
+                   latinWord(text[text.index(before: range.lowerBound)]) {
+                    continue
+                }
+                if lastIsWordEdge, range.upperBound < text.endIndex, latinWord(text[range.upperBound]) {
+                    guard extend else { continue }
+                    var end = range.upperBound
+                    while end < text.endIndex, isWordCharacter(text[end]) { end = text.index(after: end) }
+                    range = range.lowerBound..<end
+                }
+                if let last = found.last, last.overlaps(range) { continue }
+                found.append(range)
             }
-            if lastIsWordEdge, range.upperBound < text.endIndex, latinWord(text[range.upperBound]) {
-                guard prefix else { continue }
-                var end = range.upperBound
-                while end < text.endIndex, isWordCharacter(text[end]) { end = text.index(after: end) }
-                range = range.lowerBound..<end
-            }
-            if let last = found.last, last.overlaps(range) { continue }
-            found.append(range)
+            return found
+        }
+        let found = scan(extend: prefix)
+        // Marking is for hits the search already found: when strict matching sees nothing, the hit came from
+        // stemming or the type-ahead prefix (清除cookie hits 清除cookies), so mark the word as the start of the
+        // longer one rather than open the preview at the top with nothing marked. Letters only: digits don't
+        // inflect, and 预算20 is genuinely not in 预算2024.
+        if found.isEmpty, !prefix, let last = needle.last, lastIsWordEdge,
+           CharacterSet.letters.contains(last.unicodeScalars.first!) {
+            return scan(extend: true)
         }
         return found
     }

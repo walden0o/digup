@@ -92,7 +92,7 @@ final class AskState {
         Task {
             let found = await engine.answerSources(for: code ?? question, code: code != nil)
             guard current == generation else { return }
-            sources = found.map { Source(source: $0.source, row: ResultRow($0.hit, terms: Searcher.terms(code ?? question),
+            sources = found.map { Source(source: $0.source, row: ResultRow($0.hit, terms: Answering.landmarks(in: $0.source.text) + Searcher.terms(code ?? question),
                                                                           query: code ?? question)) }
             guard !found.isEmpty else { return phase = .nothing }
             phase = .answering

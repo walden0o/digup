@@ -102,6 +102,17 @@ public enum Answering {
         case cite(Int)
     }
 
+    /// Phrases of a passage, longest first, for `Landmark` to find its page by: what a source quotes is on its page,
+    /// whatever the question's words were (and Chinese words are too short for it).
+    public static func landmarks(in text: String, limit: Int = 5) -> [String] {
+        let breaks = CharacterSet.punctuationCharacters.union(.symbols).union(.newlines)
+        let phrases = text.components(separatedBy: breaks)
+            .map { String($0.trimmingCharacters(in: .whitespaces).prefix(12)).trimmingCharacters(in: .whitespaces) }
+            .filter { $0.count >= 4 }
+        var seen = Set<String>()
+        return Array(phrases.filter { seen.insert($0).inserted }.sorted { $0.count > $1.count }.prefix(limit))
+    }
+
     /// The answer split at its citations: "[1]", "[1, 2]", "[1][2]", "【1】", "[1、2]". Numbers outside
     /// 1...`count` (the model making one up) stay text, as does anything else in brackets.
     public static func parts(of answer: String, count: Int) -> [Part] {

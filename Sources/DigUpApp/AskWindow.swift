@@ -216,7 +216,9 @@ struct AskView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        if state.answer.isEmpty {
+                        if state.answer.isEmpty, !state.busy {
+                            Text("Stopped before the answer began.").foregroundStyle(.secondary)
+                        } else if state.answer.isEmpty {
                             HStack(spacing: 8) {
                                 ProgressView().controlSize(.small)
                                 Text(state.phase == .searching ? "Finding passages…" : "Writing the answer…")

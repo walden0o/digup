@@ -228,11 +228,16 @@ extension SearchTextTests {
         // 预算20 is not in 预算2024 (the token is 2024) yet is in 预算20万 (万 is a token of its own).
         #expect(SearchText.matches(of: "预算20", in: "预算2024年").isEmpty)
         #expect(SearchText.matches(of: "预算20", in: "预算20万元").count == 1)
-        // Marking tolerates inflections the search matched by stemming: nothing strict, so the word
-        // is marked as the start of the longer one. Strict matches win when they exist.
-        #expect(SearchText.matches(of: "清除cookie", in: "如何清除cookies呢").count == 1)
-        #expect(SearchText.matches(of: "cat", in: "category").count == 1)   // nothing strict: mark the prefix
-        #expect(SearchText.matches(of: "cat", in: "cat category").count == 1)   // the strict one, not both
+        // Marking tolerates inflections of mixed words the search matched by stemming: nothing strict,
+        // so the word is marked as the start of the longer one -- ending before the next ideograph,
+        // which is a token of its own, not part of the inflection.
+        let inflected = "如何清除cookies呢"
+        let marked = SearchText.matches(of: "清除cookie", in: inflected)
+        #expect(marked.count == 1)
+        #expect(marked.first.map { String(inflected[$0]) } == "清除cookies")
+        // Words without ideographs stay strict: cat is not marked in category (upstream behavior).
+        #expect(SearchText.matches(of: "cat", in: "category").isEmpty)
+        #expect(SearchText.matches(of: "cat", in: "cat category").count == 1)
     }
 }
 

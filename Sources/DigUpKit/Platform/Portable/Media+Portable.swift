@@ -69,6 +69,33 @@ extension MediaInfo {
     }
 }
 
+/// A music file's tags as searchable words: artist, title, album, genre. nil when it has none.
+enum MusicTags {
+    static func of(_ url: URL) -> String? {
+        // The format's tags, plus the audio stream's (Ogg keeps them there). Other streams are left out: a cover
+        // art stream's tags describe the picture, not the song.
+        var text = (try? FFmpeg.output(FFmpeg.ffprobe,
+                                       ["-v", "error", "-show_entries", "format_tags", "-of",
+                                        "default=noprint_wrappers=1", url.path])) ?? ""
+        text += (try? FFmpeg.output(FFmpeg.ffprobe,
+                                    ["-v", "error", "-select_streams", "a", "-show_entries", "stream_tags", "-of",
+                                     "default=noprint_wrappers=1", url.path])) ?? ""
+        guard !text.isEmpty else { return nil }
+        var parts: [String] = []
+        for line in text.split(separator: "\n") {
+            // "TAG:artist=…" — the tags people search by, not the encoder's bookkeeping.
+            guard let equals = line.firstIndex(of: "=") else { continue }
+            let key = line[..<equals].lowercased()
+            guard ["tag:artist", "tag:title", "tag:album", "tag:genre", "tag:album_artist"].contains(key) else {
+                continue
+            }
+            let value = String(line[line.index(after: equals)...]).trimmingCharacters(in: .whitespaces)
+            if !value.isEmpty, !parts.contains(value) { parts.append(value) }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+}
+
 extension Estimator {
     static func duration(of path: String) -> Double {
         MediaInfo.duration(of: URL(fileURLWithPath: path)) ?? 0

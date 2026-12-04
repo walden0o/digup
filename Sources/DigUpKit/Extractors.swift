@@ -52,11 +52,33 @@ enum DocExtractor {
     /// (`OfficeText`).
     static func text(of url: URL) throws -> String {
         let ext = url.pathExtension.lowercased()
-        switch ext {
-        case "docx", "doc", "odt", "rtf": return try richText(of: url, type: ext)
-        case "xlsx", "pptx", "ods", "odp": return try OfficeText.text(of: url, type: ext)
-        case "html", "htm": return plainText(fromHTML: try readText(url))
-        default: return try readText(url)
+        // Legacy binary Office has no direct reader anywhere; LibreOffice is the only way in.
+        if ["xls", "ppt"].contains(ext) {
+            if let modern = LibreOffice.modernized(url) {
+                defer { try? FileManager.default.removeItem(at: modern.deletingLastPathComponent()) }
+                // A workbook whose sheet XML passes the zip readers' cap can't be read whole; the plain-text
+                // conversion (first sheet only) still beats nothing.
+                if let text = try? OfficeText.text(of: modern, type: modern.pathExtension.lowercased()) { return text }
+                if let text = LibreOffice.text(of: url) { return text }
+            }
+            if LibreOffice.soffice != nil {
+                // Installed but couldn't convert it: that's the file's fault, and retries won't change it.
+                throw ExtractError.unreadable("legacy Office (.\(ext)) couldn't be converted")
+            }
+            throw ExtractError.unreadable("legacy Office (.\(ext)) needs LibreOffice installed to be read")
+        }
+        do {
+            switch ext {
+            case "docx", "doc", "odt", "rtf": return try richText(of: url, type: ext)
+            case "xlsx", "pptx", "ods", "odp": return try OfficeText.text(of: url, type: ext)
+            case "html", "htm": return plainText(fromHTML: try readText(url))
+            default: return try readText(url)
+            }
+        } catch {
+            // What the direct readers can't read, an installed LibreOffice often can (a damaged zip, a writer's
+            // dialect of the format); without one the original error stands.
+            if let text = LibreOffice.text(of: url), !text.isEmpty { return text }
+            throw error
         }
     }
 

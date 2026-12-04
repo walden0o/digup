@@ -489,10 +489,10 @@ struct SearchWindowView: View {
                 .lineLimit(1)
                 .help("Folders and indexing")
             Spacer()
-            if search.hasResults, !search.query.isEmpty {
-                Text(model.resultsCaveat ?? resultCount).lineLimit(1)
-            } else if let source = search.similarSource, search.hasResults {
+            if let source = search.similarSource, search.hasResults {
                 Text("Similar to \(source)").lineLimit(1)
+            } else if search.hasResults, !search.query.isEmpty {
+                Text(model.resultsCaveat ?? resultCount).lineLimit(1)
             }
             if let version = model.updateAvailable {
                 Button {

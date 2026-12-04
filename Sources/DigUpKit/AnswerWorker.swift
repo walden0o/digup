@@ -10,6 +10,13 @@ public final class AnswerWorker: @unchecked Sendable {
         public let promptTokens: Int
         public let seconds: Double
         public let cancelled: Bool
+
+        public init(tokens: Int = 0, promptTokens: Int = 0, seconds: Double = 0, cancelled: Bool) {
+            self.tokens = tokens
+            self.promptTokens = promptTokens
+            self.seconds = seconds
+            self.cancelled = cancelled
+        }
     }
 
     public private(set) var loadSeconds: Double = 0
@@ -47,12 +54,15 @@ public final class AnswerWorker: @unchecked Sendable {
 
     deinit { close() }
 
-    /// Writes the answer to `messages`, handing out its text as it comes.
-    public func answer(_ messages: [ChatMessage], maxTokens: Int = 1024, onText: (String) -> Void) throws -> Done {
+    /// Writes the answer to `messages`, handing out its text as it comes. `stopped` is asked once the request is
+    /// out: a stop that came before it (which the worker forgets when an answer starts) is sent again.
+    public func answer(_ messages: [ChatMessage], maxTokens: Int = 1024, stopped: () -> Bool = { false },
+                       onText: (String) -> Void) throws -> Done {
         let id = nextID
         nextID += 1
         try write(["id": id, "op": "answer", "max_tokens": maxTokens,
                    "messages": messages.map { ["role": $0.role, "content": $0.content] }])
+        if stopped() { cancel() }
         while true {
             let reply = try readLine()
             guard reply["id"] as? Int == id else { continue }

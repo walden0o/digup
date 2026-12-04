@@ -113,10 +113,17 @@ final class AskState {
         }
     }
 
-    /// Stops the answer being written (Stop, or the window closing).
+    /// Stops the answer being written, or the passages being found (Stop, or the window closing).
     func stop() {
-        guard busy else { return }
-        app.answerer.cancel()
+        switch phase {
+        case .searching:
+            generation += 1
+            phase = .idle
+        case .answering:
+            app.answerer.cancel()
+        default:
+            break
+        }
     }
 
     /// A citation: its passage picked out in the list, its file opened at the passage's page.

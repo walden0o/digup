@@ -16,6 +16,7 @@ nonisolated final class Answerer: @unchecked Sendable {
     // Any thread, under `lock`: the worker (also for `cancel`, which mustn't wait for the queue)
     private let lock = NSLock()
     private var worker: AnswerWorker?
+    private var stopped = false   // Stop came for the answer asked for last (while its model was loading, say)
 
     init(settings: AppSettings) {
         modelsDirectory = settings.modelsDirectory
@@ -35,13 +36,16 @@ nonisolated final class Answerer: @unchecked Sendable {
 
     /// Answers `messages`, `onText` getting the text as it comes (on the answer queue).
     func answer(_ messages: [ChatMessage], onText: @escaping @Sendable (String) -> Void) async throws -> AnswerWorker.Done {
-        try await withCheckedThrowingContinuation { continuation in
+        lock.withLock { stopped = false }
+        return try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
                 idleExit?.cancel()
                 defer { scheduleIdleExit() }
                 do {
                     let worker = try runningWorker()
-                    continuation.resume(returning: try worker.answer(messages, onText: onText))
+                    let stopped = { self.lock.withLock { self.stopped } }
+                    guard !stopped() else { return continuation.resume(returning: AnswerWorker.Done(cancelled: true)) }
+                    continuation.resume(returning: try worker.answer(messages, stopped: stopped, onText: onText))
                 } catch {
                     log("answerer: \(error)")
                     stopWorker()   // the next question starts a new one
@@ -51,9 +55,12 @@ nonisolated final class Answerer: @unchecked Sendable {
         }
     }
 
-    /// Stops the answer being written.
+    /// Stops the answer being written, or about to be (its model still loading).
     func cancel() {
-        lock.withLock { self.worker }?.cancel()
+        lock.withLock { () -> AnswerWorker? in
+            stopped = true
+            return self.worker
+        }?.cancel()
     }
 
     /// Quits the worker now (the app is quitting).

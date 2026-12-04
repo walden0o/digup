@@ -11,6 +11,13 @@ import Testing
         #expect(SearchText.hasProse("Buy milk, eggs and bread tomorrow"))
         #expect(!SearchText.hasProse("Meeting at 3"))
         #expect(!SearchText.hasProse("12 34 56 78 90"))
+        // Chinese, Japanese and Korean don't separate words with spaces: a sentence is one long whitespace-delimited
+        // token, so each ideograph counts as a word of its own.
+        #expect(SearchText.hasProse("租户不得在公寓内饲养宠物,包括猫和狗。"))
+        #expect(SearchText.hasProse("ピザの生地は強力粉500グラム"))
+        #expect(SearchText.hasProse("회의에서 예산을 논의했다"))
+        #expect(!SearchText.hasProse("猫和狗"))
+        #expect(SearchText.hasProse("Q4 预算增加20%"))
     }
 
     let folder: URL = {

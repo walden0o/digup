@@ -13,14 +13,24 @@ public enum ModelFiles {
     public static let repository = "ggml-org/embeddinggemma-2-GGUF"
     public static let revision = "bfcd298762cc34d0357ece5ebdd31791a3a374d8"
 
+    /// Where the model files come from. The `DIGUP_HF_ENDPOINT` environment variable wins, then the `hfEndpoint`
+    /// default (settable with `defaults write`), then huggingface.co itself. Networks that can't reach Hugging Face
+    /// can point this at a mirror that serves the same `/resolve/` URLs, e.g. `https://hf-mirror.com`.
+    public static var endpoint: String {
+        let environment = ProcessInfo.processInfo.environment
+        if let value = environment["DIGUP_HF_ENDPOINT"], !value.isEmpty { return value }
+        if let value = UserDefaults.standard.string(forKey: "hfEndpoint"), !value.isEmpty { return value }
+        return "https://huggingface.co"
+    }
+
     public struct File: Sendable, Equatable {
         public let name: String
         public let bytes: Int64
         public let sha256: String
 
-        /// Hugging Face's address for this file at the pinned revision (it redirects to a CDN that takes HTTP ranges).
+        /// The endpoint's address for this file at the pinned revision (it redirects to a CDN that takes HTTP ranges).
         public var url: URL {
-            URL(string: "https://huggingface.co/\(ModelFiles.repository)/resolve/\(ModelFiles.revision)/\(name)")!
+            URL(string: "\(ModelFiles.endpoint)/\(ModelFiles.repository)/resolve/\(ModelFiles.revision)/\(name)")!
         }
     }
 

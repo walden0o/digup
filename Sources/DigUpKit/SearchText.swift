@@ -45,12 +45,26 @@ public enum SearchText {
     /// Enough prose for a vector: `hasWords`, and at least four words with a letter in them. A stub (`DEBUG=true`,
     /// `root = true`, a two-line .gitignore) passes the letters test and then wins generic queries on meaning alone,
     /// since text that short collapses toward the model's generic centre; its words are still found by keyword.
+    /// Words are whitespace-separated, except that every ideograph counts as a word of its own: Chinese, Japanese
+    /// and Korean don't separate words with spaces, so a sentence of theirs is otherwise one long "word" and prose
+    /// in them never qualified at all.
     public static func hasProse(_ text: String) -> Bool {
         guard hasWords(text) else { return false }
         var words = 0
-        for word in text.split(whereSeparator: \.isWhitespace) where word.unicodeScalars.contains(where: CharacterSet.letters.contains) {
-            words += 1
-            if words >= 4 { return true }
+        for word in text.split(whereSeparator: \.isWhitespace) {
+            var letters = false
+            for scalar in word.unicodeScalars {
+                if Script.ideographic(scalar.value) {
+                    words += 1
+                    if words >= 4 { return true }
+                } else if CharacterSet.letters.contains(scalar) {
+                    letters = true
+                }
+            }
+            if letters {
+                words += 1
+                if words >= 4 { return true }
+            }
         }
         return false
     }
@@ -172,6 +186,21 @@ public enum Landmark {
 enum Script {
     static let indic: ClosedRange<UInt32> = 0x0900...0x0DFF
     static let arabic: ClosedRange<UInt32> = 0x0600...0x06FF
+
+    /// CJK ideographs, Japanese kana and Korean hangul syllables: the letters of languages written without spaces
+    /// between words, each of which carries a word's worth of meaning on its own.
+    static func ideographic(_ scalar: UInt32) -> Bool {
+        switch scalar {
+        case 0x3040...0x30FF,  // hiragana, katakana
+             0x3400...0x4DBF,  // CJK extension A
+             0x4E00...0x9FFF,  // CJK unified ideographs
+             0xAC00...0xD7AF,  // hangul syllables
+             0xF900...0xFAFF:  // CJK compatibility ideographs
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 /// What's wrong with the text PDFKit read from a page, when the page's text layer can't be used as it is.

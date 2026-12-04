@@ -41,7 +41,7 @@ struct ResultRow: Identifiable, Equatable {
         locEnd = hit.locEnd
         focus = hit.focus
         excerpt = hit.excerpt.flatMap { $0.isEmpty ? nil : $0 }
-        matchedMeaning = (hit.z ?? 0) >= 2
+        matchedMeaning = (hit.z ?? 0) >= hit.gate
         matchedWords = hit.keywordRank != nil
         modified = Date(timeIntervalSince1970: hit.modified)
         size = hit.size

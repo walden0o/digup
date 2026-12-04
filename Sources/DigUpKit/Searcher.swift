@@ -444,6 +444,19 @@ public final class Searcher {
         return text
     }
 
+    /// The text to answer from at a segment: its own (`text(ofSegment:)`), or for a screenshot's image the OCR
+    /// text of the same file.
+    public func passage(ofSegment id: Int64) throws -> String? {
+        if let text = try text(ofSegment: id) { return text }
+        var text: String?
+        try store.db.query("""
+            SELECT coalesce(f.original, f.body) FROM segments i
+            JOIN segments o ON o.file = i.file AND o.kind = 'ocr' JOIN fts f ON f.rowid = o.id
+            WHERE i.id = ? AND i.kind = 'image' ORDER BY o.id LIMIT 1
+            """, [.int(id)]) { text = $0.text(0) }
+        return text
+    }
+
     /// (The Windows and Linux app's previews keep the same list in shell/ui/results.js.)
     static let stopwords: Set<String> = [
         "a", "an", "the", "of", "in", "on", "at", "to", "for", "with", "and", "or", "my", "me", "that", "this",

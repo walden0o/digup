@@ -15,12 +15,21 @@ public enum ModelFiles {
 
     /// Where the model files come from. The `DIGUP_HF_ENDPOINT` environment variable wins, then the `hfEndpoint`
     /// default (settable with `defaults write`), then huggingface.co itself. Networks that can't reach Hugging Face
-    /// can point this at a mirror that serves the same `/resolve/` URLs, e.g. `https://hf-mirror.com`.
+    /// can point this at a mirror that serves the same `/resolve/` URLs, e.g. `https://hf-mirror.com`. A value that
+    /// doesn't make a valid URL is ignored: a typo in settings must never crash the download.
     public static var endpoint: String {
         let environment = ProcessInfo.processInfo.environment
-        if let value = environment["DIGUP_HF_ENDPOINT"], !value.isEmpty { return value }
-        if let value = UserDefaults.standard.string(forKey: "hfEndpoint"), !value.isEmpty { return value }
+        for value in [environment["DIGUP_HF_ENDPOINT"], UserDefaults.standard.string(forKey: "hfEndpoint")] {
+            if let value, validEndpoint(value) != nil { return value }
+        }
         return "https://huggingface.co"
+    }
+
+    /// `value` when a file URL can be built on it, else nil (a space or control character in the host, say).
+    static func validEndpoint(_ value: String) -> String? {
+        guard !value.isEmpty,
+              URL(string: "\(value)/\(repository)/resolve/\(revision)/embeddinggemma-2-Q8_0.gguf") != nil else { return nil }
+        return value
     }
 
     public struct File: Sendable, Equatable {

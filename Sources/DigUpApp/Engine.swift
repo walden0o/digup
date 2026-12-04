@@ -910,11 +910,26 @@ nonisolated final class Engine: @unchecked Sendable {
         }
     }
 
-    /// The index's files grouped by meaning, for the Explore window (see `Searcher.clusters`).
+    /// The index's files grouped by meaning, for the Explore window (see `Searcher.clusters`). Filtered like search:
+    /// a cluster of files on an unplugged drive or in an excluded folder would only frustrate clicking.
     func explore() async -> [FileCluster] {
         await withCheckedContinuation { continuation in
             searchQueue.async { [self] in
-                continuation.resume(returning: searcher?.clusters() ?? [])
+                guard let searcher else { return continuation.resume(returning: []) }
+                let clusters = searcher.clusters()
+                let (chosen, excluded, types): ([URL], [URL], Set<String>) = lock.withLock {
+                    (self.roots, self.excluded, Set(self.excludedTypes))
+                }
+                let folders = chosen.map(\.path), skipped = excluded.map(\.path)
+                let visible: (String) -> Bool = { path in
+                    FolderSelection.isSearched(path, folders: folders, skipped: skipped)
+                        && !types.contains((path as NSString).pathExtension.lowercased())
+                        && FileManager.default.fileExists(atPath: path)
+                }
+                continuation.resume(returning: clusters.compactMap { cluster in
+                    let files = cluster.files.filter(visible)
+                    return files.isEmpty ? nil : FileCluster(center: files.first ?? cluster.center, files: files)
+                })
             }
         }
     }

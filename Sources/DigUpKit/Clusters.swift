@@ -5,6 +5,11 @@ import Foundation
 public struct FileCluster {
     public let center: String
     public let files: [String]
+
+    public init(center: String, files: [String]) {
+        self.center = center
+        self.files = files
+    }
 }
 
 extension Searcher {
@@ -13,6 +18,7 @@ extension Searcher {
     ///
     /// k is sqrt(n/2) clamped to 2...12 (a common rule of thumb): clusters stay a browsable count as n grows.
     public func clusters(minimumFiles: Int = 4) -> [FileCluster] {
+        if !vectorsLoaded { try? reload() }
         guard vectorsLoaded, let matrix else { return [] }
         // Per-file mean of its rows, renormalized: what the file is about, however many pieces it was read in.
         var sums = [Int64: [Float]](), counts = [Int64: Int]()

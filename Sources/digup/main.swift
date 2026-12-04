@@ -402,13 +402,11 @@ func explore(_ args: Arguments) throws {
     let searcher = try Searcher(store: store)
     let clusters = searcher.clusters()
     if args.flags.contains("--json") {
-        print("[")
-        for (i, cluster) in clusters.enumerated() {
-            let quote = { (s: String) in "\"" + s.replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
-            let files = cluster.files.map(quote).joined(separator: ", ")
-            print("  {\"center\": \(quote(cluster.center)), \"files\": [\(files)]}\(i == clusters.count - 1 ? "" : ",")")
+        let object = clusters.map { ["center": $0.center, "files": $0.files] }
+        if let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]),
+           let json = String(data: data, encoding: .utf8) {
+            print(json)
         }
-        print("]")
         return
     }
     if clusters.isEmpty {

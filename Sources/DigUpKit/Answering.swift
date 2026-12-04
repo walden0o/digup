@@ -70,13 +70,27 @@ public enum Answering {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !raw.isEmpty else { continue }
             let room = min(maxCharacters, totalCharacters - used)
-            let passage = raw.count > room ? String(raw.prefix(room)) + "…" : raw
+            let passage = window(of: raw, room: room, around: hit.excerpt)
             guard seen.insert(passage).inserted else { continue }
             used += passage.count
             sources.append(AnswerSource(number: sources.count + 1, path: hit.path, kind: hit.kind, segment: hit.segment,
                                         segmentID: hit.segmentID, loc: hit.loc, locEnd: hit.locEnd, text: passage))
         }
         return sources
+    }
+
+    /// `text`, or `room` characters of it: from where the excerpt's first matched word («word») is, so a long
+    /// screenshot's OCR text keeps what the search found in it, else from the start.
+    static func window(of text: String, room: Int, around excerpt: String?) -> String {
+        guard text.count > room else { return text }
+        var start = text.startIndex
+        if let excerpt, let open = excerpt.firstIndex(of: "«"), let close = excerpt[open...].firstIndex(of: "»"),
+           case let word = excerpt[excerpt.index(after: open)..<close], !word.isEmpty,
+           let found = text.range(of: word, options: [.caseInsensitive, .diacriticInsensitive]) {
+            start = text.index(found.lowerBound, offsetBy: -room / 4, limitedBy: text.startIndex) ?? text.startIndex
+        }
+        let end = text.index(start, offsetBy: room, limitedBy: text.endIndex) ?? text.endIndex
+        return (start > text.startIndex ? "…" : "") + text[start..<end] + (end < text.endIndex ? "…" : "")
     }
 
     static let system = """

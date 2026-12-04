@@ -331,7 +331,8 @@ public final class IndexStore {
             try db.run("UPDATE files SET path = ? WHERE id = ?", [.text(path), .int(id)])
             try db.run("""
                 UPDATE fts SET name = ?, body = ? WHERE rowid IN (SELECT id FROM segments WHERE file = ? AND kind = 'name')
-                """, [.text(SearchText.normalized(Self.nameText(path))), .text(SearchText.normalized(Self.folderText(path))),
+                """, [.text(SearchText.segmented(SearchText.normalized(Self.nameText(path)))),
+                      .text(SearchText.segmented(SearchText.normalized(Self.folderText(path)))),
                       .int(id)])
         }
     }

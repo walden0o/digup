@@ -72,9 +72,15 @@ extension MediaInfo {
 /// A music file's tags as searchable words: artist, title, album, genre. nil when it has none.
 enum MusicTags {
     static func of(_ url: URL) -> String? {
-        guard let text = try? FFmpeg.output(FFmpeg.ffprobe,
-                                            ["-v", "error", "-show_entries", "format_tags:stream_tags", "-of",
-                                             "default=noprint_wrappers=1", url.path]) else { return nil }
+        // The format's tags, plus the audio stream's (Ogg keeps them there). Other streams are left out: a cover
+        // art stream's tags describe the picture, not the song.
+        var text = (try? FFmpeg.output(FFmpeg.ffprobe,
+                                       ["-v", "error", "-show_entries", "format_tags", "-of",
+                                        "default=noprint_wrappers=1", url.path])) ?? ""
+        text += (try? FFmpeg.output(FFmpeg.ffprobe,
+                                    ["-v", "error", "-select_streams", "a", "-show_entries", "stream_tags", "-of",
+                                     "default=noprint_wrappers=1", url.path])) ?? ""
+        guard !text.isEmpty else { return nil }
         var parts: [String] = []
         for line in text.split(separator: "\n") {
             // "TAG:artist=…" — the tags people search by, not the encoder's bookkeeping.

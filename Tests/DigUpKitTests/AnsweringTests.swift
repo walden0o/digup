@@ -40,6 +40,10 @@ import Testing
         #expect(passage.hasPrefix("…") && passage.hasSuffix("…"))
         #expect(Answering.window(of: ocr, room: 100, around: nil) == String(repeating: "x", count: 100) + "…")
         #expect(Answering.window(of: "short", room: 100, around: "«total»") == "short")
+        let tail = String(repeating: "x", count: 3000) + " total due 42"
+        #expect(Answering.window(of: tail, room: 100, around: "«total» due").count == 101)
+        let sub = "subtotal 7 " + String(repeating: "x", count: 3000) + " total due 42 " + String(repeating: "y", count: 300)
+        #expect(Answering.window(of: sub, room: 100, around: "… «total» due 42 …").contains("total due 42"))
     }
 
     @Test func titlesNameThePlace() {

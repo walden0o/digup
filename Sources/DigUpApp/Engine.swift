@@ -889,6 +889,14 @@ nonisolated final class Engine: @unchecked Sendable {
                     return continuation.resume(returning: [])
                 }
                 let hits = (try? index.similar(toFile: id, limit: limit)) ?? []
+                // Filtered like the search it came from: code by the code roots, documents by the folders' rules.
+                if code {
+                    let (roots, skipped) = lock.withLock { (self.codeRoots.map(\.path), self.codeExcluded.map(\.path)) }
+                    return continuation.resume(returning: hits.filter { hit in
+                        FolderSelection.isSearched(hit.path, folders: roots, skipped: skipped)
+                            && FileManager.default.fileExists(atPath: hit.path)
+                    })
+                }
                 let (chosen, excluded, types): ([URL], [URL], Set<String>) = lock.withLock {
                     (self.roots, self.excluded, Set(self.excludedTypes))
                 }

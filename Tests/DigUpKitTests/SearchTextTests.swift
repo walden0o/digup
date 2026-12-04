@@ -202,3 +202,12 @@ import Testing
         #expect(PageTextProblem.check(bullets) == nil)
     }
 }
+
+extension SearchTextTests {
+    @Test func aPhrasePrefixGoesOutsideTheQuotes() {
+        // Inside the quotes FTS5's tokenizer drops the star and the search requires the exact token.
+        #expect(Searcher.patterns(["预算20"], prefixLast: true) == ["\"预 算 20\"*"])
+        #expect(Searcher.patterns(["高筋面粉"], prefixLast: true) == ["\"高 筋 面 粉\"*"])
+        #expect(Searcher.patterns(["milk"], prefixLast: true) == ["\"milk\"*"])
+    }
+}

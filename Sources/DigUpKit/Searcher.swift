@@ -409,10 +409,9 @@ public final class Searcher {
             if pieces.count == 1 {
                 return "\"\(pieces[0])\"" + (prefix ? "*" : "")
             }
-            // A prefix on a phrase goes on its last token, inside the quotes.
-            var phrase = pieces.joined(separator: " ")
-            if prefix { phrase += "*" }
-            return "\"\(phrase)\""
+            // A prefix goes on the closing quote: inside the quotes the tokenizer drops the star.
+            let phrase = pieces.joined(separator: " ")
+            return "\"\(phrase)\"" + (prefix ? "*" : "")
         }
     }
 

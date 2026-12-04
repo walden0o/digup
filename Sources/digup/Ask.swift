@@ -18,7 +18,7 @@ func ask(_ args: Arguments) throws {
     let vector = try queryVectors([question], store: store, searcher: searcher,
                                   prompt: code == nil ? Prompts.query : Prompts.codeQuery)?.first
     let hits = try searcher.search(question, queryVector: vector, kinds: try args.kinds(),
-                                   limit: args.values["-n"].flatMap(Int.init) ?? 20, zGate: args.zGate,
+                                   limit: max(1, args.values["-n"].flatMap(Int.init) ?? 20), zGate: args.zGate,
                                    wordWeight: args.wordWeight)
     let sources = Answering.sources(from: hits) { try? searcher.text(ofSegment: $0) }
     let retrieved = Date()

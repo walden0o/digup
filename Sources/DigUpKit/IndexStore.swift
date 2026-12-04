@@ -22,7 +22,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 5
+    static let schemaVersion: Int64 = 6
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -103,6 +103,7 @@ public final class IndexStore {
             if (1...2).contains(version) { try migrateScreenshotText() }
             if (1...3).contains(version) { try migrateVectorNames() }
             if (1...4).contains(version) { try migrateLongFiles() }
+            if (1...5).contains(version) { try migrateIdeographicProse() }
         }
     }
 
@@ -205,6 +206,22 @@ public final class IndexStore {
             PRAGMA user_version = 5;
             """)
     }
+    /// Schema 5 → 6: prose in Chinese, Japanese and Korean counts toward a vector now (`SearchText.hasProse`): it is
+    /// written without spaces between words, so it never reached the word count before, and its chunks and pages were
+    /// indexed for keyword search only. Files holding such segments are read and embedded again; the ones keyword-only
+    /// for other reasons (digits, stubs) still don't read as prose and stay as they are.
+    private func migrateIdeographicProse() throws {
+        var files = Set<Int64>()
+        try db.query("""
+            SELECT s.file, coalesce(fts.original, fts.body) FROM segments s JOIN fts ON fts.rowid = s.id
+            WHERE s.kind IN ('page', 'chunk') AND s.vec IS NULL
+            """) { row in
+            if SearchText.hasProse(row.text(1) ?? "") { files.insert(row.int(0)) }
+        }
+        for file in files { try requeue(file) }
+        try db.execute("PRAGMA user_version = 6;")
+    }
+
     // MARK: Meta
 
     public func meta(_ key: String) throws -> String? {

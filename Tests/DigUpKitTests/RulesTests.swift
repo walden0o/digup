@@ -147,7 +147,7 @@ import Testing
 
     @Test func weakerMatchesFoldBelowHalfTheTopScore() {
         func hit(_ score: Double) -> SearchHit {
-            SearchHit(path: "/\(score)", kind: .image, score: score, z: nil, cosine: nil, keywordRank: nil, segment: .image,
+            SearchHit(path: "/\(score)", kind: .image, score: score, z: nil, gate: 2, cosine: nil, keywordRank: nil, segment: .image,
                       segmentID: 1, loc: nil, locEnd: nil, excerpt: nil, modified: 0, size: 0, info: [:])
         }
         #expect(Searcher.strongCount([hit(6), hit(4.1), hit(3), hit(2.9), hit(0.7)]) == 3)

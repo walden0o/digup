@@ -5,6 +5,7 @@ public struct SearchHit: Sendable {
     public let kind: FileKind
     public let score: Double          // fused rank score, for ordering only
     public let z: Double?             // how far the best segment stands out for this query (`Searcher.meaning`)
+    public let gate: Double           // the z a hit needed this search (scaled down in small indexes: `search`)
     public let cosine: Double?
     public let keywordRank: Int?      // 1-based rank among keyword matches
     public let segment: SegmentKind
@@ -246,7 +247,8 @@ public final class Searcher {
                 }
                 if matchedKind != SegmentKind.name.rawValue { snippet = excerpt(text, limit: 400) }
             }
-            hits.append(SearchHit(path: path, kind: kind, score: score, z: semantic?.z, cosine: semantic?.cosine,
+            hits.append(SearchHit(path: path, kind: kind, score: score, z: semantic?.z, gate: gate,
+                                  cosine: semantic?.cosine,
                                   keywordRank: keyword?.0, segment: segment, segmentID: segmentID, loc: loc,
                                   locEnd: locEnd,
                                   excerpt: snippet ?? storedExcerpt, modified: modified, size: size, info: info,

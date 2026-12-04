@@ -204,6 +204,48 @@ import Testing
 }
 
 extension SearchTextTests {
+    @Test func textSplitsIntoSentences() {
+        let text = "第一句。第二句!还一句?末尾没有标点"
+        let parts = SearchText.sentences(text).map { String(text[$0]) }
+        #expect(parts == ["第一句。", "第二句!", "还一句?", "末尾没有标点"])
+    }
+
+    @Test func closingQuotesStayWithTheirSentence() {
+        let text = "He said \u{201C}hi.\u{201D} Then left.\n\nNext para."
+        let parts = SearchText.sentences(text).map { String(text[$0]) }
+        #expect(parts == ["He said \u{201C}hi.\u{201D}", " Then left.\n\n", "Next para."])
+    }
+}
+
+extension SearchTextTests {
+    @Test func ideographicWordsMatchMidSentence() {
+        let text = "承租方违约时需支付违约金5000元,违约金不得抵扣租金。"
+        #expect(SearchText.matches(of: "违约金", in: text).count == 2)
+        #expect(SearchText.matches(of: "约金", in: text).count == 2)
+        // Latin words keep their boundaries: "cat" is not in "category".
+        #expect(SearchText.matches(of: "cat", in: "category cat").count == 1)
+        // A digit run keeps its boundary against digits and latin letters, but not ideographs:
+        // 预算20 is not in 预算2024 (the token is 2024) yet is in 预算20万 (万 is a token of its own).
+        #expect(SearchText.matches(of: "预算20", in: "预算2024年").isEmpty)
+        #expect(SearchText.matches(of: "预算20", in: "预算20万元").count == 1)
+        // Marking tolerates inflections of mixed words the search matched by stemming: nothing strict,
+        // so the word is marked as the start of the longer one -- ending before the next ideograph,
+        // which is a token of its own, not part of the inflection.
+        let inflected = "如何清除cookies呢"
+        let marked = SearchText.matches(of: "清除cookie", in: inflected)
+        #expect(marked.count == 1)
+        #expect(marked.first.map { String(inflected[$0]) } == "清除cookies")
+        // Inflectional endings are marked for latin words too (cookie hits cookies by stemming), but only
+        // true endings: cat is neither in category nor in cattle, however the hit came about.
+        #expect(SearchText.matches(of: "cookie", in: "cookies").count == 1)
+        #expect(SearchText.matches(of: "play", in: "playing").count == 1)
+        #expect(SearchText.matches(of: "cat", in: "category").isEmpty)
+        #expect(SearchText.matches(of: "cat", in: "cattle").isEmpty)
+        #expect(SearchText.matches(of: "cat", in: "cat category").count == 1)
+    }
+}
+
+extension SearchTextTests {
     @Test func aPhrasePrefixGoesOutsideTheQuotes() {
         // Inside the quotes FTS5's tokenizer drops the star and the search requires the exact token.
         #expect(Searcher.patterns(["预算20"], prefixLast: true) == ["\"预 算 20\"*"])

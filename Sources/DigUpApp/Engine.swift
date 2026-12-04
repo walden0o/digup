@@ -888,6 +888,39 @@ nonisolated final class Engine: @unchecked Sendable {
         }
     }
 
+    /// The sentence of `text` closest in meaning to `query`, for the preview to open on a passage at the sentence
+    /// the hit is about instead of the passage's first line. nil without a vector or an encoder, for a passage of
+    /// one sentence, or on any failure: the preview then starts at the top as before.
+    func bestSentence(in text: String, query: String) async -> Range<String.Index>? {
+        let sentences = SearchText.sentences(text)
+        guard sentences.count > 1, !query.isEmpty else { return nil }
+        return await withCheckedContinuation { continuation in
+            encoderQueue.async { [self] in
+                guard let queryVector = vector(for: query, code: false), let worker = runningEncoder() else {
+                    return continuation.resume(returning: nil)
+                }
+                defer { scheduleIdleExit() }
+                do {
+                    // A chunk is at most a few thousand characters: tens of sentences, one batch. Longer texts (a
+                    // whole small file) are capped; the opening sentences of a book-length text are rarely the answer.
+                    let picked = sentences.prefix(80)
+                    let embedded = try worker.embedTexts(picked.map {
+                        Prompts.document(title: nil, text: String(text[$0].prefix(500)))
+                    })
+                    var best = 0, highest = -Float.infinity
+                    for (index, vector) in embedded.enumerated() where vector.count == queryVector.values.count {
+                        var dot: Float = 0
+                        for dimension in vector.indices { dot += vector[dimension] * queryVector.values[dimension] }
+                        if dot > highest { highest = dot; best = index }
+                    }
+                    continuation.resume(returning: sentences[best])
+                } catch {
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
+
     // MARK: Index overview (main window)
 
     /// What's indexed under one folder.

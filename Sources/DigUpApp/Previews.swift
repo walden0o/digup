@@ -12,6 +12,8 @@ final class Previews {
     private let cache = NSCache<NSString, NSImage>()
     /// The text of a document's passage or a stretch of code (`Engine.text(ofSegment:code:)`), set when the app starts.
     var passage: (Int64, Bool) async -> String? = { _, _ in nil }
+    /// The sentence of a passage closest in meaning to a query (`Engine.bestSentence`), set when the app starts.
+    var bestSentence: (String, String) async -> Range<String.Index>? = { _, _ in nil }
 
     init() {
         cache.totalCostLimit = 48 << 20
@@ -364,7 +366,10 @@ struct PlayButton: View {
 /// The part of a document that matched, on a page-like card, with the query's words marked.
 struct Passage: View {
     let row: ResultRow
-    @State private var text: String?
+    // Text and its picked sentence as one state: the sentence's range is into exactly this text. Set as a pair or the
+    // range of one passage is read on another, which crashes the window math.
+    @State private var passage: (text: String, sentence: Range<String.Index>?)?
+    private var text: String? { passage?.text }
 
     var body: some View {
         ScrollView {
@@ -386,7 +391,18 @@ struct Passage: View {
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.12),
                                                                                     lineWidth: 0.5))
         .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
-        .task(id: row.previewKey) { text = await Previews.shared.passage(row.segmentID, false) }
+        // Meaning hits re-pick their sentence when the query changes (any letter, not just the content words);
+        // keyword hits keep the passage they have.
+        .task(id: row.previewKey + (row.matchedMeaning ? "|" + row.query : "")) {
+            guard let loaded = await Previews.shared.passage(row.segmentID, false) else {
+                passage = nil
+                return
+            }
+            // Sentence picking is for meaning hits; a hit on the query's words opens on them as before.
+            let picked = row.matchedMeaning && row.foundWords.isEmpty
+                ? await Previews.shared.bestSentence(loaded, row.query) : nil
+            passage = (loaded, picked)
+        }
     }
 
     /// "Part 2 of 5", when the document has more than one.
@@ -406,11 +422,36 @@ struct Passage: View {
         if let first, source.distance(from: source.startIndex, to: first) > 200 {
             start = source.index(first, offsetBy: -160)
             while start < first, !source[start].isWhitespace { start = source.index(after: start) }
+        } else if first == nil, let sentence = passage?.sentence {
+            // A meaning hit without the query's words in it: open on the sentence it's about, a little into it.
+            if source.distance(from: source.startIndex, to: sentence.lowerBound) > 200 {
+                start = source.index(sentence.lowerBound, offsetBy: -80, limitedBy: source.startIndex) ?? source.startIndex
+                while start < sentence.lowerBound, !source[start].isWhitespace { start = source.index(after: start) }
+            }
         }
         let window = String(source[start...].prefix(900))
         let lead = start > source.startIndex ? "…" : ""
         var result = AttributedString(lead + window + (source.distance(from: start, to: source.endIndex) > 900 ? "…" : ""))
         let shown = String(result.characters)
+        // The picked sentence is washed over in blue where it's in the window, the words themselves in yellow.
+        // (`passage` pairs the sentence's range with exactly the text it's into; the excerpt fallback has neither.)
+        if first == nil, let sentence = passage?.sentence {
+            let washStart = sentence.lowerBound < start ? start : sentence.lowerBound
+            if washStart < sentence.upperBound {
+                let leadCount = lead.count
+                let offsetInWindow = source.distance(from: start, to: washStart)
+                let washLength = source.distance(from: washStart, to: sentence.upperBound)
+                if offsetInWindow >= 0, leadCount + offsetInWindow < shown.count {
+                    let from = shown.index(shown.startIndex, offsetBy: leadCount + offsetInWindow,
+                                           limitedBy: shown.endIndex) ?? shown.endIndex
+                    let to = shown.index(from, offsetBy: washLength, limitedBy: shown.endIndex) ?? shown.endIndex
+                    if from < to, let range = Range(from..<to, in: result) {
+                        result[range].backgroundColor = Color(red: 0.75, green: 0.87, blue: 1)
+                        result[range].foregroundColor = .black
+                    }
+                }
+            }
+        }
         for word in words {
             for found in SearchText.matches(of: word, in: shown) {
                 guard let range = Range(found, in: result) else { continue }

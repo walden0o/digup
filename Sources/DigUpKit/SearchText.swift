@@ -114,6 +114,34 @@ public enum SearchText {
         return false
     }
 
+    /// `text` as sentences: split after the sentence-ending punctuation of Latin scripts and of Chinese, Japanese
+    /// and Korean (. ! ? ; 。 ! ? ; including their full-width forms), each keeping its terminator, and at newlines.
+    /// What sentence picking highlights: `ranges` are into the text as it's written. Fragments under a word join the
+    /// sentence before them (a closing quote or bracket isn't a sentence of its own).
+    public static func sentences(_ text: String) -> [Range<String.Index>] {
+        let enders: Set<Character> = [".", "!", "?", ";", "\n", "\r", "\u{3002}", "\u{FF01}", "\u{FF1F}", "\u{FF1B}"]
+        var sentences: [Range<String.Index>] = []
+        var start = text.startIndex
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(after: index)
+            if enders.contains(text[index]) {
+                // A run of enders is one break, as is the closing quote or bracket right after it.
+                var end = next
+                while end < text.endIndex, enders.contains(text[end]) { end = text.index(after: end) }
+                let close: Set<Character> = ["\u{201D}", "\u{2019}", "\u{FF09}", "\u{300B}", "\u{300D}", "\u{300F}", "\u{3011}", ")", "]", "}", "\""]
+                while end < text.endIndex, close.contains(text[end]) { end = text.index(after: end) }
+                sentences.append(start..<end)
+                start = end
+                index = end
+            } else {
+                index = next
+            }
+        }
+        if start < text.endIndex { sentences.append(start..<text.endIndex) }
+        return sentences
+    }
+
     /// Where `word` is in `text` as keyword search would find it (normalized, ignoring case and accents), as ranges of
     /// the text as it's written: whole words, and for a word of a language that attaches endings, the whole word it
     /// starts ("কুমির" marks all of "কুমিরের"). For marking matches on what's shown (it never splits a letter from its
@@ -124,24 +152,60 @@ public enum SearchText {
         let folded = Folded(text)
         let haystack = folded.text as NSString
         let prefix = inflects(word)
-        var found: [Range<String.Index>] = []
-        var searchRange = NSRange(location: 0, length: haystack.length)
-        while found.count < 500 {
-            let hit = haystack.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive], range: searchRange)
-            guard hit.location != NSNotFound else { break }
-            searchRange = NSRange(location: hit.upperBound, length: haystack.length - hit.upperBound)
-            guard var range = folded.original(hit) else { continue }
-            if range.lowerBound > text.startIndex, isWordCharacter(text[text.index(before: range.lowerBound)]) {
-                continue
+        // Ideographs don't have word boundaries: 违约金 is found wherever it's written, even mid-sentence, the way
+        // keyword search matches it (an adjacent phrase of single characters). Without this every hit in continuous
+        // Chinese text was rejected for having "word characters" on both sides. An edge that's a letter or digit run
+        // keeps its boundary though: 预算20 is not in 预算2024 (the token is 2024), just as keyword search sees it.
+        // (The index's segmenting makes every ideograph a token of its own, so only a letter or digit of a
+        // space-separated script continues a token; a digit run followed by an ideograph ends exactly there.)
+        func latinWord(_ character: Character) -> Bool {
+            isWordCharacter(character) && !hasIdeographs(String(character))
+        }
+        let firstIsWordEdge = needle.first.map(latinWord) ?? false
+        let lastIsWordEdge = needle.last.map(latinWord) ?? false
+        // English's inflectional endings, as far as the marking fallback trusts them: what stemming means when
+        // keyword search hits cookies for cookie. cattle is not cat however short the difference is.
+        let endings: Set<String> = ["s", "es", "ed", "er", "est", "ing", "ly"]
+        func scan(extend: Bool, inflectionOnly: Bool = false) -> [Range<String.Index>] {
+            var found: [Range<String.Index>] = []
+            var searchRange = NSRange(location: 0, length: haystack.length)
+            while found.count < 500 {
+                let hit = haystack.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive],
+                                         range: searchRange)
+                guard hit.location != NSNotFound else { break }
+                searchRange = NSRange(location: hit.upperBound, length: haystack.length - hit.upperBound)
+                guard var range = folded.original(hit) else { continue }
+                if firstIsWordEdge, range.lowerBound > text.startIndex,
+                   latinWord(text[text.index(before: range.lowerBound)]) {
+                    continue
+                }
+                if lastIsWordEdge, range.upperBound < text.endIndex, latinWord(text[range.upperBound]) {
+                    guard extend else { continue }
+                    // The rest of the word it starts. An ideograph is never part of it: the index's segmenting
+                    // makes every one a token of its own, so 呢 after cookies is no more "the same word" than a
+                    // space is -- swallowing it would mark text the hit isn't about.
+                    var end = range.upperBound
+                    while end < text.endIndex, latinWord(text[end]) { end = text.index(after: end) }
+                    // Only the marking fallback limits the ending to inflections -- an inflecting word
+                    // (Bengali) takes its whole ending.
+                    if inflectionOnly, !endings.contains(String(text[range.upperBound..<end]).lowercased()) {
+                        continue
+                    }
+                    range = range.lowerBound..<end
+                }
+                if let last = found.last, last.overlaps(range) { continue }
+                found.append(range)
             }
-            if range.upperBound < text.endIndex, isWordCharacter(text[range.upperBound]) {
-                guard prefix else { continue }
-                var end = range.upperBound
-                while end < text.endIndex, isWordCharacter(text[end]) { end = text.index(after: end) }
-                range = range.lowerBound..<end
-            }
-            if let last = found.last, last.overlaps(range) { continue }
-            found.append(range)
+            return found
+        }
+        let found = scan(extend: prefix)
+        // Marking is for hits the search already found: when strict matching sees nothing, the hit came from
+        // stemming or the type-ahead prefix (cookie hits cookies, 清除cookie hits 清除cookies), so mark the word
+        // with its inflectional ending rather than open the preview at the top with nothing marked. Letters only:
+        // digits don't inflect, and 预算20 is genuinely not in 预算2024.
+        if found.isEmpty, !prefix, let last = needle.last, lastIsWordEdge,
+           CharacterSet.letters.contains(last.unicodeScalars.first!) {
+            return scan(extend: true, inflectionOnly: true)
         }
         return found
     }

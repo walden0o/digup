@@ -302,10 +302,10 @@ public final class IndexStore {
 
     /// Extract and embed the file again when it's next read, keeping what the index has until then: a file on a
     /// drive that's away stays searchable as it was instead of losing its text and vectors to the requeue. The old
-    /// segments go in the transaction that writes the new ones (`Indexer.commit`).
+    /// segments go in the transaction that writes the new ones (`Indexer.commit`). Only the state flips: `info`
+    /// (the chunk count the preview locates a match by) describes the segments that are still there.
     func requeueWhenRead(_ id: Int64) throws {
-        try db.run("UPDATE files SET state = 'pending', detail = NULL, info = NULL, indexed_at = NULL WHERE id = ?",
-                   [.int(id)])
+        try db.run("UPDATE files SET state = 'pending' WHERE id = ?", [.int(id)])
     }
 
     /// Same inode, size and date at a new path: a move or rename. Only the path changes; nothing is re-embedded.

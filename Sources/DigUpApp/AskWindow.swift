@@ -1,5 +1,6 @@
 import AppKit
 import DigUpKit
+import PDFKit
 import SwiftUI
 
 /// The Ask window: a question about the indexed files, answered by the answer model from the hybrid search's best
@@ -26,6 +27,7 @@ final class AskWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         state.stop()
+        state.closePDF()
         app.windowClosed()
     }
 
@@ -69,6 +71,8 @@ final class AskState {
     var selected: Int?
     @ObservationIgnored private unowned let app: AppController
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var pdfWindow: NSWindow?
+    @ObservationIgnored private var pdfJump = 0
 
     init(app: AppController) {
         self.app = app
@@ -130,7 +134,41 @@ final class AskState {
     func open(_ number: Int) {
         guard let source = sources.first(where: { $0.source.number == number }) else { return }
         selected = number
-        app.engine.open(source.row)
+        if !openPDF(source.row) { app.engine.open(source.row) }
+    }
+
+    /// A PDF citation in DigUp's own PDF viewer: Preview opens the file but doesn't go to the page, so an external
+    /// open can't make the citation jump (a scanned page has no searchable text at all). The viewer also offers the
+    /// ordinary external open as its own action.
+    private func openPDF(_ row: ResultRow) -> Bool {
+        guard let page = row.page, let document = PDFDocument(url: row.url), document.page(at: page - 1) != nil else {
+            return false
+        }
+        let app = app
+        pdfJump += 1
+        let citation = PDFCitationView(row: row, document: document, jump: pdfJump) {
+            app.engine.open(row)
+        }
+        if let hosting = pdfWindow?.contentView as? NSHostingView<PDFCitationView> {
+            hosting.rootView = citation
+        } else {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 680),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                  backing: .buffered, defer: false)
+            window.minSize = NSSize(width: 480, height: 360)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: citation)
+            window.center()
+            pdfWindow = window
+        }
+        pdfWindow?.title = "\(row.name) — p. \(page)"
+        if let window = pdfWindow { app.present(window) }
+        return true
+    }
+
+    func closePDF() {
+        pdfWindow?.close()
+        pdfWindow = nil
     }
 
     /// The answer with its citations as links (`digup-cite:N`).
@@ -148,6 +186,84 @@ final class AskState {
             }
         }
         return text
+    }
+}
+
+/// A citation's PDF at its page. PDFKit does the jump directly, including for a scanned page no text search can find;
+/// the passage's own phrases are selected when the page has text.
+struct PDFCitationView: View {
+    let row: ResultRow
+    let document: PDFDocument
+    let jump: Int
+    let openExternally: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: row.url.path))
+                    .resizable().frame(width: 18, height: 18)
+                Text(row.title).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                Button("Open in Default App", action: openExternally)
+            }
+            .padding(8)
+            Divider()
+            PDFCitationPage(url: row.url, document: document, page: row.page ?? 1, jump: jump,
+                            words: row.foundWords + row.terms)
+        }
+    }
+}
+
+private struct PDFCitationPage: NSViewRepresentable {
+    let url: URL
+    let document: PDFDocument
+    let page: Int
+    let jump: Int
+    let words: [String]
+
+    final class Coordinator {
+        var key = ""
+    }
+
+    private var key: String { "\(url.path)|\(page)|\(jump)" }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.displayMode = .singlePageContinuous
+        view.displaysPageBreaks = true
+        view.autoScales = true
+        view.document = document
+        context.coordinator.key = key
+        jump(in: view)
+        return view
+    }
+
+    func updateNSView(_ view: PDFView, context: Context) {
+        guard context.coordinator.key != key else { return }
+        context.coordinator.key = key
+        view.document = document
+        jump(in: view)
+    }
+
+    private func jump(in view: PDFView) {
+        guard let target = document.page(at: max(0, page - 1)) else { return }
+        DispatchQueue.main.async {
+            view.go(to: target)
+            select(in: view, on: target)
+        }
+    }
+
+    private func select(in view: PDFView, on page: PDFPage) {
+        guard let text = page.string else { return }
+        for word in words where word.count >= 3 {
+            guard let range = SearchText.matches(of: word, in: text).first,
+                  let selection = page.selection(for: NSRange(range, in: text)) else { continue }
+            view.setCurrentSelection(selection, animate: false)
+            view.scrollSelectionToVisible(nil)
+            return
+        }
     }
 }
 

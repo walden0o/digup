@@ -878,6 +878,18 @@ nonisolated final class Engine: @unchecked Sendable {
         }
     }
 
+    /// Files like the one at `path`, by meaning alone (`Searcher.similar`): empty when it isn't in the index.
+    func similar(toPath path: String, limit: Int = 60) async -> [SearchHit] {
+        await withCheckedContinuation { continuation in
+            searchQueue.async { [self] in
+                guard let searcher, let id = try? searcher.fileID(ofPath: path) else {
+                    return continuation.resume(returning: [])
+                }
+                continuation.resume(returning: (try? searcher.similar(toFile: id, limit: limit)) ?? [])
+            }
+        }
+    }
+
     /// The text of the part of a file a hit points at (a document's passage, a page, a stretch of code), for the
     /// preview.
     func text(ofSegment id: Int64, code: Bool = false) async -> String? {

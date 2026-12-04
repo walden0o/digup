@@ -120,9 +120,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         }
         menu.addItem(search)
         menu.addItem(ActionMenuItem("Open DigUp") { [weak self] in self?.onOpenWindow() })
-        if model.hasFolders {
-            menu.addItem(ActionMenuItem("Ask…") { [weak self] in self?.onAsk() })
-        }
+        menu.addItem(ActionMenuItem("Ask…") { [weak self] in self?.onAsk() })
         if model.hasFolders {
             menu.addItem(.separator())
             let paused = model.status.paused

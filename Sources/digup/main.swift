@@ -764,7 +764,9 @@ do {
         ParentWatch.start()   // an app's helper goes when the app does
     }
     // Where this machine's speed check found its processor faster than its GPU, the model runs on the processor.
-    if command != "speed", MeasuredCosts.load(from: args.indexFolder).speed?.device == "cpu" {
+    // Not for answers: llama.cpp would leave the GPU out of the whole process, and writing is a GPU's job.
+    if !["speed", "ask", "answer-worker"].contains(command),
+       MeasuredCosts.load(from: args.indexFolder).speed?.device == "cpu" {
         LlamaEmbedder.cpuOnly = true
     }
     #if !os(macOS)
@@ -784,7 +786,13 @@ do {
     case "speed": try speed(args)
     case "eval": try evaluate(args)
     case "ask": try ask(args)
-    case "answer-worker": exit(answerService(args))
+    case "answer-worker":
+        let status = answerService(args)
+        #if os(Linux)
+        _exit(status)   // as index-service: the stdin reader holds the C streams' lock in readLine()
+        #else
+        exit(status)
+        #endif
     case "index-service":
         let status = try indexService(args)
         #if os(Linux)

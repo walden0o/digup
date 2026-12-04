@@ -22,7 +22,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 5
+    static let schemaVersion: Int64 = 6
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -103,6 +103,7 @@ public final class IndexStore {
             if (1...2).contains(version) { try migrateScreenshotText() }
             if (1...3).contains(version) { try migrateVectorNames() }
             if (1...4).contains(version) { try migrateLongFiles() }
+            if (1...5).contains(version) { try migrateIdeographicProse() }
         }
     }
 
@@ -205,6 +206,22 @@ public final class IndexStore {
             PRAGMA user_version = 5;
             """)
     }
+    /// Schema 5 → 6: prose in Chinese, Japanese and Korean counts toward a vector now (`SearchText.hasProse`): it is
+    /// written without spaces between words, so it never reached the word count before, and its chunks and pages were
+    /// indexed for keyword search only. Files holding such segments are read and embedded again; the ones keyword-only
+    /// for other reasons (digits, stubs) still don't read as prose and stay as they are.
+    private func migrateIdeographicProse() throws {
+        var files = Set<Int64>()
+        try db.query("""
+            SELECT s.file, coalesce(fts.original, fts.body) FROM segments s JOIN fts ON fts.rowid = s.id
+            WHERE s.kind IN ('page', 'chunk') AND s.vec IS NULL
+            """) { row in
+            if SearchText.hasProse(row.text(1) ?? "") { files.insert(row.int(0)) }
+        }
+        for file in files { try requeueWhenRead(file) }
+        try db.execute("PRAGMA user_version = 6;")
+    }
+
     // MARK: Meta
 
     public func meta(_ key: String) throws -> String? {
@@ -281,6 +298,14 @@ public final class IndexStore {
             try db.run("UPDATE files SET state = 'pending', detail = NULL, info = NULL, indexed_at = NULL WHERE id = ?",
                        [.int(id)])
         }
+    }
+
+    /// Extract and embed the file again when it's next read, keeping what the index has until then: a file on a
+    /// drive that's away stays searchable as it was instead of losing its text and vectors to the requeue. The old
+    /// segments go in the transaction that writes the new ones (`Indexer.commit`). Only the state flips: `info`
+    /// (the chunk count the preview locates a match by) describes the segments that are still there.
+    func requeueWhenRead(_ id: Int64) throws {
+        try db.run("UPDATE files SET state = 'pending' WHERE id = ?", [.int(id)])
     }
 
     /// Same inode, size and date at a new path: a move or rename. Only the path changes; nothing is re-embedded.
@@ -462,7 +487,7 @@ public final class IndexStore {
                     .text(SearchText.normalized(Self.folderText(path)))])
     }
 
-    private func deleteSegments(of file: Int64, keepingName: Bool) throws {
+    func deleteSegments(of file: Int64, keepingName: Bool) throws {
         let filter = keepingName ? "AND kind != 'name'" : ""
         try db.run("DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ? \(filter))", [.int(file)])
         try db.run("DELETE FROM segments WHERE file = ? \(filter)", [.int(file)])

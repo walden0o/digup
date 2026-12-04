@@ -13,14 +13,33 @@ public enum ModelFiles {
     public static let repository = "ggml-org/embeddinggemma-2-GGUF"
     public static let revision = "bfcd298762cc34d0357ece5ebdd31791a3a374d8"
 
+    /// Where the model files come from. The `DIGUP_HF_ENDPOINT` environment variable wins, then the `hfEndpoint`
+    /// default (settable with `defaults write`), then huggingface.co itself. Networks that can't reach Hugging Face
+    /// can point this at a mirror that serves the same `/resolve/` URLs, e.g. `https://hf-mirror.com`. A value that
+    /// doesn't make a valid URL is ignored: a typo in settings must never crash the download.
+    public static var endpoint: String {
+        let environment = ProcessInfo.processInfo.environment
+        for value in [environment["DIGUP_HF_ENDPOINT"], UserDefaults.standard.string(forKey: "hfEndpoint")] {
+            if let value, validEndpoint(value) != nil { return value }
+        }
+        return "https://huggingface.co"
+    }
+
+    /// `value` when a file URL can be built on it, else nil (a space or control character in the host, say).
+    static func validEndpoint(_ value: String) -> String? {
+        guard !value.isEmpty,
+              URL(string: "\(value)/\(repository)/resolve/\(revision)/embeddinggemma-2-Q8_0.gguf") != nil else { return nil }
+        return value
+    }
+
     public struct File: Sendable, Equatable {
         public let name: String
         public let bytes: Int64
         public let sha256: String
 
-        /// Hugging Face's address for this file at the pinned revision (it redirects to a CDN that takes HTTP ranges).
+        /// The endpoint's address for this file at the pinned revision (it redirects to a CDN that takes HTTP ranges).
         public var url: URL {
-            URL(string: "https://huggingface.co/\(ModelFiles.repository)/resolve/\(ModelFiles.revision)/\(name)")!
+            URL(string: "\(ModelFiles.endpoint)/\(ModelFiles.repository)/resolve/\(ModelFiles.revision)/\(name)")!
         }
     }
 

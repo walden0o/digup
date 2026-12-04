@@ -11,6 +11,13 @@ import Testing
         #expect(SearchText.hasProse("Buy milk, eggs and bread tomorrow"))
         #expect(!SearchText.hasProse("Meeting at 3"))
         #expect(!SearchText.hasProse("12 34 56 78 90"))
+        // Chinese, Japanese and Korean don't separate words with spaces: a sentence is one long whitespace-delimited
+        // token, so each ideograph counts as a word of its own.
+        #expect(SearchText.hasProse("租户不得在公寓内饲养宠物,包括猫和狗。"))
+        #expect(SearchText.hasProse("ピザの生地は強力粉500グラム"))
+        #expect(SearchText.hasProse("회의에서 예산을 논의했다"))
+        #expect(!SearchText.hasProse("猫和狗"))
+        #expect(SearchText.hasProse("Q4 预算增加20%"))
     }
 
     let folder: URL = {
@@ -105,11 +112,14 @@ import Testing
                 kind TEXT NOT NULL, modality TEXT NOT NULL, loc REAL, loc_end REAL, excerpt TEXT, vec BLOB);
             CREATE VIRTUAL TABLE fts USING fts5(name, body, tokenize = 'porter unicode61 remove_diacritics 2');
             INSERT INTO files VALUES(1, '/d/notes.txt', 'doc', 1, 1, 1, 1, 'done', NULL, NULL, 1);
-            INSERT INTO segments VALUES(1, 1, 'chunk', 'text', 1, NULL, NULL, NULL);
+            INSERT INTO segments VALUES(1, 1, 'chunk', 'text', 1, NULL, NULL, zeroblob(1536));
             INSERT INTO fts(rowid, name, body) VALUES(1, '', 'قَالَ إِنَّ الْمَكْتَبَةَ تُغْلَقُ');
             INSERT INTO files VALUES(2, '/d/rent.pdf', 'pdf', 1, 1, 2, 1, 'done', NULL, NULL, 1);
             INSERT INTO segments VALUES(2, 2, 'page', 'text', 1, NULL, NULL, NULL);
             INSERT INTO fts(rowid, name, body) VALUES(2, '', 'বািড় ভাড়ার চিপ ধানমি ৭ নর রােডর িতন বডরেমর াট মািসক ২৫,০০০ টাকা ভাড়ায় দওয়া হেলা।');
+            INSERT INTO files VALUES(4, '/d/cjk.txt', 'doc', 1, 1, 4, 1, 'done', NULL, NULL, 1);
+            INSERT INTO segments VALUES(4, 4, 'chunk', 'text', 1, NULL, NULL, NULL);
+            INSERT INTO fts(rowid, name, body) VALUES(4, '', '租户不得在公寓内饲养宠物,包括猫和狗。违反者将被罚款。');
             INSERT INTO files VALUES(3, '/d/shot.png', 'screenshot', 1, 1, 3, 1, 'done', NULL, NULL, 1);
             INSERT INTO segments VALUES(3, 3, 'ocr', 'text', NULL, NULL, 'Booking K7Q2LM', zeroblob(1536));
             INSERT INTO fts(rowid, name, body) VALUES(3, '', 'Booking K7Q2LM');
@@ -123,7 +133,10 @@ import Testing
         #expect(version == IndexStore.schemaVersion)
         let searcher = try Searcher(store: store, loadVectors: false)
         #expect(try searcher.search("المكتبة", queryVector: nil).map(\.path) == ["/d/notes.txt"])
-        #expect(try store.pending(limit: nil).map(\.path) == ["/d/rent.pdf"])   // to be read again, as a picture
+        // rent.pdf is read again as a picture (schema 2); cjk.txt is read again for its vector (schema 6: its prose
+        // never counted before, written as it is without spaces between words). notes.txt keeps its vector: prose in
+        // a spaced language was embedded all along.
+        #expect(Set(try store.pending(limit: nil).map(\.path)) == ["/d/rent.pdf", "/d/cjk.txt"])
         // Schema 3: the screenshot's words are for keyword search only.
         var vectors = -1
         try store.db.query("SELECT COUNT(vec) FROM segments WHERE kind = 'ocr'") { vectors = Int($0.int(0)) }

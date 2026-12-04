@@ -495,6 +495,16 @@ public final class Indexer {
             results[slot] = (outcome.state, outcome.detail)
         }
         do {
+            try store.db.transaction {
+            // A file requeued for reindexing (`requeueWhenRead`) has kept its old segments searchable until now:
+            // they go in this transaction, so what the index has is never worse than before the reindex. Files
+            // requeued as changed on disk have none yet; a long file's later steps (`step`) add to what's read.
+            if prepared.step == nil {
+                if case .nothing = prepared.payload {
+                } else {
+                    for file in batch { try store.deleteSegments(of: file.id, keepingName: true) }
+                }
+            }
             switch prepared.payload {
             case .nothing:
                 break
@@ -511,6 +521,7 @@ public final class Indexer {
                 results[0] = try video(batch[0], frames: frames, sound: sound, duration: duration)
             case .code(let code):
                 results[0] = try self.code(batch[0], code)
+            }
             }
         } catch let error as WorkerError {
             throw error

@@ -218,7 +218,7 @@ public final class IndexStore {
             """) { row in
             if SearchText.hasProse(row.text(1) ?? "") { files.insert(row.int(0)) }
         }
-        for file in files { try requeue(file) }
+        for file in files { try requeueWhenRead(file) }
         try db.execute("PRAGMA user_version = 6;")
     }
 
@@ -298,6 +298,14 @@ public final class IndexStore {
             try db.run("UPDATE files SET state = 'pending', detail = NULL, info = NULL, indexed_at = NULL WHERE id = ?",
                        [.int(id)])
         }
+    }
+
+    /// Extract and embed the file again when it's next read, keeping what the index has until then: a file on a
+    /// drive that's away stays searchable as it was instead of losing its text and vectors to the requeue. The old
+    /// segments go in the transaction that writes the new ones (`Indexer.commit`).
+    func requeueWhenRead(_ id: Int64) throws {
+        try db.run("UPDATE files SET state = 'pending', detail = NULL, info = NULL, indexed_at = NULL WHERE id = ?",
+                   [.int(id)])
     }
 
     /// Same inode, size and date at a new path: a move or rename. Only the path changes; nothing is re-embedded.
@@ -479,7 +487,7 @@ public final class IndexStore {
                     .text(SearchText.normalized(Self.folderText(path)))])
     }
 
-    private func deleteSegments(of file: Int64, keepingName: Bool) throws {
+    func deleteSegments(of file: Int64, keepingName: Bool) throws {
         let filter = keepingName ? "AND kind != 'name'" : ""
         try db.run("DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ? \(filter))", [.int(file)])
         try db.run("DELETE FROM segments WHERE file = ? \(filter)", [.int(file)])

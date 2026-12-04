@@ -79,16 +79,22 @@ public enum Answering {
         return sources
     }
 
-    /// `text`, or `room` characters of it: from where the excerpt's first matched word («word») is, so a long
-    /// screenshot's OCR text keeps what the search found in it, else from the start.
+    /// `text`, or `room` characters of it: around where the excerpt's first matched word («word») is, so a long
+    /// screenshot's OCR text keeps what the search found in it, else from the start. The words after the match in
+    /// the excerpt find it first ("total due", not the "total" of an earlier "subtotal").
     static func window(of text: String, room: Int, around excerpt: String?) -> String {
         guard text.count > room else { return text }
         var start = text.startIndex
         if let excerpt, let open = excerpt.firstIndex(of: "«"), let close = excerpt[open...].firstIndex(of: "»"),
-           case let word = excerpt[excerpt.index(after: open)..<close], !word.isEmpty,
-           let found = text.range(of: word, options: [.caseInsensitive, .diacriticInsensitive]) {
-            start = text.index(found.lowerBound, offsetBy: -room / 4, limitedBy: text.startIndex) ?? text.startIndex
+           case let word = String(excerpt[excerpt.index(after: open)..<close]), !word.isEmpty {
+            let context = String(excerpt[excerpt.index(after: open)...].filter { $0 != "«" && $0 != "»" }
+                .prefix { $0 != "…" }.prefix(24))
+            let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+            if let found = text.range(of: context, options: options) ?? text.range(of: word, options: options) {
+                start = text.index(found.lowerBound, offsetBy: -room / 4, limitedBy: text.startIndex) ?? text.startIndex
+            }
         }
+        if text.distance(from: start, to: text.endIndex) < room { start = text.index(text.endIndex, offsetBy: -room) }
         let end = text.index(start, offsetBy: room, limitedBy: text.endIndex) ?? text.endIndex
         return (start > text.startIndex ? "…" : "") + text[start..<end] + (end < text.endIndex ? "…" : "")
     }

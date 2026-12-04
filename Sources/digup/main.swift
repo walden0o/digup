@@ -399,7 +399,12 @@ func search(_ args: Arguments) throws {
 func similar(_ args: Arguments) throws {
     let path = args.positional.joined(separator: " ")
     guard !path.isEmpty else { throw CLIError("similar to what?") }
-    let fullPath = (path as NSString).standardizingPath
+    // The index keeps absolute paths: resolve ./x and ~/x the way the shell means them.
+    var fullPath = (path as NSString).expandingTildeInPath
+    if !fullPath.hasPrefix("/") {
+        fullPath = FileManager.default.currentDirectoryPath + "/" + fullPath
+    }
+    fullPath = (fullPath as NSString).standardizingPath
     let store = try IndexStore(directory: args.indexFolder, file: IndexStore.mainFile)
     let searcher = try Searcher(store: store)
     guard let file = try searcher.fileID(ofPath: fullPath) else {

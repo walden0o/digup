@@ -253,8 +253,9 @@ final class SearchModel {
         results = .empty
         counts = [:]
         hasResults = false
+        let code = isCode
         task = Task {
-            let hits = await engine.similar(toPath: row.url.path)
+            let hits = await engine.similar(toPath: row.url.path, code: code)
             guard !Task.isCancelled, current == generation else { return }
             results = ResultSet(hits)
             similarSource = row.name

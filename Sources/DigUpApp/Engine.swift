@@ -879,13 +879,25 @@ nonisolated final class Engine: @unchecked Sendable {
     }
 
     /// Files like the one at `path`, by meaning alone (`Searcher.similar`): empty when it isn't in the index.
-    func similar(toPath path: String, limit: Int = 60) async -> [SearchHit] {
+    /// Filtered like a search is: a folder taken out of the app or a file gone from disk doesn't come back as
+    /// "similar", however long its rows outlive it in the index.
+    func similar(toPath path: String, code: Bool = false, limit: Int = 60) async -> [SearchHit] {
         await withCheckedContinuation { continuation in
             searchQueue.async { [self] in
-                guard let searcher, let id = try? searcher.fileID(ofPath: path) else {
+                let index = code ? codeSearcher : searcher
+                guard let index, let id = try? index.fileID(ofPath: path) else {
                     return continuation.resume(returning: [])
                 }
-                continuation.resume(returning: (try? searcher.similar(toFile: id, limit: limit)) ?? [])
+                let hits = (try? index.similar(toFile: id, limit: limit)) ?? []
+                let (chosen, excluded, types): ([URL], [URL], Set<String>) = lock.withLock {
+                    (self.roots, self.excluded, Set(self.excludedTypes))
+                }
+                let folders = chosen.map(\.path), skipped = excluded.map(\.path)
+                continuation.resume(returning: hits.filter { hit in
+                    FolderSelection.isSearched(hit.path, folders: folders, skipped: skipped)
+                        && !types.contains((hit.path as NSString).pathExtension.lowercased())
+                        && FileManager.default.fileExists(atPath: hit.path)
+                })
             }
         }
     }

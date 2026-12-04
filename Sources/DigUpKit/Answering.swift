@@ -65,7 +65,8 @@ public enum Answering {
         var seen = Set<String>()
         for hit in hits where sources.count < maxSources && used < totalCharacters {
             guard hit.segment != .name, hit.segment != .audio, hit.segment != .frame else { continue }
-            let raw = (text(hit.segmentID) ?? hit.excerpt ?? "")
+            // NFKC: PDFs often spell CJK with Kangxi radicals ("⽤" for "用"), which throws a model off.
+            let raw = (text(hit.segmentID) ?? hit.excerpt ?? "").precomposedStringWithCompatibilityMapping
                 .replacingOccurrences(of: "\r\n", with: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !raw.isEmpty else { continue }
@@ -105,18 +106,34 @@ public enum Answering {
 
     static let system = """
         你是 DigUp 的本地文件问答助手。只根据用户给出的资料回答问题,不要使用资料以外的知识,不要编造。
-        每个关键结论后用方括号标出它来自哪条资料的编号,例如 [1] 或 [2][3]。
+        先用完整的句子写出答案本身(数字、名称、日期照资料原样写出),再在句末用方括号标出它来自哪条资料的编号,例如 [1] 或 [2][3]。不要只回答编号。
         资料里找不到答案时,直接说明资料中没有相关信息。
         用提问所用的语言回答(中文问题用中文回答,English questions in English),简洁、直接。
         """
 
-    /// The chat for one question: the rules, then the numbered passages and the question.
+    static let systemEnglish = """
+        You are DigUp's assistant for questions about local files. Answer only from the passages the user gives: \
+        no outside knowledge, nothing made up. Write the answer itself in full sentences (numbers, names and dates \
+        as the passages write them), then cite the passage it comes from in square brackets at the end of the \
+        sentence, e.g. [1] or [2][3]. Never answer with only a number. If the passages don't contain the answer, \
+        say that the files don't say. Answer in the question's language, briefly and directly.
+        """
+
+    /// The chat for one question: the rules, then the numbered passages and the question. In Chinese for a question
+    /// with Chinese (or Japanese, Korean) in it, else in English: a small model follows the prompt's language.
     public static func messages(question: String, sources: [AnswerSource]) -> [ChatMessage] {
         let passages = sources.map { "[\($0.number)] \($0.title)\n\($0.text)" }.joined(separator: "\n\n")
+        guard question.unicodeScalars.contains(where: { Script.ideographic($0.value) }) else {
+            return [
+                ChatMessage(role: "system", content: systemEnglish),
+                ChatMessage(role: "user", content: "Passages:\n\n\(passages)\n\nQuestion: \(question)\n\n"
+                            + "(Answer only from the passages above, in full sentences, citing them as [n].)"),
+            ]
+        }
         return [
             ChatMessage(role: "system", content: system),
             ChatMessage(role: "user", content: "资料:\n\n\(passages)\n\n问题:\(question)\n\n"
-                        + "(只依据上面的资料回答,并在句末用 [编号] 标出出处。)"),
+                        + "(只依据上面的资料,用完整的句子回答,并在句末用 [编号] 标出出处。)"),
         ]
     }
 

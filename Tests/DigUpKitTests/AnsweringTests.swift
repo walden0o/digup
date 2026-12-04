@@ -66,6 +66,15 @@ import Testing
         #expect(messages[1].content.contains("问题:月租金多少?"))
     }
 
+    @Test func radicalsFoldAfterTheMatchIsFound() {
+        let page = String(repeating: "⼀般记录。", count: 400) + "备⽤电池的校准电压是 47.6 伏,10⁶ 次。"
+        let hits = [hit(1, path: "/d/a.pdf", excerpt: "…备⽤«电池»的校准电压是 47.6 伏…")]
+        let sources = Answering.sources(from: hits, text: { _ in page }, maxCharacters: 200)
+        #expect(sources[0].text.contains("备用电池的校准电压是 47.6 伏,10⁶ 次。"))
+        #expect(sources[0].text.contains("一般记录"))
+        #expect(!sources[0].text.contains("⽤"))
+    }
+
     @Test func citationsSplitTheAnswer() {
         let parts = Answering.parts(of: "月租金6800元[1],押金两个月【2】。See [1, 3][2] and [9] or [x].", count: 3)
         #expect(parts == [.text("月租金6800元"), .cite(1), .text(",押金两个月"), .cite(2), .text("。See "), .cite(1),

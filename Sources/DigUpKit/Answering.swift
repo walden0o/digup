@@ -65,19 +65,33 @@ public enum Answering {
         var seen = Set<String>()
         for hit in hits where sources.count < maxSources && used < totalCharacters {
             guard hit.segment != .name, hit.segment != .audio, hit.segment != .frame else { continue }
-            // NFKC: PDFs often spell CJK with Kangxi radicals ("⽤" for "用"), which throws a model off.
-            let raw = (text(hit.segmentID) ?? hit.excerpt ?? "").precomposedStringWithCompatibilityMapping
+            let raw = (text(hit.segmentID) ?? hit.excerpt ?? "")
                 .replacingOccurrences(of: "\r\n", with: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !raw.isEmpty else { continue }
             let room = min(maxCharacters, totalCharacters - used)
-            let passage = window(of: raw, room: room, around: hit.excerpt)
+            let passage = foldingRadicals(window(of: raw, room: room, around: hit.excerpt))
             guard seen.insert(passage).inserted else { continue }
             used += passage.count
             sources.append(AnswerSource(number: sources.count + 1, path: hit.path, kind: hit.kind, segment: hit.segment,
                                         segmentID: hit.segmentID, loc: hit.loc, locEnd: hit.locEnd, text: passage))
         }
         return sources
+    }
+
+    /// PDFs often spell CJK with Kangxi radicals ("⽤" for "用"), which throws a model off: those become the
+    /// ideographs, and nothing else changes ("10⁶" stays).
+    static func foldingRadicals(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: { (0x2F00...0x2FD5).contains($0.value) }) else { return text }
+        var out = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if (0x2F00...0x2FD5).contains(scalar.value) {
+                out.append(contentsOf: String(scalar).precomposedStringWithCompatibilityMapping.unicodeScalars)
+            } else {
+                out.append(scalar)
+            }
+        }
+        return String(out)
     }
 
     /// `text`, or `room` characters of it: around where the excerpt's first matched word («word») is, so a long

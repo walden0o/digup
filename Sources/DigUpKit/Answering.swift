@@ -109,7 +109,8 @@ public enum Answering {
             let pattern = context.split(whereSeparator: \.isWhitespace)
                 .map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "\\s+")
             if let found = text.range(of: pattern, options: [.regularExpression, .caseInsensitive])
-                ?? text.range(of: word, options: options) {
+                ?? text.range(of: word, options: options)
+                ?? SearchText.matches(of: word, in: text).first {
                 start = text.index(found.lowerBound, offsetBy: -room / 4, limitedBy: text.startIndex) ?? text.startIndex
             }
         }

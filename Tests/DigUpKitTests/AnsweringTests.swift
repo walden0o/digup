@@ -75,6 +75,16 @@ import Testing
         #expect(!sources[0].text.contains("⽤"))
     }
 
+    @Test func normalizedExcerptFindsFullWidthOriginal() {
+        let page = String(repeating: "ordinary text. ", count: 160)
+            + "Ｇｒｏｋｉｐｅｄｉａ is hosted in Hangzhou, 10⁶ times."
+        let hits = [hit(1, path: "/d/a.pdf", excerpt: "… «Grokipedia» is hosted in Hangzhou …")]
+        let sources = Answering.sources(from: hits, text: { _ in page }, maxCharacters: 120)
+        #expect(sources[0].text.contains("Ｇｒｏｋｉｐｅｄｉａ is hosted in Hangzhou"))
+        #expect(sources[0].text.contains("10⁶"))
+        #expect(!sources[0].text.hasPrefix("ordinary"))
+    }
+
     @Test func citationsSplitTheAnswer() {
         let parts = Answering.parts(of: "月租金6800元[1],押金两个月【2】。See [1, 3][2] and [9] or [x].", count: 3)
         #expect(parts == [.text("月租金6800元"), .cite(1), .text(",押金两个月"), .cite(2), .text("。See "), .cite(1),

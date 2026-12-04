@@ -163,7 +163,7 @@ public enum SearchText {
         }
         let firstIsWordEdge = needle.first.map(latinWord) ?? false
         let lastIsWordEdge = needle.last.map(latinWord) ?? false
-        func scan(extend: Bool) -> [Range<String.Index>] {
+        func scan(extend: Bool, maxExtension: Int? = nil) -> [Range<String.Index>] {
             var found: [Range<String.Index>] = []
             var searchRange = NSRange(location: 0, length: haystack.length)
             while found.count < 500 {
@@ -183,6 +183,10 @@ public enum SearchText {
                     // space is -- swallowing it would mark text the hit isn't about.
                     var end = range.upperBound
                     while end < text.endIndex, latinWord(text[end]) { end = text.index(after: end) }
+                    // An inflectional ending is short (s, es, ed, ing): cat doesn't mark category, however
+                    // the hit came about. Only the marking fallback caps it -- an inflecting word (Bengali)
+                    // takes its whole ending.
+                    if let maxExtension, text.distance(from: range.upperBound, to: end) > maxExtension { continue }
                     range = range.lowerBound..<end
                 }
                 if let last = found.last, last.overlaps(range) { continue }
@@ -191,15 +195,14 @@ public enum SearchText {
             return found
         }
         let found = scan(extend: prefix)
-        // Marking is for hits the search already found: when strict matching sees nothing, the hit of a mixed
-        // word came from stemming or the type-ahead prefix (清除cookie hits 清除cookies), so mark the word as the
-        // start of the longer one rather than open the preview at the top with nothing marked. Letters only:
-        // digits don't inflect, and 预算20 is genuinely not in 预算2024. Words without ideographs stay strict as
-        // they always were: in a multi-word query the fallback would paint words that the document was never
-        // hit by (cat running, hit by runs, would mark category too and anchor the preview on it).
-        if found.isEmpty, !prefix, hasIdeographs(needle), let last = needle.last, lastIsWordEdge,
+        // Marking is for hits the search already found: when strict matching sees nothing, the hit came from
+        // stemming or the type-ahead prefix (cookie hits cookies, 清除cookie hits 清除cookies), so mark the word
+        // with its inflectional ending rather than open the preview at the top with nothing marked. Letters only:
+        // digits don't inflect, and 预算20 is genuinely not in 预算2024. The ending is capped at three letters,
+        // so a different word that merely starts the same is still not marked (cat stays out of category).
+        if found.isEmpty, !prefix, let last = needle.last, lastIsWordEdge,
            CharacterSet.letters.contains(last.unicodeScalars.first!) {
-            return scan(extend: true)
+            return scan(extend: true, maxExtension: 3)
         }
         return found
     }

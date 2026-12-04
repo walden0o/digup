@@ -235,7 +235,9 @@ extension SearchTextTests {
         let marked = SearchText.matches(of: "清除cookie", in: inflected)
         #expect(marked.count == 1)
         #expect(marked.first.map { String(inflected[$0]) } == "清除cookies")
-        // Words without ideographs stay strict: cat is not marked in category (upstream behavior).
+        // Inflectional endings are marked for latin words too (cookie hits cookies by stemming), but the
+        // ending is capped: cat is not in category, however it got hit.
+        #expect(SearchText.matches(of: "cookie", in: "cookies").count == 1)
         #expect(SearchText.matches(of: "cat", in: "category").isEmpty)
         #expect(SearchText.matches(of: "cat", in: "cat category").count == 1)
     }

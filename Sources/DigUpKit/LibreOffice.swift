@@ -25,6 +25,40 @@ enum LibreOffice {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
+    /// Legacy xls/ppt as their modern counterpart (xlsx/pptx), in a temp file the caller reads and deletes:
+    /// converting straight to text would keep only a spreadsheet's first sheet, while the modern file reads
+    /// every sheet and slide through the zip readers. nil without a soffice or when the conversion fails.
+    static func modernized(_ url: URL) -> URL? {
+        let ext = url.pathExtension.lowercased()
+        let modernExt = ["xls": "xlsx", "ppt": "pptx"][ext]
+        guard let modernExt, let soffice else { return nil }
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("digup-soffice-\(UUID().uuidString)")
+        // 0700: the plaintext of a private document must not be world-readable on a shared /tmp.
+        guard (try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])) != nil else {
+            return nil
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: soffice)
+        process.arguments = ["--headless", "--norestore", "--convert-to", modernExt, "--outdir", out.path, url.path]
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        do {
+            try process.run()
+        } catch {
+            try? FileManager.default.removeItem(at: out)
+            return nil
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0,
+              let produced = try? FileManager.default.contentsOfDirectory(atPath: out.path),
+              let name = produced.first(where: { $0.hasSuffix(".\(modernExt)") }) else {
+            try? FileManager.default.removeItem(at: out)
+            return nil
+        }
+        return out.appendingPathComponent(name)
+    }
+
     /// The file's text as LibreOffice writes it (`--convert-to txt`), nil without a soffice or when the conversion
     /// fails — the caller then reports the original error. Conversion writes to a private temp dir, never beside
     /// the original.
@@ -39,8 +73,6 @@ enum LibreOffice {
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: soffice)
-        // No export filter is named: "txt:Text" is Writer-only and Calc/Impress need their own — with the
-        // bare format LibreOffice picks each module's text filter itself.
         process.arguments = ["--headless", "--norestore", "--convert-to", "txt", "--outdir", out.path, url.path]
         let pipe = Pipe()
         process.standardOutput = pipe

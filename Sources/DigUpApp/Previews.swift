@@ -391,7 +391,8 @@ struct Passage: View {
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.12),
                                                                                     lineWidth: 0.5))
         .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
-        .task(id: row.previewKey) {
+        // Meaning hits re-pick their sentence when the query changes; keyword hits keep the passage they have.
+        .task(id: row.previewKey + (row.matchedMeaning ? "|" + row.terms.joined(separator: " ") : "")) {
             guard let loaded = await Previews.shared.passage(row.segmentID, false) else {
                 passage = nil
                 return

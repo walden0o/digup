@@ -218,6 +218,16 @@ extension SearchTextTests {
 }
 
 extension SearchTextTests {
+    @Test func ideographicWordsMatchMidSentence() {
+        let text = "承租方违约时需支付违约金5000元,违约金不得抵扣租金。"
+        #expect(SearchText.matches(of: "违约金", in: text).count == 2)
+        #expect(SearchText.matches(of: "约金", in: text).count == 2)
+        // Latin words keep their boundaries: "cat" is not in "category".
+        #expect(SearchText.matches(of: "cat", in: "category cat").count == 1)
+    }
+}
+
+extension SearchTextTests {
     @Test func aPhrasePrefixGoesOutsideTheQuotes() {
         // Inside the quotes FTS5's tokenizer drops the star and the search requires the exact token.
         #expect(Searcher.patterns(["预算20"], prefixLast: true) == ["\"预 算 20\"*"])

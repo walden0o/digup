@@ -152,6 +152,10 @@ public enum SearchText {
         let folded = Folded(text)
         let haystack = folded.text as NSString
         let prefix = inflects(word)
+        // Ideographs don't have word boundaries: 违约金 is found wherever it's written, even mid-sentence, the way
+        // keyword search matches it (an adjacent phrase of single characters). Without this every hit in continuous
+        // Chinese text was rejected for having "word characters" on both sides.
+        let bounded = !hasIdeographs(needle)
         var found: [Range<String.Index>] = []
         var searchRange = NSRange(location: 0, length: haystack.length)
         while found.count < 500 {
@@ -159,10 +163,10 @@ public enum SearchText {
             guard hit.location != NSNotFound else { break }
             searchRange = NSRange(location: hit.upperBound, length: haystack.length - hit.upperBound)
             guard var range = folded.original(hit) else { continue }
-            if range.lowerBound > text.startIndex, isWordCharacter(text[text.index(before: range.lowerBound)]) {
+            if bounded, range.lowerBound > text.startIndex, isWordCharacter(text[text.index(before: range.lowerBound)]) {
                 continue
             }
-            if range.upperBound < text.endIndex, isWordCharacter(text[range.upperBound]) {
+            if bounded, range.upperBound < text.endIndex, isWordCharacter(text[range.upperBound]) {
                 guard prefix else { continue }
                 var end = range.upperBound
                 while end < text.endIndex, isWordCharacter(text[end]) { end = text.index(after: end) }

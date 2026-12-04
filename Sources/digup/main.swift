@@ -17,6 +17,7 @@ let usage = """
       digup search <words>... [--kind K,K] [-n 10] [--json]
                                               "code: <words>" searches the code index
       digup similar <path> [-n 10] [--json]     files like this one, by meaning alone
+      digup explore [--json]                    the index's clusters: groups of files that mean similar things
       digup status                            what's in the index
       digup speed [--model [--if-needed] [--when-quiet S] [--tries N]] [--json]
                                               this machine's speed next to the M4 Pro behind the estimates, and
@@ -396,6 +397,28 @@ func search(_ args: Arguments) throws {
                  encoded.timeIntervalSince(started), searched.timeIntervalSince(encoded) * 1000))
 }
 
+func explore(_ args: Arguments) throws {
+    let store = try IndexStore(directory: args.indexFolder, file: IndexStore.mainFile)
+    let searcher = try Searcher(store: store)
+    let clusters = searcher.clusters()
+    if args.flags.contains("--json") {
+        let object = clusters.map { ["center": $0.center, "files": $0.files] }
+        if let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]),
+           let json = String(data: data, encoding: .utf8) {
+            print(json)
+        }
+        return
+    }
+    if clusters.isEmpty {
+        print("not enough vectorized files to cluster (need at least 4)")
+        return
+    }
+    for (index, cluster) in clusters.enumerated() {
+        print("cluster \(index + 1) · \(cluster.files.count) files, centered on \(cluster.center)")
+        for file in cluster.files { print("  \(file)") }
+    }
+}
+
 func similar(_ args: Arguments) throws {
     let path = args.positional.joined(separator: " ")
     guard !path.isEmpty else { throw CLIError("similar to what?") }
@@ -749,6 +772,7 @@ do {
     case "index": try index(args)
     case "search": try search(args)
     case "similar": try similar(args)
+    case "explore": try explore(args)
     case "status": try status(args)
     case "speed": try speed(args)
     case "eval": try evaluate(args)

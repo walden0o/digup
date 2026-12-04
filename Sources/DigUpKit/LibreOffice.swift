@@ -18,7 +18,9 @@ enum LibreOffice {
             "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe",
         ]
         #else
-        candidates = ["/usr/bin/soffice", "/usr/local/bin/soffice", "/snap/bin/libreoffice", "/usr/bin/libreoffice"]
+        // Snap's LibreOffice is left out on purpose: its private /tmp is not the one conversion
+        // results are read back from, so it could never hand them over.
+        candidates = ["/usr/bin/soffice", "/usr/local/bin/soffice", "/usr/bin/libreoffice"]
         #endif
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
@@ -30,12 +32,16 @@ enum LibreOffice {
         guard convertible.contains(url.pathExtension.lowercased()), let soffice else { return nil }
         let out = FileManager.default.temporaryDirectory.appendingPathComponent("digup-soffice-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: out) }
-        guard (try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)) != nil else {
+        // 0700: the plaintext of a private document must not be world-readable on a shared /tmp.
+        guard (try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])) != nil else {
             return nil
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: soffice)
-        process.arguments = ["--headless", "--norestore", "--convert-to", "txt:Text", "--outdir", out.path, url.path]
+        // No export filter is named: "txt:Text" is Writer-only and Calc/Impress need their own — with the
+        // bare format LibreOffice picks each module's text filter itself.
+        process.arguments = ["--headless", "--norestore", "--convert-to", "txt", "--outdir", out.path, url.path]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe

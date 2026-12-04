@@ -106,6 +106,11 @@ public final class Indexer {
                         try store.requeue(row.id, as: file)
                         summary.changed += 1
                         summary.queued.append(row.id)
+                    } else if row.detail?.contains("needs LibreOffice") == true, LibreOffice.soffice != nil {
+                        // It failed only because nothing could read it then; an installed LibreOffice can now.
+                        try store.requeue(row.id, as: file)
+                        summary.changed += 1
+                        summary.queued.append(row.id)
                     } else {
                         summary.unchanged += 1
                     }

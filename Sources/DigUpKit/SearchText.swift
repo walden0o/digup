@@ -191,11 +191,14 @@ enum Script {
     /// between words, each of which carries a word's worth of meaning on its own.
     static func ideographic(_ scalar: UInt32) -> Bool {
         switch scalar {
-        case 0x3040...0x30FF,  // hiragana, katakana
+        case 0x1100...0x11FF,  // hangul jamo (decomposed syllables)
+             0x3040...0x30FF,  // hiragana, katakana
+             0x3130...0x318F,  // hangul compatibility jamo
              0x3400...0x4DBF,  // CJK extension A
              0x4E00...0x9FFF,  // CJK unified ideographs
              0xAC00...0xD7AF,  // hangul syllables
-             0xF900...0xFAFF:  // CJK compatibility ideographs
+             0xF900...0xFAFF,  // CJK compatibility ideographs
+             0xFF66...0xFF9D:  // halfwidth katakana
             return true
         default:
             return false

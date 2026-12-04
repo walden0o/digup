@@ -945,6 +945,25 @@ nonisolated final class Engine: @unchecked Sendable {
         }
     }
 
+    /// The passages to answer `question` from (`Answering.sources` of a hybrid search, filtered like search), each
+    /// with the hit it came from: what a citation opens. The query encoder embeds the question as a search would.
+    func answerSources(for question: String, code: Bool = false) async -> [(source: AnswerSource, hit: SearchHit)] {
+        let questionVector: QueryVector? = await withCheckedContinuation { continuation in
+            encoderQueue.async { [self] in continuation.resume(returning: vector(for: question, code: code)) }
+        }
+        let hits = await search(question, vector: questionVector, prefixLast: false, limit: 20, code: code)
+        return await withCheckedContinuation { continuation in
+            searchQueue.async { [self] in
+                let index = code ? codeSearcher : searcher
+                let sources = Answering.sources(from: hits) { id in (try? index?.text(ofSegment: id)) ?? nil }
+                let byID = Dictionary(hits.map { ($0.segmentID, $0) }) { first, _ in first }
+                continuation.resume(returning: sources.compactMap { source in
+                    byID[source.segmentID].map { (source, $0) }
+                })
+            }
+        }
+    }
+
     /// The text of the part of a file a hit points at (a document's passage, a page, a stretch of code), for the
     /// preview.
     func text(ofSegment id: Int64, code: Bool = false) async -> String? {

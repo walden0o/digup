@@ -704,10 +704,16 @@ public final class Indexer {
             return ("skipped", "silent or too short")
         }
         let vectors = try fullWorker().embedAudio(pieces.map(\.path))
+        // A music file's tags are words to find it by ("who sings this", a genre): keyword search only, the sound
+        // itself is what meaning knows.
+        let tags = MusicTags.of(URL(fileURLWithPath: file.path))
         try store.db.transaction {
             for (piece, embedding) in zip(pieces, vectors) {
                 try store.addSegment(file: file.id, kind: .audio, modality: .audio, loc: piece.start, locEnd: piece.end,
                                      vector: embedding.vector)
+            }
+            if let tags {
+                try store.addSegment(file: file.id, kind: .chunk, modality: .none, text: tags)
             }
             try store.finish(file.id, state: "done", info: ["duration": String(format: "%.1f", duration)])
         }

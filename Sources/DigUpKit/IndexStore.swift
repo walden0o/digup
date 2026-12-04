@@ -22,7 +22,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 6
+    static let schemaVersion: Int64 = 7
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -104,6 +104,7 @@ public final class IndexStore {
             if (1...3).contains(version) { try migrateVectorNames() }
             if (1...4).contains(version) { try migrateLongFiles() }
             if (1...5).contains(version) { try migrateIdeographicProse() }
+            if (1...6).contains(version) { try migrateIdeographicKeywords() }
         }
     }
 
@@ -222,6 +223,21 @@ public final class IndexStore {
         try db.execute("PRAGMA user_version = 6;")
     }
 
+    /// Schema 6 → 7: an ideograph is a word of its own in keyword search (`SearchText.segmented`): an unspaced
+    /// Chinese, Japanese or Korean sentence was one long FTS word that only a prefix of itself could match, so a
+    /// word in the middle of it was never found. The FTS table is rebuilt with the text segmented; nothing is read
+    /// or embedded again.
+    private func migrateIdeographicKeywords() throws {
+        try db.execute("CREATE VIRTUAL TABLE fts_new USING fts5(\(Self.ftsColumns))")
+        try db.query("SELECT rowid, name, body, original FROM fts") { row in
+            let text = row.text(3) ?? row.text(2) ?? ""
+            try db.run("INSERT INTO fts_new(rowid, name, body, original) VALUES(?, ?, ?, ?)",
+                       [.int(row.int(0)), .text(SearchText.segmented(SearchText.normalized(row.text(1) ?? "")))]
+                           + Self.keywordText(text))
+        }
+        try db.execute("DROP TABLE fts; ALTER TABLE fts_new RENAME TO fts; PRAGMA user_version = 7;")
+    }
+
     // MARK: Meta
 
     public func meta(_ key: String) throws -> String? {
@@ -315,7 +331,8 @@ public final class IndexStore {
             try db.run("UPDATE files SET path = ? WHERE id = ?", [.text(path), .int(id)])
             try db.run("""
                 UPDATE fts SET name = ?, body = ? WHERE rowid IN (SELECT id FROM segments WHERE file = ? AND kind = 'name')
-                """, [.text(SearchText.normalized(Self.nameText(path))), .text(SearchText.normalized(Self.folderText(path))),
+                """, [.text(SearchText.segmented(SearchText.normalized(Self.nameText(path)))),
+                      .text(SearchText.segmented(SearchText.normalized(Self.folderText(path)))),
                       .int(id)])
         }
     }
@@ -474,17 +491,19 @@ public final class IndexStore {
         }
     }
 
-    /// `body` and `original` for keyword search: the normalized text, and the text as written if that differs.
+    /// `body` and `original` for keyword search: the normalized text with every ideograph a word of its own
+    /// (`SearchText.segmented`: an unspaced Chinese sentence is otherwise one long word nothing typed can match),
+    /// and the text as written if that differs.
     static func keywordText(_ text: String) -> [SQLValue] {
-        let normalized = SearchText.normalized(text)
-        return [.text(normalized), normalized == text ? .null : .text(text)]
+        let prepared = SearchText.segmented(SearchText.normalized(text))
+        return [.text(prepared), prepared == text ? .null : .text(text)]
     }
 
     private func addNameRow(file: Int64, path: String) throws {
         try db.run("INSERT INTO segments(file, kind, modality) VALUES(?, 'name', 'none')", [.int(file)])
         try db.run("INSERT INTO fts(rowid, name, body) VALUES(?, ?, ?)",
-                   [.int(db.lastInsertID), .text(SearchText.normalized(Self.nameText(path))),
-                    .text(SearchText.normalized(Self.folderText(path)))])
+                   [.int(db.lastInsertID), .text(SearchText.segmented(SearchText.normalized(Self.nameText(path)))),
+                    .text(SearchText.segmented(SearchText.normalized(Self.folderText(path))))])
     }
 
     func deleteSegments(of file: Int64, keepingName: Bool) throws {

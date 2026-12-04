@@ -20,6 +20,15 @@ import Testing
         #expect(SearchText.hasProse("Q4 预算增加20%"))
     }
 
+    @Test func ideographsAreSegmentedForKeywordSearch() {
+        #expect(SearchText.segmented("面团需要高筋面粉500克") == "面 团 需 要 高 筋 面 粉 500 克")
+        #expect(SearchText.segmented("plain english") == "plain english")
+        #expect(SearchText.segmented("Q4 预算") == "Q4 预 算")
+        #expect(SearchText.ftsPieces("高筋面粉") == ["高", "筋", "面", "粉"])
+        #expect(SearchText.ftsPieces("q4预算") == ["q4", "预", "算"])
+        #expect(SearchText.ftsPieces("milk") == ["milk"])
+    }
+
     let folder: URL = {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpTests-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -191,5 +200,14 @@ import Testing
         #expect(PageTextProblem.check("أ.د.محمد علي، أستاذ في الجامعة. د.خالد و د.سارة من شركة ذ.م.م للتجارة") == nil)
         let bullets = String(repeating: "\u{F0B7} Item one of the slide\n", count: 6)
         #expect(PageTextProblem.check(bullets) == nil)
+    }
+}
+
+extension SearchTextTests {
+    @Test func aPhrasePrefixGoesOutsideTheQuotes() {
+        // Inside the quotes FTS5's tokenizer drops the star and the search requires the exact token.
+        #expect(Searcher.patterns(["预算20"], prefixLast: true) == ["\"预 算 20\"*"])
+        #expect(Searcher.patterns(["高筋面粉"], prefixLast: true) == ["\"高 筋 面 粉\"*"])
+        #expect(Searcher.patterns(["milk"], prefixLast: true) == ["\"milk\"*"])
     }
 }

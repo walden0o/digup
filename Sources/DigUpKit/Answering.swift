@@ -56,18 +56,18 @@ public enum Answering {
     public static let totalCharacters = 6000
 
     /// The passages for a question, from search hits in their order: each hit's segment text (`text`, usually
-    /// `Searcher.text(ofSegment:)`), else its excerpt. Hits with no text (a photo, a sound) are skipped, as is a
-    /// passage already taken.
+    /// `Searcher.text(ofSegment:)`), else its excerpt (a screenshot's OCR text). Hits with no text (a photo, a
+    /// sound) are skipped, as is a passage already taken.
     public static func sources(from hits: [SearchHit], text: (Int64) -> String?, maxSources: Int = maxSources,
                                maxCharacters: Int = maxCharacters, totalCharacters: Int = totalCharacters) -> [AnswerSource] {
         var sources: [AnswerSource] = []
         var used = 0
         var seen = Set<String>()
         for hit in hits where sources.count < maxSources && used < totalCharacters {
-            guard hit.segment != .name, hit.segment != .image, hit.segment != .audio, hit.segment != .frame else {
-                continue
-            }
-            let raw = (text(hit.segmentID) ?? hit.excerpt ?? "")
+            guard hit.segment != .name, hit.segment != .audio, hit.segment != .frame else { continue }
+            // A screenshot's hit carries its OCR text as the excerpt; the image segment itself has none.
+            let excerpt = hit.excerpt?.replacingOccurrences(of: "«", with: "").replacingOccurrences(of: "»", with: "")
+            let raw = ((hit.segment == .image ? nil : text(hit.segmentID)) ?? excerpt ?? "")
                 .replacingOccurrences(of: "\r\n", with: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !raw.isEmpty else { continue }

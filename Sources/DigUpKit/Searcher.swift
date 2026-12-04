@@ -31,10 +31,10 @@ public struct SearchHit: Sendable {
 /// gives an honest "nothing found". Words rescue what a vector can't hold exactly: codes, IDs and names.
 public final class Searcher {
     let store: IndexStore
-    private var matrix: VectorStorage?   // rows × 768 float16, row-major
-    private var rowFile: [Int64] = []
-    private var rowSegment: [Int64] = []
-    private var rowModality: [Modality] = []
+    var matrix: VectorStorage?   // rows × 768 float16, row-major
+    var rowFile: [Int64] = []
+    var rowSegment: [Int64] = []
+    var rowModality: [Modality] = []
     /// False for the vectors the later pass adds (`Indexer.finishLongFiles`): scored, but they don't set the scale.
     private var rowSetsScale: [Bool] = []
     private var fileKind: [Int64: FileKind] = [:]

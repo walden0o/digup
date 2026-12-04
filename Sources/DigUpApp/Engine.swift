@@ -910,6 +910,15 @@ nonisolated final class Engine: @unchecked Sendable {
         }
     }
 
+    /// The index's files grouped by meaning, for the Explore window (see `Searcher.clusters`).
+    func explore() async -> [FileCluster] {
+        await withCheckedContinuation { continuation in
+            searchQueue.async { [self] in
+                continuation.resume(returning: searcher?.clusters() ?? [])
+            }
+        }
+    }
+
     /// The text of the part of a file a hit points at (a document's passage, a page, a stretch of code), for the
     /// preview.
     func text(ofSegment id: Int64, code: Bool = false) async -> String? {

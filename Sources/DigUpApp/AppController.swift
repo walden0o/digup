@@ -18,6 +18,7 @@ final class AppController {
     private let schedule: IndexSchedule
     private(set) var panel: SearchPanelController!
     private(set) var searchWindow: SearchWindowController!
+    private(set) var exploreWindow: ExploreWindowController!
     private(set) var settingsWindow: SettingsWindowController!
     private(set) var statusMenu: StatusMenuController!
     private(set) var onboarding: OnboardingController?
@@ -59,6 +60,7 @@ final class AppController {
     func start(showWindow: Bool = false) {
         panel = SearchPanelController(app: self)
         searchWindow = SearchWindowController(app: self)
+        exploreWindow = ExploreWindowController(app: self)
         settingsWindow = SettingsWindowController(app: self)
         statusMenu = StatusMenuController(model: model)
         statusMenu.onSearch = { [weak self] in self?.panel.show() }
@@ -274,6 +276,10 @@ final class AppController {
         searchWindow.show(query: query, kind: kind)
     }
 
+    func showExplore() {
+        exploreWindow.show()
+    }
+
     func showSettings(_ tab: SettingsTab = .general) {
         settingsWindow.show(tab)
     }
@@ -306,7 +312,7 @@ final class AppController {
     /// A window closed: the Dock icon goes once none is left.
     func windowClosed() {
         DispatchQueue.main.async { [self] in
-            let open = [searchWindow?.isVisible, settingsWindow?.isVisible, onboarding?.isVisible]
+            let open = [searchWindow?.isVisible, settingsWindow?.isVisible, onboarding?.isVisible, exploreWindow?.isVisible]
                 .contains { $0 == true }
             if !open {
                 NSApp.setActivationPolicy(.accessory)

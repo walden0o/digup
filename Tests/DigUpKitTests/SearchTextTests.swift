@@ -235,10 +235,12 @@ extension SearchTextTests {
         let marked = SearchText.matches(of: "清除cookie", in: inflected)
         #expect(marked.count == 1)
         #expect(marked.first.map { String(inflected[$0]) } == "清除cookies")
-        // Inflectional endings are marked for latin words too (cookie hits cookies by stemming), but the
-        // ending is capped: cat is not in category, however it got hit.
+        // Inflectional endings are marked for latin words too (cookie hits cookies by stemming), but only
+        // true endings: cat is neither in category nor in cattle, however the hit came about.
         #expect(SearchText.matches(of: "cookie", in: "cookies").count == 1)
+        #expect(SearchText.matches(of: "play", in: "playing").count == 1)
         #expect(SearchText.matches(of: "cat", in: "category").isEmpty)
+        #expect(SearchText.matches(of: "cat", in: "cattle").isEmpty)
         #expect(SearchText.matches(of: "cat", in: "cat category").count == 1)
     }
 }

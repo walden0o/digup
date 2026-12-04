@@ -10,9 +10,10 @@ import Testing
     }
 
     @Test func sourcesAreNumberedTextPassagesInHitOrder() {
-        let texts: [Int64: String] = [1: "  押金为两个月租金。\r\n ", 2: "photo", 3: "Offsite in Hangzhou", 4: "押金为两个月租金。"]
+        let texts: [Int64: String] = [1: "  押金为两个月租金。\r\n ", 3: "Offsite in Hangzhou", 4: "押金为两个月租金。",
+                                      7: "OCR: invoice total 42"]
         let hits = [hit(1), hit(2, .image), hit(3, path: "/docs/b.md"), hit(4), hit(5, excerpt: "from the excerpt"),
-                    hit(6), hit(7, .image, excerpt: "OCR: «invoice» total 42"), hit(8, .audio, excerpt: "x")]
+                    hit(6), hit(7, .image), hit(8, .audio, excerpt: "x")]
         let sources = Answering.sources(from: hits) { texts[$0] }
         #expect(sources.map(\.number) == [1, 2, 3, 4])
         #expect(sources.map(\.segmentID) == [1, 3, 5, 7])

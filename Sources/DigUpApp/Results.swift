@@ -22,8 +22,11 @@ struct ResultRow: Identifiable, Equatable {
     let info: [String: String]
     /// The query's words (`Searcher.terms`): what the preview highlights on a page or in a passage.
     let terms: [String]
+    /// The query as typed: the preview picks the hit's sentence against its vector, even when another window or the
+    /// panel has searched something else since.
+    let query: String
 
-    init(_ hit: SearchHit, terms: [String] = []) {
+    init(_ hit: SearchHit, terms: [String] = [], query: String = "") {
         id = hit.path
         url = URL(fileURLWithPath: hit.path)
         name = url.lastPathComponent
@@ -47,6 +50,7 @@ struct ResultRow: Identifiable, Equatable {
         size = hit.size
         info = hit.info
         self.terms = terms
+        self.query = query
     }
 
     /// The name to show: left to right as Finder shows it, also when it starts in Arabic ("ملاحظة.md", not "md.ملاحظة").
@@ -226,7 +230,7 @@ struct ResultSet: Equatable {
         let terms = Searcher.terms(query)
         var order: [ResultGroupKind] = []
         var byGroup: [ResultGroupKind: [ResultRow]] = [:]
-        ranked = hits.prefix(strong).map { ResultRow($0, terms: terms) }
+        ranked = hits.prefix(strong).map { ResultRow($0, terms: terms, query: query) }
         for row in ranked {
             let group = ResultGroupKind(row.kind)
             if byGroup[group] == nil { order.append(group) }
@@ -235,7 +239,7 @@ struct ResultSet: Equatable {
         groups = order.map {
             ResultGroup(kind: $0, rows: Array(byGroup[$0]!.prefix(rowsPerGroup)), total: byGroup[$0]!.count)
         }
-        weaker = hits.dropFirst(strong).map { ResultRow($0, terms: terms) }
+        weaker = hits.dropFirst(strong).map { ResultRow($0, terms: terms, query: query) }
     }
 
     var strongRows: [ResultRow] { groups.flatMap(\.rows) }

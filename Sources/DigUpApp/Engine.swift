@@ -159,8 +159,6 @@ nonisolated final class Engine: @unchecked Sendable {
     private var encoderFailed = false
     private var encoderIdleExit: DispatchWorkItem?
     private var vectorCache = QueryVectorCache(limit: 256)
-    // Under `lock`: the vector of the latest finished search, for sentence picking in previews.
-    private var lastSearchVector: QueryVector?
 
     // Any thread, under `lock`: the newest text typed, so embed-ahead requests that went stale are skipped.
     private var newestTyped: String?
@@ -836,7 +834,6 @@ nonisolated final class Engine: @unchecked Sendable {
     func search(_ text: String, vector: QueryVector?, prefixLast: Bool, kinds: Set<FileKind>? = nil,
                 limit: Int = 40, code: Bool = false) async -> [SearchHit] {
         if code { return await searchCode(text, vector: vector, prefixLast: prefixLast, limit: limit) }
-        if let vector { lock.withLock { lastSearchVector = vector } }
         return await withCheckedContinuation { continuation in
             searchQueue.async { [self] in
                 var values = vector?.values
@@ -891,15 +888,15 @@ nonisolated final class Engine: @unchecked Sendable {
         }
     }
 
-    /// The sentence of `text` closest in meaning to the latest search, for the preview to open on a passage at the
-    /// sentence the hit is about instead of the passage's first line. nil without a vector or an encoder, for a
-    /// passage of one sentence, or on any failure: the preview then starts at the top as before.
-    func bestSentence(in text: String) async -> Range<String.Index>? {
+    /// The sentence of `text` closest in meaning to `query`, for the preview to open on a passage at the sentence
+    /// the hit is about instead of the passage's first line. nil without a vector or an encoder, for a passage of
+    /// one sentence, or on any failure: the preview then starts at the top as before.
+    func bestSentence(in text: String, query: String) async -> Range<String.Index>? {
         let sentences = SearchText.sentences(text)
-        guard sentences.count > 1, lock.withLock({ lastSearchVector }) != nil else { return nil }
+        guard sentences.count > 1, !query.isEmpty else { return nil }
         return await withCheckedContinuation { continuation in
             encoderQueue.async { [self] in
-                guard let query = lock.withLock({ lastSearchVector }), let worker = runningEncoder() else {
+                guard let queryVector = vector(for: query, code: false), let worker = runningEncoder() else {
                     return continuation.resume(returning: nil)
                 }
                 defer { scheduleIdleExit() }
@@ -911,9 +908,9 @@ nonisolated final class Engine: @unchecked Sendable {
                         Prompts.document(title: nil, text: String(text[$0].prefix(500)))
                     })
                     var best = 0, highest = -Float.infinity
-                    for (index, vector) in embedded.enumerated() where vector.count == query.values.count {
+                    for (index, vector) in embedded.enumerated() where vector.count == queryVector.values.count {
                         var dot: Float = 0
-                        for dimension in vector.indices { dot += vector[dimension] * query.values[dimension] }
+                        for dimension in vector.indices { dot += vector[dimension] * queryVector.values[dimension] }
                         if dot > highest { highest = dot; best = index }
                     }
                     continuation.resume(returning: sentences[best])

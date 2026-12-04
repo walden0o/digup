@@ -12,8 +12,8 @@ final class Previews {
     private let cache = NSCache<NSString, NSImage>()
     /// The text of a document's passage or a stretch of code (`Engine.text(ofSegment:code:)`), set when the app starts.
     var passage: (Int64, Bool) async -> String? = { _, _ in nil }
-    /// The sentence of a passage closest in meaning to the search (`Engine.bestSentence`), set when the app starts.
-    var bestSentence: (String) async -> Range<String.Index>? = { _ in nil }
+    /// The sentence of a passage closest in meaning to a query (`Engine.bestSentence`), set when the app starts.
+    var bestSentence: (String, String) async -> Range<String.Index>? = { _, _ in nil }
 
     init() {
         cache.totalCostLimit = 48 << 20
@@ -391,14 +391,16 @@ struct Passage: View {
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.12),
                                                                                     lineWidth: 0.5))
         .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
-        // Meaning hits re-pick their sentence when the query changes; keyword hits keep the passage they have.
-        .task(id: row.previewKey + (row.matchedMeaning ? "|" + row.terms.joined(separator: " ") : "")) {
+        // Meaning hits re-pick their sentence when the query changes (any letter, not just the content words);
+        // keyword hits keep the passage they have.
+        .task(id: row.previewKey + (row.matchedMeaning ? "|" + row.query : "")) {
             guard let loaded = await Previews.shared.passage(row.segmentID, false) else {
                 passage = nil
                 return
             }
             // Sentence picking is for meaning hits; a hit on the query's words opens on them as before.
-            let picked = row.matchedMeaning && row.foundWords.isEmpty ? await Previews.shared.bestSentence(loaded) : nil
+            let picked = row.matchedMeaning && row.foundWords.isEmpty
+                ? await Previews.shared.bestSentence(loaded, row.query) : nil
             passage = (loaded, picked)
         }
     }

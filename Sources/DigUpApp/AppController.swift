@@ -82,7 +82,7 @@ final class AppController {
         }
 
         Previews.shared.passage = { [engine] id, code in await engine.text(ofSegment: id, code: code) }
-        Previews.shared.bestSentence = { [engine] text in await engine.bestSentence(in: text) }
+        Previews.shared.bestSentence = { [engine] text, query in await engine.bestSentence(in: text, query: query) }
         CodeEditor.current = CodeEditor.chosen(model.settings.codeEditor)
         download.onReady = { [weak self] in self?.engine.modelArrived() }
         engine.start()

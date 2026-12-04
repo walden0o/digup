@@ -224,6 +224,10 @@ extension SearchTextTests {
         #expect(SearchText.matches(of: "约金", in: text).count == 2)
         // Latin words keep their boundaries: "cat" is not in "category".
         #expect(SearchText.matches(of: "cat", in: "category cat").count == 1)
+        // A digit run keeps its boundary against digits and latin letters, but not ideographs:
+        // 预算20 is not in 预算2024 (the token is 2024) yet is in 预算20万 (万 is a token of its own).
+        #expect(SearchText.matches(of: "预算20", in: "预算2024年").isEmpty)
+        #expect(SearchText.matches(of: "预算20", in: "预算20万元").count == 1)
     }
 }
 

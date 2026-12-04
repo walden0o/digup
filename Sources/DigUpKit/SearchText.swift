@@ -154,8 +154,15 @@ public enum SearchText {
         let prefix = inflects(word)
         // Ideographs don't have word boundaries: 违约金 is found wherever it's written, even mid-sentence, the way
         // keyword search matches it (an adjacent phrase of single characters). Without this every hit in continuous
-        // Chinese text was rejected for having "word characters" on both sides.
-        let bounded = !hasIdeographs(needle)
+        // Chinese text was rejected for having "word characters" on both sides. An edge that's a letter or digit run
+        // keeps its boundary though: 预算20 is not in 预算2024 (the token is 2024), just as keyword search sees it.
+        // (The index's segmenting makes every ideograph a token of its own, so only a letter or digit of a
+        // space-separated script continues a token; a digit run followed by an ideograph ends exactly there.)
+        func latinWord(_ character: Character) -> Bool {
+            isWordCharacter(character) && !hasIdeographs(String(character))
+        }
+        let firstIsWordEdge = needle.first.map(latinWord) ?? false
+        let lastIsWordEdge = needle.last.map(latinWord) ?? false
         var found: [Range<String.Index>] = []
         var searchRange = NSRange(location: 0, length: haystack.length)
         while found.count < 500 {
@@ -163,10 +170,11 @@ public enum SearchText {
             guard hit.location != NSNotFound else { break }
             searchRange = NSRange(location: hit.upperBound, length: haystack.length - hit.upperBound)
             guard var range = folded.original(hit) else { continue }
-            if bounded, range.lowerBound > text.startIndex, isWordCharacter(text[text.index(before: range.lowerBound)]) {
+            if firstIsWordEdge, range.lowerBound > text.startIndex,
+               latinWord(text[text.index(before: range.lowerBound)]) {
                 continue
             }
-            if bounded, range.upperBound < text.endIndex, isWordCharacter(text[range.upperBound]) {
+            if lastIsWordEdge, range.upperBound < text.endIndex, latinWord(text[range.upperBound]) {
                 guard prefix else { continue }
                 var end = range.upperBound
                 while end < text.endIndex, isWordCharacter(text[end]) { end = text.index(after: end) }

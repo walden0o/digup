@@ -16,6 +16,7 @@ let usage = """
                                               of long PDFs and documents
       digup search <words>... [--kind K,K] [-n 10] [--json]
                                               "code: <words>" searches the code index
+      digup similar <path> [-n 10] [--json]     files like this one, by meaning alone
       digup status                            what's in the index
       digup speed [--model [--if-needed] [--when-quiet S] [--tries N]] [--json]
                                               this machine's speed next to the M4 Pro behind the estimates, and
@@ -395,6 +396,38 @@ func search(_ args: Arguments) throws {
                  encoded.timeIntervalSince(started), searched.timeIntervalSince(encoded) * 1000))
 }
 
+func similar(_ args: Arguments) throws {
+    let path = args.positional.joined(separator: " ")
+    guard !path.isEmpty else { throw CLIError("similar to what?") }
+    // The index keeps absolute paths: resolve ./x and ~/x the way the shell means them.
+    var fullPath = (path as NSString).expandingTildeInPath
+    if !fullPath.hasPrefix("/") {
+        fullPath = FileManager.default.currentDirectoryPath + "/" + fullPath
+    }
+    fullPath = (fullPath as NSString).standardizingPath
+    let store = try IndexStore(directory: args.indexFolder, file: IndexStore.mainFile)
+    let searcher = try Searcher(store: store)
+    guard let file = try searcher.fileID(ofPath: fullPath) else {
+        throw CLIError("not in the index: \(fullPath)")
+    }
+    let hits = try searcher.similar(toFile: file, limit: args.values["-n"].flatMap(Int.init) ?? 10,
+                                    zGate: args.zGate)
+    if args.flags.contains("--json") {
+        let rows = hits.map(hitFields)
+        let data = try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
+        print(String(data: data, encoding: .utf8) ?? "[]")
+        return
+    }
+    if hits.isEmpty { print("nothing like it") }
+    for (rank, hit) in hits.enumerated() {
+        let place = location(hit)
+        print(String(format: "%2d. %@ %@  %@   (z %.1f, cosine %.2f)", rank + 1, pad(hit.kind.rawValue, 10),
+                     (hit.path as NSString).lastPathComponent, place.isEmpty ? "" : "[\(place)]",
+                     hit.z ?? 0, hit.cosine ?? 0))
+        print("      \(tilde((hit.path as NSString).deletingLastPathComponent))")
+    }
+}
+
 func status(_ args: Arguments) throws {
     let store = try args.store()
     let counts = try store.counts()
@@ -715,6 +748,7 @@ do {
     case "estimate": try estimate(args)
     case "index": try index(args)
     case "search": try search(args)
+    case "similar": try similar(args)
     case "status": try status(args)
     case "speed": try speed(args)
     case "eval": try evaluate(args)

@@ -878,6 +878,38 @@ nonisolated final class Engine: @unchecked Sendable {
         }
     }
 
+    /// Files like the one at `path`, by meaning alone (`Searcher.similar`): empty when it isn't in the index.
+    /// Filtered like a search is: a folder taken out of the app or a file gone from disk doesn't come back as
+    /// "similar", however long its rows outlive it in the index.
+    func similar(toPath path: String, code: Bool = false, limit: Int = 60) async -> [SearchHit] {
+        await withCheckedContinuation { continuation in
+            searchQueue.async { [self] in
+                let index = code ? codeSearcher : searcher
+                guard let index, let id = try? index.fileID(ofPath: path) else {
+                    return continuation.resume(returning: [])
+                }
+                let hits = (try? index.similar(toFile: id, limit: limit)) ?? []
+                // Filtered like the search it came from: code by the code roots, documents by the folders' rules.
+                if code {
+                    let (roots, skipped) = lock.withLock { (self.codeRoots.map(\.path), self.codeExcluded.map(\.path)) }
+                    return continuation.resume(returning: hits.filter { hit in
+                        FolderSelection.isSearched(hit.path, folders: roots, skipped: skipped)
+                            && FileManager.default.fileExists(atPath: hit.path)
+                    })
+                }
+                let (chosen, excluded, types): ([URL], [URL], Set<String>) = lock.withLock {
+                    (self.roots, self.excluded, Set(self.excludedTypes))
+                }
+                let folders = chosen.map(\.path), skipped = excluded.map(\.path)
+                continuation.resume(returning: hits.filter { hit in
+                    FolderSelection.isSearched(hit.path, folders: folders, skipped: skipped)
+                        && !types.contains((hit.path as NSString).pathExtension.lowercased())
+                        && FileManager.default.fileExists(atPath: hit.path)
+                })
+            }
+        }
+    }
+
     /// The text of the part of a file a hit points at (a document's passage, a page, a stretch of code), for the
     /// preview.
     func text(ofSegment id: Int64, code: Bool = false) async -> String? {

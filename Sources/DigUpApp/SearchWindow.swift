@@ -239,6 +239,33 @@ final class SearchModel {
         navigated = true
     }
 
+    /// What the results are similar to, when they aren't a query's: the file's name, shown where the query was.
+    /// Typing clears it (the field drives a search again).
+    var similarSource: String?
+
+    /// Right-click's "Find Similar": files like this one, by meaning alone, in place of the query's results.
+    func findSimilar(to row: ResultRow) {
+        generation += 1
+        let current = generation
+        task?.cancel()
+        navigated = false
+        similarSource = nil
+        results = .empty
+        counts = [:]
+        hasResults = false
+        let code = isCode
+        task = Task {
+            let hits = await engine.similar(toPath: row.url.path, code: code)
+            guard !Task.isCancelled, current == generation else { return }
+            results = ResultSet(hits)
+            similarSource = row.name
+            showWeaker = false
+            selection = rows.first?.id
+            hasResults = true
+            log("window: similar to \(row.name): \(hits.count) results")
+        }
+    }
+
     /// A click in the search field: keys are the text's again.
     func editing() {
         navigated = false
@@ -268,6 +295,7 @@ final class SearchModel {
         let current = generation
         task?.cancel()
         navigated = false
+        similarSource = nil
         let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let code = isCode
         let text = CodeQuery.text(of: typed) ?? typed
@@ -462,7 +490,9 @@ struct SearchWindowView: View {
                 .lineLimit(1)
                 .help("Folders and indexing")
             Spacer()
-            if search.hasResults, !search.query.isEmpty {
+            if let source = search.similarSource, search.hasResults {
+                Text("Similar to \(source)").lineLimit(1)
+            } else if search.hasResults, !search.query.isEmpty {
                 Text(model.resultsCaveat ?? resultCount).lineLimit(1)
             }
             if let version = model.updateAvailable {
@@ -593,7 +623,7 @@ private struct ResultsGrid: View {
         GridCell(row: row, selected: row.id == search.selectedRow?.id)
             .id(row.id)
             .overlay(FileDragArea(url: row.url, openTitle: row.openTitle, onClick: { search.select(row) },
-                                  onOpen: { search.open(row) }))
+                                  onOpen: { search.open(row) }, onFindSimilar: { search.findSimilar(to: row) }))
     }
 }
 
@@ -686,7 +716,7 @@ private struct CodeResultsList: View {
         CodeResultRow(row: row, selected: row.id == search.selectedRow?.id)
             .id(row.id)
             .overlay(FileDragArea(url: row.url, openTitle: row.openTitle, onClick: { search.select(row) },
-                                  onOpen: { search.open(row) }))
+                                  onOpen: { search.open(row) }, onFindSimilar: { search.findSimilar(to: row) }))
     }
 }
 

@@ -257,6 +257,73 @@ public final class Searcher {
         return hits
     }
 
+    /// Files like `file`, by meaning alone: every vector scored against the file's own vectors, the best pair
+    /// counts. A picture finds pictures that look like it, a document the documents about the same thing, a video
+    /// what's like its frames or its sound. The file itself is out. Words play no part: there's no query to have any.
+    public func similar(toFile file: Int64, limit: Int = 20, zGate: Double = 2.0) throws -> [SearchHit] {
+        if !vectorsLoaded { try reload() }
+        guard let matrix, !rowFile.isEmpty else { return [] }
+        let sources = rowFile.indices.filter { rowFile[$0] == file }
+        guard !sources.isEmpty else { return [] }
+        // The strongest pair of one of the file's vectors and each row. (They're all L2-normalized: cosine is dot.)
+        var scores = [Float](repeating: -.infinity, count: rowFile.count)
+        var query = [Float](repeating: 0, count: Vectors.dimension)
+        for source in sources {
+            query.withUnsafeMutableBufferPointer { target in
+                Vectors.floats(fromHalf: matrix.halves + source * Vectors.dimension, count: Vectors.dimension,
+                               to: target.baseAddress!)
+            }
+            for (index, score) in score(query).enumerated() where score > scores[index] { scores[index] = score }
+        }
+        // The scale is the other files': the file's own vectors score a perfect 1 against themselves, which
+        // would pull the mean up and the deviation wide, and the best match's z down under the gate.
+        let scale = zip(rowSetsScale, rowFile).map { $0 && $1 != file }
+        let meaning = Self.meaning(scores, rowModality, setsScale: scale)
+        var best: [Int64: (z: Double, cosine: Double, row: Int)] = [:]
+        for row in 0..<scores.count where rowFile[row] != file {
+            let z = meaning[row]
+            if z > (best[rowFile[row]]?.z ?? -.infinity) { best[rowFile[row]] = (z, Double(scores[row]), row) }
+        }
+        // The z gate of search, scaled by the index the same way: in a small index nothing can stand out as far.
+        let zBound = (Double(rowFile.count - sources.count) - 1) / Double(max(rowFile.count - sources.count, 1)).squareRoot()
+        let gate = min(zGate, 0.8 * max(zBound, 0))
+        var hits: [SearchHit] = []
+        let ordered = best.filter { $0.value.z >= gate }
+            .sorted { $0.value.z > $1.value.z || ($0.value.z == $1.value.z && $0.key < $1.key) }
+        for (other, semantic) in ordered.prefix(limit) {
+            var path = "", kind = FileKind.doc, modified = 0.0, size: Int64 = 0, info: [String: String] = [:]
+            try store.db.query("SELECT path, kind, mtime, size, info FROM files WHERE id = ?", [.int(other)]) {
+                path = $0.text(0) ?? ""
+                kind = FileKind(rawValue: $0.text(1) ?? "") ?? .doc
+                modified = $0.double(2)
+                size = $0.int(3)
+                if let json = $0.text(4)?.data(using: .utf8) {
+                    info = (try? JSONSerialization.jsonObject(with: json) as? [String: String]) ?? [:]
+                }
+            }
+            let segmentID = rowSegment[semantic.row]
+            var segment = SegmentKind.name, loc: Double?, locEnd: Double?, storedExcerpt: String?
+            try store.db.query("SELECT kind, loc, loc_end, excerpt FROM segments WHERE id = ?", [.int(segmentID)]) {
+                segment = SegmentKind(rawValue: $0.text(0) ?? "") ?? .name
+                loc = $0.isNull(1) ? nil : $0.double(1)
+                locEnd = $0.isNull(2) ? nil : $0.double(2)
+                storedExcerpt = $0.text(3)
+            }
+            hits.append(SearchHit(path: path, kind: kind, score: semantic.z, z: semantic.z, gate: gate,
+                                  cosine: semantic.cosine, keywordRank: nil, segment: segment, segmentID: segmentID,
+                                  loc: loc, locEnd: locEnd, excerpt: storedExcerpt, modified: modified, size: size,
+                                  info: info, focus: nil))
+        }
+        return hits
+    }
+
+    /// The file's id by its path, for `similar`: nil when it isn't in the index.
+    public func fileID(ofPath path: String) throws -> Int64? {
+        var id: Int64?
+        try store.db.query("SELECT id FROM files WHERE path = ?", [.text(path)]) { id = $0.int(0) }
+        return id
+    }
+
     /// Code: the stretch to point at, and the line in it to open at. A name looked up points at the stretch that
     /// defines it, when one does (not the ones that call it). Otherwise the line is the first with the query's words,
     /// when they matched in this stretch; a match by meaning alone opens at the stretch's first line.

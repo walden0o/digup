@@ -432,6 +432,8 @@ struct FileDragArea: NSViewRepresentable {
     var openTitle = "Open"
     let onClick: () -> Void
     let onOpen: () -> Void
+    /// Right-click's "Find Similar", when the results view offers it.
+    var onFindSimilar: (() -> Void)?
 
     func makeNSView(context: Context) -> FileDragView { FileDragView() }
 
@@ -440,6 +442,7 @@ struct FileDragArea: NSViewRepresentable {
         view.openTitle = openTitle
         view.onClick = onClick
         view.onOpen = onOpen
+        view.onFindSimilar = onFindSimilar
     }
 }
 
@@ -448,6 +451,7 @@ final class FileDragView: NSView, NSDraggingSource {
     var openTitle = "Open"
     var onClick: () -> Void = {}
     var onOpen: () -> Void = {}
+    var onFindSimilar: (() -> Void)?
     private var mouseDownEvent: NSEvent?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -488,6 +492,9 @@ final class FileDragView: NSView, NSDraggingSource {
         let menu = NSMenu()
         menu.addItem(ActionMenuItem(openTitle) { [onOpen] in onOpen() })
         menu.addItem(ActionMenuItem("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) })
+        if let onFindSimilar {
+            menu.addItem(ActionMenuItem("Find Similar") { onFindSimilar() })
+        }
         menu.addItem(.separator())
         menu.addItem(ActionMenuItem("Copy") {
             NSPasteboard.general.clearContents()

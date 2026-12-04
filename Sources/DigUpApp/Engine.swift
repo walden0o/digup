@@ -955,7 +955,7 @@ nonisolated final class Engine: @unchecked Sendable {
         return await withCheckedContinuation { continuation in
             searchQueue.async { [self] in
                 let index = code ? codeSearcher : searcher
-                let sources = Answering.sources(from: hits) { id in (try? index?.text(ofSegment: id)) ?? nil }
+                let sources = Answering.sources(from: hits) { id in (try? index?.passage(ofSegment: id)) ?? nil }
                 let byID = Dictionary(hits.map { ($0.segmentID, $0) }) { first, _ in first }
                 continuation.resume(returning: sources.compactMap { source in
                     byID[source.segmentID].map { (source, $0) }

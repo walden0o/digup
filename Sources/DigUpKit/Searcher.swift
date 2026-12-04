@@ -144,6 +144,9 @@ public final class Searcher {
         // many words to stand for one.
         if identifier == nil {
             for index in terms.indices where terms[index].count >= 3 && !patterns[index].hasSuffix("*") {
+                // One word becomes a prefix when it's in no file as written. A multi-piece phrase (ideographs)
+                // doesn't: a prefix on its last piece is no looser than the pieces in any order.
+                guard !patterns[index].contains(" ") else { continue }
                 if try !isIndexed(patterns[index]) { patterns[index] += "*" }
             }
         }
@@ -178,7 +181,13 @@ public final class Searcher {
         let lookup = Self.isLookup(terms) || identifier != nil
         let (meaningWeight, wordsWeight) = lookup ? (0.5, wordWeight * 2) : (1, wordWeight)
         let hinted = Self.kindHints(text)
-        var candidates = Set(best.filter { $0.value.z >= zGate }.keys)
+        // A z-score is bounded by the sample: the most a row can stand out in n rows is (n-1)/√n, so in a small
+        // index nothing can ever reach the gate (n = 3 caps z at 1.2 and the best answer to any query was hidden).
+        // The gate scales down with the index, to nothing below a handful of rows; past a few dozen rows the
+        // bound is above the gate and nothing changes.
+        let zBound = (Double(rowFile.count) - 1) / Double(rowFile.count).squareRoot()
+        let gate = min(zGate, 0.8 * max(zBound, 0))
+        var candidates = Set(best.filter { $0.value.z >= gate }.keys)
         for (file, share) in coverage where share >= 0.5 { candidates.insert(file) }
         var scored: [Int64: Double] = [:]
         for file in candidates {
@@ -196,7 +205,7 @@ public final class Searcher {
             let semantic = best[file]
             let keyword = wordRank[file]
             // Point at the best meaning segment if it stands out; else at the segment the words matched.
-            let useMeaning = semantic.map { $0.z >= zGate || keyword == nil } ?? false
+            let useMeaning = semantic.map { $0.z >= gate || keyword == nil } ?? false
             guard var segmentID = useMeaning ? semantic.map({ rowSegment[$0.row] }) : keyword?.1.segment else { continue }
             var focus: Double?
             if isCode {
@@ -391,11 +400,19 @@ public final class Searcher {
 
     /// FTS5 patterns for the query's words: quoted, and as prefixes for the last word while it's being typed and for
     /// words of languages that attach endings (`SearchText.inflects`). `search` makes a word that's in no file a
-    /// prefix too.
+    /// prefix too. A word with ideographs becomes one phrase of its pieces (`SearchText.ftsPieces`), which is how
+    /// the index keeps them: "高筋面粉" → `"高 筋 面 粉"`, adjacent exactly as written.
     static func patterns(_ terms: [String], prefixLast: Bool) -> [String] {
         terms.enumerated().map { index, term in
             let prefix = (prefixLast && index == terms.count - 1) || SearchText.inflects(term)
-            return "\"\(term)\"" + (prefix ? "*" : "")
+            let pieces = SearchText.ftsPieces(term)
+            if pieces.count == 1 {
+                return "\"\(pieces[0])\"" + (prefix ? "*" : "")
+            }
+            // A prefix on a phrase goes on its last token, inside the quotes.
+            var phrase = pieces.joined(separator: " ")
+            if prefix { phrase += "*" }
+            return "\"\(phrase)\""
         }
     }
 

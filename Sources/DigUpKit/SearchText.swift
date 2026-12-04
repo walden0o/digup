@@ -30,6 +30,51 @@ public enum SearchText {
         word.unicodeScalars.contains { Script.indic.contains($0.value) || Script.arabic.contains($0.value) }
     }
 
+    /// Whether the word has letters of languages written without spaces (Chinese, Japanese, Korean).
+    public static func hasIdeographs(_ word: String) -> Bool {
+        word.unicodeScalars.contains { Script.ideographic($0.value) }
+    }
+
+    /// `normalized` text with every ideograph made a word of its own, for keyword search's index: FTS's tokenizer
+    /// keeps a run of letters as one word, so an unspaced Chinese sentence would otherwise be a single "word" that
+    /// only a prefix of itself could match. Letters and digits stay in their runs:
+    /// "面团需要高筋面粉500克" → "面 团 需 要 高 筋 面 粉 500 克", and text without ideographs is unchanged.
+    public static func segmented(_ text: String) -> String {
+        guard hasIdeographs(text) else { return text }
+        var out = String.UnicodeScalarView()
+        var previous: Unicode.Scalar?
+        for scalar in text.unicodeScalars {
+            let ideograph = Script.ideographic(scalar.value)
+            let wasIdeograph = previous.map { Script.ideographic($0.value) } ?? false
+            let space = previous.map { !$0.properties.isWhitespace } ?? false
+            if space, !scalar.properties.isWhitespace, ideograph || wasIdeograph {
+                out.append(" ")
+            }
+            out.append(scalar)
+            previous = scalar
+        }
+        return String(out)
+    }
+
+    /// A query word as the pieces keyword search can match it by: itself when it has no ideographs, else its letters
+    /// and digits in their runs between the single ideographs ("q4预算" → ["q4", "预", "算"]). The pieces of a
+    /// multi-piece word are matched as one adjacent phrase, which is exactly how the word is written.
+    public static func ftsPieces(_ word: String) -> [String] {
+        guard hasIdeographs(word) else { return [word] }
+        var pieces: [String] = []
+        var run = String.UnicodeScalarView()
+        for scalar in word.unicodeScalars {
+            if Script.ideographic(scalar.value) {
+                if !run.isEmpty { pieces.append(String(run)); run = String.UnicodeScalarView() }
+                pieces.append(String(scalar))
+            } else {
+                run.append(scalar)
+            }
+        }
+        if !run.isEmpty { pieces.append(String(run)) }
+        return pieces
+    }
+
     /// Whether text says something in words: at least a fifth of what isn't space is letters (marks count, such as
     /// Bengali vowel signs). A data dump or a table of numbers isn't, and gets keyword search only: a meaning vector of
     /// digits matches nothing anyone would describe. On the testbed (2026-10-09) real pages and chunks had 30% letters

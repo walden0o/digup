@@ -20,6 +20,15 @@ import Testing
         #expect(SearchText.hasProse("Q4 预算增加20%"))
     }
 
+    @Test func ideographsAreSegmentedForKeywordSearch() {
+        #expect(SearchText.segmented("面团需要高筋面粉500克") == "面 团 需 要 高 筋 面 粉 500 克")
+        #expect(SearchText.segmented("plain english") == "plain english")
+        #expect(SearchText.segmented("Q4 预算") == "Q4 预 算")
+        #expect(SearchText.ftsPieces("高筋面粉") == ["高", "筋", "面", "粉"])
+        #expect(SearchText.ftsPieces("q4预算") == ["q4", "预", "算"])
+        #expect(SearchText.ftsPieces("milk") == ["milk"])
+    }
+
     let folder: URL = {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpTests-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

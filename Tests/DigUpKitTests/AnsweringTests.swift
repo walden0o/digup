@@ -1,0 +1,75 @@
+import Foundation
+import Testing
+@testable import DigUpKit
+
+@Suite struct AnsweringTests {
+    private func hit(_ id: Int64, _ segment: SegmentKind = .chunk, path: String = "/docs/a.txt", loc: Double? = nil,
+                     locEnd: Double? = nil, excerpt: String? = nil) -> SearchHit {
+        SearchHit(path: path, kind: .doc, score: 1, z: nil, gate: 2, cosine: nil, keywordRank: nil, segment: segment,
+                  segmentID: id, loc: loc, locEnd: locEnd, excerpt: excerpt, modified: 0, size: 0, info: [:])
+    }
+
+    @Test func sourcesAreNumberedTextPassagesInHitOrder() {
+        let texts: [Int64: String] = [1: "  押金为两个月租金。\r\n ", 2: "photo", 3: "Offsite in Hangzhou", 4: "押金为两个月租金。"]
+        let hits = [hit(1), hit(2, .image), hit(3, path: "/docs/b.md"), hit(4), hit(5, excerpt: "from the excerpt"),
+                    hit(6)]
+        let sources = Answering.sources(from: hits) { texts[$0] }
+        #expect(sources.map(\.number) == [1, 2, 3])
+        #expect(sources.map(\.segmentID) == [1, 3, 5])
+        #expect(sources[0].text == "押金为两个月租金。")
+        #expect(sources[2].text == "from the excerpt")
+    }
+
+    @Test func sourcesStayWithinTheirBudget() {
+        let long = String(repeating: "字", count: 1000)
+        let hits = (1...10).map { hit(Int64($0)) }
+        let sources = Answering.sources(from: hits, text: { "\($0)" + long }, maxSources: 4, maxCharacters: 600,
+                                        totalCharacters: 1500)
+        #expect(sources.count == 3)
+        #expect(sources.allSatisfy { $0.text.count <= 601 })
+        #expect(sources.reduce(0) { $0 + $1.text.count } <= 1503)
+        #expect(sources[0].text.hasSuffix("…"))
+    }
+
+    @Test func titlesNameThePlace() {
+        let page = Answering.sources(from: [hit(1, .page, path: "/x/report.pdf", loc: 3)]) { _ in "t" }
+        #expect(page[0].title == "report.pdf, p. 3")
+        let lines = Answering.sources(from: [hit(1, .lines, path: "/x/main.swift", loc: 10, locEnd: 42)]) { _ in "t" }
+        #expect(lines[0].title == "main.swift, lines 10-42")
+    }
+
+    @Test func promptNumbersThePassages() {
+        let sources = Answering.sources(from: [hit(1, path: "/d/租房合同.txt"), hit(2, path: "/d/b.md")]) {
+            $0 == 1 ? "月租金6800元" : "Hangzhou"
+        }
+        let messages = Answering.messages(question: "月租金多少?", sources: sources)
+        #expect(messages.map(\.role) == ["system", "user"])
+        #expect(messages[1].content.contains("[1] 租房合同.txt\n月租金6800元"))
+        #expect(messages[1].content.contains("[2] b.md\nHangzhou"))
+        #expect(messages[1].content.contains("问题:月租金多少?"))
+    }
+
+    @Test func citationsSplitTheAnswer() {
+        let parts = Answering.parts(of: "月租金6800元[1],押金两个月【2】。See [1, 3][2] and [9] or [x].", count: 3)
+        #expect(parts == [.text("月租金6800元"), .cite(1), .text(",押金两个月"), .cite(2), .text("。See "), .cite(1),
+                          .cite(3), .cite(2), .text(" and [9] or [x].")])
+        #expect(Answering.parts(of: "[1、2]", count: 2) == [.cite(1), .cite(2)])
+        #expect(Answering.parts(of: "[1\u{FF0C}2]", count: 2) == [.cite(1), .cite(2)])
+        #expect(Answering.parts(of: "unclosed [1", count: 2) == [.text("unclosed [1")])
+        #expect(Answering.parts(of: "[1]", count: 0) == [.text("[1]")])
+        #expect(Answering.cited(in: "a [2] b [1][2] c [7]", count: 3) == [2, 1])
+    }
+
+    @Test func utf8StreamHoldsSplitCharacters() {
+        let bytes = Array("租金6800元 ok".utf8)
+        var stream = UTF8Stream()
+        var text = ""
+        for byte in bytes { text += stream.push([byte]) }
+        text += stream.finish()
+        #expect(text == "租金6800元 ok")
+        var split = UTF8Stream()
+        #expect(split.push(Array(bytes[0..<2])) == "")
+        #expect(split.push(Array(bytes[2..<4])) == "租")
+        #expect(split.finish() == "\u{FFFD}")
+    }
+}

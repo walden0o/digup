@@ -55,9 +55,12 @@ enum DocExtractor {
         // Legacy binary Office has no direct reader anywhere; LibreOffice is the only way in.
         if ["xls", "ppt"].contains(ext) {
             if let modern = LibreOffice.modernized(url) {
-            defer { try? FileManager.default.removeItem(at: modern.deletingLastPathComponent()) }
-            return try OfficeText.text(of: modern, type: modern.pathExtension.lowercased())
-        }
+                defer { try? FileManager.default.removeItem(at: modern.deletingLastPathComponent()) }
+                // A workbook whose sheet XML passes the zip readers' cap can't be read whole; the plain-text
+                // conversion (first sheet only) still beats nothing.
+                if let text = try? OfficeText.text(of: modern, type: modern.pathExtension.lowercased()) { return text }
+                if let text = LibreOffice.text(of: url) { return text }
+            }
             if LibreOffice.soffice != nil {
                 // Installed but couldn't convert it: that's the file's fault, and retries won't change it.
                 throw ExtractError.unreadable("legacy Office (.\(ext)) couldn't be converted")

@@ -73,7 +73,7 @@ extension MediaInfo {
 enum MusicTags {
     static func of(_ url: URL) -> String? {
         guard let text = try? FFmpeg.output(FFmpeg.ffprobe,
-                                            ["-v", "error", "-show_entries", "format_tags", "-of",
+                                            ["-v", "error", "-show_entries", "format_tags:stream_tags", "-of",
                                              "default=noprint_wrappers=1", url.path]) else { return nil }
         var parts: [String] = []
         for line in text.split(separator: "\n") {

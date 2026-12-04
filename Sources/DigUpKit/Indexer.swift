@@ -699,14 +699,20 @@ public final class Indexer {
     }
 
     private func audio(_ file: FileRecord, pieces: [MediaPiece], duration: Double) throws -> (String, String?) {
+        // A music file's tags are words to find it by ("who sings this", a genre): keyword search only, the sound
+        // itself is what meaning knows. They're written even when there's nothing to embed — a silent or
+        // two-second song is still found by its artist.
+        let tags = MusicTags.of(URL(fileURLWithPath: file.path))
         guard !pieces.isEmpty else {
-            try store.finish(file.id, state: "skipped", detail: "silent or shorter than 2 s")
+            try store.db.transaction {
+                if let tags {
+                    try store.addSegment(file: file.id, kind: .chunk, modality: .none, text: tags)
+                }
+                try store.finish(file.id, state: "skipped", detail: "silent or shorter than 2 s")
+            }
             return ("skipped", "silent or too short")
         }
         let vectors = try fullWorker().embedAudio(pieces.map(\.path))
-        // A music file's tags are words to find it by ("who sings this", a genre): keyword search only, the sound
-        // itself is what meaning knows.
-        let tags = MusicTags.of(URL(fileURLWithPath: file.path))
         try store.db.transaction {
             for (piece, embedding) in zip(pieces, vectors) {
                 try store.addSegment(file: file.id, kind: .audio, modality: .audio, loc: piece.start, locEnd: piece.end,

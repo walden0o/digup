@@ -133,12 +133,9 @@ extension MediaInfo {
         return seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
 }
-#endif
-
 /// A music file's tags as searchable words: artist, title, album, genre. nil when it has none.
 enum MusicTags {
     static func of(_ url: URL) -> String? {
-        #if canImport(AVFoundation)
         let asset = AVURLAsset(url: url)
         var parts: [String] = []
         for item in asset.commonMetadata {
@@ -148,8 +145,7 @@ enum MusicTags {
             if !parts.contains(value) { parts.append(value) }
         }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
-        #else
-        return nil
-        #endif
     }
 }
+
+#endif

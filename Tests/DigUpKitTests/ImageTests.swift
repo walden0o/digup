@@ -66,6 +66,25 @@ import ImageIO
     }
     #endif
 
+    #if !canImport(ImageIO)
+    @Test func vectorPicturesAreDrawnByFFmpegWhenAvailable() throws {
+        guard ImageExtractor.drawsVectorPictures else { return }   // ffmpeg here lacks librsvg; indexing reports it
+        let chart = folder.appendingPathComponent("chart-portable.svg")
+        try ##"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="400" height="400" fill="#f00"/><rect x="400" width="400" height="400" fill="#00f"/></svg>"##
+            .write(to: chart, atomically: true, encoding: .utf8)
+        let prepared = try ImageExtractor.prepare(chart, maxPixel: 1024, minSide: 256, to: folder, png: true)
+        #expect(prepared.width == 800 && prepared.height == 400)
+        let shown = try Self.decode(prepared.path)
+        #expect(shown.width == 1024 && shown.height == 512)
+        #expect(shown.quadrants == ["R", "B", "R", "B"])
+    }
+
+    @Test func svgIsClassifiedAsAnImage() {
+        let file = folder.appendingPathComponent("chart.svg")
+        #expect(Rules.classify(file, values: nil, options: IndexOptions()) == .index(.image))
+    }
+    #endif
+
     #if canImport(AppKit)
     @Test func vectorPicturesAreDrawn() throws {
         // An SVG, which ImageIO doesn't open: red on the left, blue on the right, 800×400 points.

@@ -26,14 +26,24 @@
 | 代码搜索 | ✅ | ✅ | ✅ |
 | 音乐标签索引 | ✅ | ✅ | ✅ |
 | LibreOffice 文档兜底 | ✅ 老 `.xls/.ppt` 也需 LibreOffice | ✅ 需安装 LibreOffice | ✅ 需安装 LibreOffice |
-| 截图/扫描 PDF 内文字 OCR | ✅ Apple Vision | ❌ | ❌ |
-| RAW 照片、SVG | ✅ | ❌ | ❌ |
+| 截图/扫描 PDF 内文字 OCR | ✅ Apple Vision | ⚠️ 可选 Tesseract | ⚠️ 可选 Tesseract |
+| RAW 照片、SVG | ✅ | ⚠️ SVG 经 ffmpeg/librsvg；RAW 需可选 ImageMagick/libraw | ⚠️ SVG 经 ffmpeg/librsvg；RAW 需可选 ImageMagick/libraw |
 | CLI：search / similar / ask | ✅ | ✅ | ✅ |
 | Find Similar 图形界面 | ✅ | ✅（结果右键） | ✅（结果右键） |
 | Ask 图形界面、答案模型下载面板 | ✅ | ✅ | ✅ |
 | PDF 引用内置跳页/高亮查看器 | ✅ | ❌ | ❌ |
 
-跨平台功能一致是**保留下来的核心功能**的硬要求，但不等于把现有所有功能无差别移植到三端。结合产品审阅，下一步先做功能减法：索引、搜索、预览/高亮、结果打开、代码搜索和带引用的 Ask 是核心；Explore 聚类视图已从产品中移除；Find Similar 暂缓 shell 移植，先用真实使用证据决定去留；Ask 不多轮扩张，只做可信引用层。核心功能的一致化顺序是：shell 版 Ask 与答案模型下载（进行中）→ 引用跳页体验 → 便携 OCR / RAW / SVG。
+跨平台功能一致是**保留下来的核心功能**的硬要求，但不等于把现有所有功能无差别移植到三端。结合产品审阅，索引、搜索、预览/高亮、结果打开、代码搜索和带引用的单轮 Ask 是核心；Explore 聚类视图已从产品中移除；Find Similar 保留为结果右键里的轻量动作；Ask 不多轮扩张，只做可信引用层。桌面端剩余主要差距是便携 OCR / RAW / SVG 的条件支持。
+
+## 可选格式与 OCR 支持
+
+Windows/Linux 的便携引擎尽量保持离线、可降级：
+
+- **Tesseract OCR**：安装 `tesseract` 后，截图和扫描 PDF 页会提取可关键词搜索的文字；优先使用 `chi_sim+eng`（如果语言包存在）。也可用 `DIGUP_TESSERACT` 指向可执行文件或所在目录。未安装时不影响语义图片索引，只是缺少 OCR 精确词。
+- **SVG**：由 ffmpeg 的 `librsvg` 解码器栅格化；使用无 librsvg 的 ffmpeg 时会在文件状态中说明。
+- **RAW**：通过可选 ImageMagick（`magick`，Linux/macOS 也兼容 `convert`）及其 libraw/DNG delegate 解码 CR2/CR3/NEF/ARW/DNG/RAF/ORF/RW2。未安装时会明确标记需要 ImageMagick，不会静默跳过。
+
+这些外部工具只在索引本机文件时运行；不会把文件内容上传到网络。
 
 ## 模型、隐私和网络
 

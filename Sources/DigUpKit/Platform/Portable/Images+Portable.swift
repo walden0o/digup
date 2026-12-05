@@ -5,12 +5,15 @@ import CStb
 import Foundation
 
 extension ImageExtractor {
-    /// No SVG here yet: stb and ffmpeg don't draw vector pictures.
-    static let drawsVectorPictures = false
+    /// Whether this ffmpeg can rasterize SVGs (its librsvg decoder). Checked once: `-decoders` is a small text query.
+    static let drawsVectorPictures: Bool = {
+        guard let text = try? FFmpeg.output(FFmpeg.ffmpeg, ["-hide_banner", "-decoders"]) else { return false }
+        return text.contains("librsvg") || text.contains(" svg ")
+    }()
 
     /// Writes a downscaled copy for the model: decoded in full, turned the way the camera held it, scaled so the long
-    /// side is `maxPixel`. stb reads JPEG, PNG, BMP, GIF, PSD, TGA and PNM here; HEIC, WebP, TIFF and AVIF go through
-    /// ffmpeg (`decodeWithFFmpeg`). RAW isn't read yet, and says so.
+    /// side is `maxPixel`. stb reads JPEG, PNG, BMP, GIF, PSD, TGA and PNM here; HEIC, WebP, TIFF, AVIF and SVG go
+    /// through ffmpeg (`decodeWithFFmpeg`), RAW through optional ImageMagick/libraw (`decodeWithImageMagick`).
     static func prepare(_ url: URL, maxPixel: Int, minSide: Int, to folder: URL, png: Bool) throws -> Prepared {
         let exif = EXIF.read(url)
         var image: RGBImage
@@ -22,11 +25,16 @@ extension ImageExtractor {
             guard let decoded = RGBImage.load(url.path) else { throw ExtractError.unreadable("can't decode image") }
             image = decoded.oriented(exif?.orientation ?? 1)
         } else {
-            if let note = notReadYet(url.pathExtension.lowercased()) { throw ExtractError.unreadable(note) }
-            if exif?.tiled == true {
-                throw ExtractError.unreadable("tiled TIFF pictures aren't read on this system yet")
+            let ext = url.pathExtension.lowercased()
+            if rawExtensions.contains(ext) {
+                image = try decodeWithImageMagick(url)
+            } else {
+                if let note = notReadYet(ext) { throw ExtractError.unreadable(note) }
+                if exif?.tiled == true {
+                    throw ExtractError.unreadable("tiled TIFF pictures aren't read on this system yet")
+                }
+                image = try decodeWithFFmpeg(url)
             }
-            image = try decodeWithFFmpeg(url)
             // Its size as shown (ImageIO reports it as stored: the two differ for a picture turned 90°).
             (width, height) = (image.width, image.height)
             guard max(width, height) >= minSide else { throw ExtractError.tooSmall(width, height) }
@@ -63,18 +71,90 @@ extension ImageExtractor {
         return image
     }
 
+    /// RAW camera formats ImageMagick can delegate to libraw/DNG readers for. Kept in one place so classification,
+    /// errors and docs don't drift apart.
+    static let rawExtensions: Set<String> = ["cr2", "cr3", "nef", "arw", "dng", "raf", "orf", "rw2"]
+
+    /// Whether an optional RAW decoder is installed here.
+    static var readsRawPictures: Bool { imageMagick != nil }
+
+    /// ImageMagick's command (`magick` everywhere; `convert` only off Windows, where that name is the disk converter).
+    static let imageMagick: String? = {
+        if let magick = FileSystem.executable("magick") { return magick }
+        #if os(Windows)
+        return nil
+        #else
+        return FileSystem.executable("convert")
+        #endif
+    }()
+
+    /// A RAW picture through ImageMagick as 8-bit RGB PPM. Optional support: without ImageMagick/libraw the file fails
+    /// with a clear note rather than vanishing, and no partial or cloud conversion is attempted.
+    static func decodeWithImageMagick(_ url: URL) throws -> RGBImage {
+        guard let tool = imageMagick else {
+            throw ExtractError.unreadable("RAW pictures need ImageMagick with libraw/DNG support installed")
+        }
+        var data = Data()
+        try FFmpeg.run(tool, [url.path + "[0]", "-auto-orient", "-depth", "8", "ppm:-"]) { data.append($0) }
+        guard let image = RGBImage.load(data) else { throw ExtractError.unreadable("can't decode RAW image") }
+        return image
+    }
+
     /// Why a picture of a kind neither stb nor ffmpeg decodes isn't readable, for the file's note.
     static func notReadYet(_ ext: String) -> String? {
-        let raw: Set<String> = ["cr2", "nef", "arw", "dng", "raf", "orf", "rw2"]
-        return raw.contains(ext) ? "RAW pictures (\(ext.uppercased())) aren't read on this system yet" : nil
+        if rawExtensions.contains(ext) {
+            return imageMagick == nil ? "RAW pictures (\(ext.uppercased())) need ImageMagick with libraw/DNG support" : nil
+        }
+        if ext == "svg" {
+            return drawsVectorPictures ? nil : "SVG pictures need ffmpeg built with librsvg"
+        }
+        return nil
     }
 }
 
 extension OCR {
-    static let isAvailable = false
+    /// Tesseract, where the platform has no native OCR: beside the usual PATH lookup, `DIGUP_TESSERACT` may name a
+    /// folder or the executable itself (as DIGUP_FFMPEG does for ffmpeg). Optional: without it screenshots and scans
+    /// still index by picture meaning, just without exact words.
+    static let executable: String? = {
+        let environment = ProcessInfo.processInfo.environment
+        if let chosen = environment["DIGUP_TESSERACT"], !chosen.isEmpty {
+            if FileManager.default.isExecutableFile(atPath: chosen) { return chosen }
+            let candidate = chosen + "/" + FileSystem.program("tesseract")
+            if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
+        }
+        if let executable = Bundle.main.executableURL {
+            let beside = executable.deletingLastPathComponent().path + "/" + FileSystem.program("tesseract")
+            if FileManager.default.isExecutableFile(atPath: beside) { return beside }
+        }
+        return FileSystem.executable("tesseract")
+    }()
 
-    /// No text recognition here yet: screenshots have their picture vector and their name.
-    static func text(ofImageAt url: URL) -> String { "" }
+    static let isAvailable = executable != nil
+
+    /// OCR language set chosen once from what this tesseract has. Simplified Chinese plus English is the product's
+    /// common mixed screenshot case; English alone is the usual baseline, and tesseract's default is the fallback.
+    static let languages: String? = {
+        guard let executable else { return nil }
+        guard let text = try? FFmpeg.output(executable, ["--list-langs"]) else { return nil }
+        let available = Set(text.split(separator: "\n").map { String($0).trimmingCharacters(in: .whitespaces) })
+        if available.contains("chi_sim"), available.contains("eng") { return "chi_sim+eng" }
+        if available.contains("chi_sim") { return "chi_sim" }
+        if available.contains("eng") { return "eng" }
+        return nil
+    }()
+
+    /// The text in the image at `url`, for keyword search (read at full resolution). Tesseract's default page
+    /// segmentation handles mixed UI layouts better than forcing one block; failures mean no OCR, not a failed file.
+    static func text(ofImageAt url: URL) -> String {
+        guard isAvailable, let executable else { return "" }
+        var arguments = [url.path, "stdout"]
+        if let languages { arguments += ["-l", languages] }
+        guard let text = try? FFmpeg.output(executable, arguments) else { return "" }
+        return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{000C}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 /// Packed 8-bit RGB in memory: what stb decodes to and encodes from.

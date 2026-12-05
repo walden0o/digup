@@ -451,6 +451,12 @@ public final class IndexStore {
                          [.text(ExtractError.tooSmall(0, 0).description)]) { files.insert($0.int(0)) }
             flags.append("pictures_drawn")
         }
+        if ImageExtractor.readsRawPictures, try meta("raw_pictures") == nil {
+            try db.query("""
+                SELECT id FROM files WHERE kind = 'image' AND state = 'failed' AND detail LIKE 'unreadable: RAW pictures%'
+                """) { files.insert($0.int(0)) }
+            flags.append("raw_pictures")
+        }
         guard !flags.isEmpty else { return 0 }
         try db.transaction {
             for file in files { try requeue(file) }

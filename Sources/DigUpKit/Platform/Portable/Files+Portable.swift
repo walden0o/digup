@@ -9,11 +9,11 @@ import WinSDK
 #endif
 
 extension Rules {
-    /// What macOS gets from the type system, as extension sets. RAW pictures, which nothing here decodes yet, are still
-    /// images: they fail with a note that says so, rather than vanish.
+    /// What macOS gets from the type system, as extension sets. RAW pictures need an optional decoder (ImageMagick or
+    /// libraw) here; SVGs are rasterized through ffmpeg's librsvg decoder when the bundled/system ffmpeg has it.
     static let imageExtensions: Set<String> = [
         "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif", "avif", "psd", "tga",
-        "pnm", "ppm", "pgm", "cr2", "nef", "arw", "dng", "raf", "orf", "rw2",
+        "pnm", "ppm", "pgm", "svg", "cr2", "cr3", "nef", "arw", "dng", "raf", "orf", "rw2",
     ]
     static let audioExtensions: Set<String> = [
         "mp3", "m4a", "m4b", "aac", "wav", "wave", "flac", "ogg", "oga", "opus", "aiff", "aif", "wma", "amr", "caf", "mka",

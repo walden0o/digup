@@ -20,7 +20,7 @@ enum ExtractError: Error, CustomStringConvertible {
 }
 
 /// Pictures for the model: a downscaled copy of each image (`prepare`) and the camera's date. ImageIO on macOS (HEIC,
-/// RAW, WebP and friends); stb_image elsewhere (Platform/).
+/// RAW, WebP and friends); stb_image plus optional ffmpeg/ImageMagick decoders elsewhere (Platform/).
 enum ImageExtractor {
     struct Prepared: Sendable {
         let path: String
@@ -30,7 +30,7 @@ enum ImageExtractor {
     }
 }
 
-/// Text recognition in screenshots, for keyword search only: Apple Vision on macOS, nothing elsewhere yet.
+/// Text recognition in screenshots and scan pages, for keyword search only: Apple Vision on macOS, optional Tesseract elsewhere.
 enum OCR {}
 
 /// PDF pages as text, or as pictures when they have little text (scans, slides): PDFKit on macOS, PDFium elsewhere.

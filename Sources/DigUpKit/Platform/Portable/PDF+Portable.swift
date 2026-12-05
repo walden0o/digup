@@ -1,5 +1,5 @@
 // PDFs without PDFKit (Linux, Windows): PDFium, Chromium's PDF library, prebuilt (Vendor/pdfium, scripts/fetch-vendor.sh).
-// No OCR here, so a text layer that lost letters stays as it is.
+// OCR is optional Tesseract; without it a text layer that lost letters stays as it is.
 #if !canImport(PDFKit)
 import CPDFium
 import Foundation
@@ -109,7 +109,15 @@ extension PDFExtractor {
                 guard let image = PDFium.render(page, pixels: renderPixels) else { continue }
                 let out = folder.appendingPathComponent(UUID().uuidString + ".png")
                 try image.write(to: out, png: true)
-                pages.append(Page(number: index + 1, text: text, imagePath: out.path, garbled: garbled))
+                // A scan, or a page that's mostly a picture: exact words come from OCR when the optional recognizer is
+                // installed, while meaning still comes from the rendered page's image vector. Glyph-order text is left
+                // alone because OCR can't repair that script order either.
+                var ocr = false
+                if garbled == nil, OCR.isAvailable {
+                    let read = OCR.text(ofImageAt: out)
+                    if read.count > text.count { (text, ocr) = (read, true) }
+                }
+                pages.append(Page(number: index + 1, text: text, imagePath: out.path, ocr: ocr, garbled: garbled))
             }
             return (pages, total, PDFium.meta(document, "Title"))
         }

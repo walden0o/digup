@@ -68,6 +68,23 @@ import Testing
         #expect(try searcher.search("কলকাতা", queryVector: nil).isEmpty)
     }
 
+    @Test func aChineseQuestionIsFoundByItsPairsOfCharacters() throws {
+        let store = try IndexStore(directory: folder)
+        func add(_ path: String, _ text: String, inode: UInt64) throws {
+            let id = try store.insert(Candidate(path: path, kind: .pdf, size: 1, mtime: 1, inode: inode, device: 1))
+            try store.addSegment(file: id, kind: .page, modality: .text, loc: 3, text: text)
+        }
+        try add("/docs/manual.pdf", "青岚站备用电池的校准电压是 47.6 伏。", inode: 1)
+        try add("/docs/rules.pdf", "租户不得在公寓内饲养宠物，包括猫和狗。", inode: 2)
+        let searcher = try Searcher(store: store, loadVectors: false)
+        let hits = try searcher.search("青岚站备用电池的校准电压是多少？", queryVector: nil)
+        #expect(hits.map(\.path) == ["/docs/manual.pdf"])
+        #expect(hits.first?.excerpt?.contains("«") == true)
+        // A phrase that is in a file as typed stays one phrase.
+        #expect(try searcher.search("饲养宠物", queryVector: nil).map(\.path) == ["/docs/rules.pdf"])
+        #expect(try searcher.search("校准宠物", queryVector: nil).isEmpty)
+    }
+
     @Test func aWordInNoFileIsFoundAtTheStartOfLongerOnes() throws {
         let store = try IndexStore(directory: folder)
         func add(_ path: String, _ text: String, kind: FileKind = .doc, segment: SegmentKind = .chunk) throws {

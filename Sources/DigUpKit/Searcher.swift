@@ -151,6 +151,21 @@ public final class Searcher {
                 if try !isIndexed(patterns[index]) { patterns[index] += "*" }
             }
         }
+        // A run of ideographs typed with nothing between, a whole question ("青岚站备用电池的校准电压是多少"), is in
+        // no file as one phrase. It's then matched by its pairs of adjacent pieces, the length of most Chinese words,
+        // and counts for coverage as one word: the share of its pairs the file has.
+        var groups = patterns.map { [$0] }
+        var snippetTerms = terms
+        if identifier == nil {
+            for index in terms.indices where patterns[index].contains(" ") {
+                let pieces = SearchText.ftsPieces(terms[index])
+                guard pieces.count >= 3, try !isIndexed(patterns[index]) else { continue }
+                let pairs = zip(pieces, pieces.dropFirst())
+                groups[index] = pairs.map { "\"\($0) \($1)\"" }
+                snippetTerms += pairs.map { $0 + $1 }
+            }
+            patterns = groups.flatMap { $0 }
+        }
         if !patterns.isEmpty {
             var seen = Set<Int64>()
             try store.db.query("""
@@ -161,16 +176,20 @@ public final class Searcher {
                 let file = row.int(0)
                 guard words.count < 100, allowed(file), seen.insert(file).inserted else { return }
                 // Text that normalizing changed is quoted as it's written (with its hamza, harakat, joiners).
-                let snippet = row.text(3).flatMap { SearchText.snippet($0, terms: terms) } ?? row.text(2)
+                let snippet = row.text(3).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(2)
                 words.append((file, row.int(1), snippet))
             }
             if !words.isEmpty {
                 let files = words.map { String($0.file) }.joined(separator: ",")
-                for pattern in patterns {
-                    try store.db.query("""
-                        SELECT DISTINCT s.file FROM fts JOIN segments s ON s.id = fts.rowid
-                        WHERE fts MATCH ? AND s.file IN (\(files))
-                        """, [.text(pattern)]) { coverage[$0.int(0), default: 0] += 1 / Double(patterns.count) }
+                for group in groups {
+                    for pattern in group {
+                        try store.db.query("""
+                            SELECT DISTINCT s.file FROM fts JOIN segments s ON s.id = fts.rowid
+                            WHERE fts MATCH ? AND s.file IN (\(files))
+                            """, [.text(pattern)]) {
+                            coverage[$0.int(0), default: 0] += 1 / Double(groups.count * group.count)
+                        }
+                    }
                 }
             }
         }

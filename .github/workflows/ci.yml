@@ -25,12 +25,31 @@ jobs:
         with:
           path: Vendor/llama
           key: llama-macos-${{ hashFiles('scripts/build-llama.sh') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ocr-helper/target
+          key: ocr-helper-macos-${{ hashFiles('ocr-helper/Cargo.lock', 'ocr-helper/rust-toolchain.toml') }}
       - name: llama.cpp
         run: scripts/build-llama.sh
+      - name: OCR helper and models
+        run: |
+          if ! command -v cargo > /dev/null; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          scripts/fetch-ocr-models.sh
+          scripts/build-ocr-helper.sh
       - name: Build
         run: swift build -c release
       - name: Test
-        run: swift test
+        run: |
+          export DIGUP_OCR="$PWD/Vendor/ocr-helper/bin/digup-ocr"
+          export DIGUP_OCR_MODELS="$PWD/Vendor/ocr-models"
+          swift test
 
   linux:
     runs-on: ubuntu-24.04
@@ -42,6 +61,10 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ca-certificates curl git gnupg \
             xz-utils unzip python3 binutils build-essential cmake ninja-build meson nasm pkg-config file \
             zlib1g-dev libcurl4-openssl-dev libxml2-dev libedit2 libsqlite3-0 libz3-dev libpython3-dev tzdata
+      - name: Rust
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Swift
         run: |
@@ -63,6 +86,13 @@ jobs:
         with:
           path: Vendor/llama
           key: llama-linux-cpu-${{ hashFiles('scripts/build-llama.sh') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ocr-helper/target
+          key: ocr-helper-linux-${{ hashFiles('ocr-helper/Cargo.lock', 'ocr-helper/rust-toolchain.toml') }}
       - name: Vendored libraries, ffmpeg, llama.cpp
         # The small ffmpeg the packages carry (the image and video tests read HEIC, WebP and MPEG-TS through it);
         # built once per version of its script, then cached. llama.cpp with the CPU backend only.
@@ -70,11 +100,14 @@ jobs:
           scripts/fetch-vendor.sh
           scripts/build-ffmpeg.sh
           scripts/build-llama.sh
+          scripts/build-ocr-helper.sh
       - name: Build
         run: swift build -c release
       - name: Test
         run: |
           export PATH="$PWD/Vendor/ffmpeg/bin:$PATH"
+          export DIGUP_OCR="$PWD/Vendor/ocr-helper/bin/digup-ocr"
+          export DIGUP_OCR_MODELS="$PWD/Vendor/ocr-models"
           swift test
 
   shell:

@@ -319,10 +319,10 @@ enum Script {
 enum PageTextProblem: Equatable {
     /// Bengali or Hindi read in glyph order: vowel signs ahead of their consonants, conjuncts lost ("চুক্তিপত্র" reads
     /// "চিপ"). PDFKit reads most Bengali PDFs this way, whatever made them (Quartz, WebKit, Chrome). The page is used
-    /// as a picture instead (Apple's OCR doesn't read Bengali).
+    /// as a picture instead (PP-OCRv6 Small doesn't read Bengali).
     case glyphOrder
     /// Arabic letters lost where the font drew a lam ligature: the article's lam goes with the ligature, leaving a bare
-    /// alef before a "?" or "." ("الأردن" reads "ا?ردن", "المبيعات" "ا.بيعات"). The page is read again by OCR. A bare
+    /// alef before a "?" or "." ("الأردن" reads "ا?ردن", "المبيعات" "ا.بيعات"). PP-OCRv6 Small doesn't reliably repair the ligature loss. A bare
     /// alef, not أ: "أ.د." (Prof. Dr.) and "ذ.م.م" (LLC) are real abbreviations.
     case lostLetters
 

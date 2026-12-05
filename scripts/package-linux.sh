@@ -8,6 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 scripts/build-ffmpeg.sh
+scripts/build-ocr-helper.sh
 
 # The helper with the Swift runtime linked in, so no Swift libraries ship. The runtime's archives are named again at the
 # end of the link: Swift 6.4's static link otherwise misses symbols in archives it has already passed.
@@ -23,7 +24,9 @@ swift build -c release --product digup --static-swift-stdlib --scratch-path .bui
 # in its own folder, and each library finds the others there ($ORIGIN, not the build's folders).
 helper=shell/src-tauri/helper
 rm -rf "$helper"
-mkdir -p "$helper"
+mkdir -p "$helper/ocr/models"
+cp Vendor/ocr-helper/bin/digup-ocr "$helper/ocr/"
+cp Vendor/ocr-models/small_det.onnx Vendor/ocr-models/small_rec.onnx Vendor/ocr-models/rec_keys.txt "$helper/ocr/models/"
 cp .build/static/release/digup Vendor/pdfium/lib/libpdfium.so Vendor/ffmpeg/bin/ffmpeg Vendor/ffmpeg/bin/ffprobe "$helper/"
 for file in Vendor/llama/lib/*.so*; do
   name=${file##*/}

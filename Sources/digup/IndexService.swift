@@ -6,9 +6,8 @@ import WinSDK
 
 /// `digup index-service`: the app's indexing helper, one process per stretch of work.
 ///
-/// Extraction (Vision OCR, ImageIO, PDFKit, AVFoundation) runs here and not in the app. Vision alone keeps ~100 MB
-/// of models cached in whatever process ran OCR (measured: the app went from 16 to 93 MB after indexing 11
-/// screenshots, and stayed there), and all of it goes back to the system when this process exits.
+/// Extraction (OCR, ImageIO, PDFKit, AVFoundation) runs here and not in the app. OCR inference keeps about 100 MB
+/// of model and scratch memory in its helper process while it runs, and all of it goes back to the system when it exits.
 ///
 /// Protocol: one command per line on stdin, one JSON event per line on stdout.
 ///   stdin:  sync | sync code | stop | backfill on | backfill off      (EOF = stop)

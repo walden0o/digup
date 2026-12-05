@@ -501,12 +501,12 @@ func speed(_ args: Arguments) throws {
     if args.flags.contains("--model") { return try modelSpeed(args) }
     if let seconds = MeasuredCosts.Speed.measuredSeconds() {
         let speed = MeasuredCosts.Speed.compared(seconds)
-        print(String(format: "20 float16 matrix multiplies (2048²) %.3f s · Vision on a made-up screenshot %.3f s",
+        print(String(format: "20 float16 matrix multiplies (2048²) %.3f s · RapidOCR on a made-up screenshot %.3f s",
                      seconds.multiplies, seconds.ocr))
         print(String(format: "next to the M4 Pro behind the fixed costs: the model's work ×%.2f, OCR ×%.2f (1 = as fast)",
                      speed.embedding, speed.ocr))
     } else {
-        print("no speed check here (no Metal): the fixed costs stand in until indexing has measured this machine's")
+        print("no speed check here (no Metal or OCR helper): the fixed costs stand in until indexing has measured this machine's")
     }
     let measured = MeasuredCosts.load(from: args.indexFolder)
     print("measured by indexing (\(tilde(MeasuredCosts.file(in: args.indexFolder).path))):"

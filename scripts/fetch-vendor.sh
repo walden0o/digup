@@ -82,4 +82,5 @@ ls Vendor/pdfium/lib
 
 rm -rf "$T"
 echo "$STAMP" > Vendor/VENDOR
-echo "Fetched into Vendor/: sqlite, stb, miniz, pdfium"
+scripts/fetch-ocr-models.sh
+echo "Fetched into Vendor/: sqlite, stb, miniz, pdfium, ocr-models"

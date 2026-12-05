@@ -69,13 +69,12 @@ def miniz_license():
     sys.exit("notices: Vendor/miniz/LICENSE is missing (run scripts/fetch-vendor.sh)")
 
 
-def rust_crates(platform):
-    """The crates in the app's binary for the platform: Cargo's resolve graph from the app, through normal
-    dependencies, without proc-macro crates (they run while compiling)."""
-    target = {"linux": "x86_64-unknown-linux-gnu", "windows": "x86_64-pc-windows-msvc"}[platform]
+def crate_graph(manifest_dir, target):
+    """Cargo's resolve graph from one binary, through normal dependencies, without proc-macro crates (they run while
+    compiling)."""
     metadata = json.loads(subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target],
-        cwd=ROOT / "shell/src-tauri", check=True, capture_output=True, encoding="utf-8").stdout)
+        cwd=manifest_dir, check=True, capture_output=True, encoding="utf-8").stdout)
     packages = {package["id"]: package for package in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
     root = metadata["resolve"]["root"]
@@ -93,7 +92,16 @@ def rust_crates(platform):
                 continue
             stack.append(dependency["pkg"])
     seen.discard(root)
-    return sorted((packages[i] for i in seen), key=lambda package: (package["name"], package["version"]))
+    return {package_id: packages[package_id] for package_id in seen}
+
+
+def rust_crates(platform):
+    """The crates in the shell and OCR helper binaries for the platform."""
+    target = {"linux": "x86_64-unknown-linux-gnu", "windows": "x86_64-pc-windows-msvc"}[platform]
+    crates = {}
+    for manifest_dir in (ROOT / "shell/src-tauri", ROOT / "ocr-helper"):
+        crates.update(crate_graph(manifest_dir, target))
+    return sorted(crates.values(), key=lambda package: (package["name"], package["version"]))
 
 
 def rust_section(platform):
@@ -176,6 +184,14 @@ def main():
                 "and forgive others. May you share freely, never taking more than you give.\""),
         section("stb (https://github.com/nothings/stb), reads and writes pictures", stb_license()),
         section("miniz (https://github.com/richgel999/miniz), reads docx and odt files", miniz_license()),
+        section("PP-OCRv6 Small (PaddleOCR/RapidOCR), the local OCR model, and simd-paddle-ocr-rs, its inference engine",
+                "The OCR model files are copyright Baidu and/or the PaddleOCR rights holders, distributed by RapidOCR "
+                "under the Apache License 2.0. simd-paddle-ocr-rs is also Apache-2.0; its required notice and the MIT "
+                "licenses of adapted components follow.",
+                need(ROOT / "scripts/licenses/apache-2.0.txt"),
+                need(ROOT / "scripts/licenses/simd-paddle-ocr-NOTICE.txt"),
+                need(ROOT / "scripts/licenses/dotnet-runtime-MIT.txt"),
+                need(ROOT / "scripts/licenses/amd-win-libm-MIT.txt")),
         section("Swift's runtime, Foundation and libdispatch (https://swift.org), which DigUp's helper is written with",
                 swift_license()),
         section("ICU (https://icu.unicode.org), in Swift's Foundation and in PDFium (the same license, printed with "

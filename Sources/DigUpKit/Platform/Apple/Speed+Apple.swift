@@ -1,4 +1,4 @@
-// How fast this Mac is next to the M4 Pro behind `Costs`, with no model: Metal and Vision. Platform/Portable has the
+// How fast this Mac is next to the M4 Pro behind `Costs`, with no model: Metal and RapidOCR. Platform/Portable has the
 // same names for Linux and Windows.
 #if canImport(MetalPerformanceShaders)
 import CoreGraphics
@@ -9,12 +9,12 @@ import MetalPerformanceShaders
 
 extension MeasuredCosts.Speed {
     /// The same work on the M4 Pro (14-core CPU, 20-core GPU) the fixed costs were measured on (2026-10-12): 20
-    /// multiplies of two 2048×2048 float16 matrices, and Vision reading `sampleScreen()` once it has warmed up (the best
+    /// multiplies of two 2048×2048 float16 matrices, and RapidOCR reading `sampleScreen()` once it has warmed up (the best
     /// of a few tries each).
     public static let baseline = (multiplies: 0.046, ocr: 0.43)
 
     /// About a second of work: the GPU's matrix multiplies (most of what the model does, its image and audio encoders
-    /// included) and Vision's text recognition (a screenshot's OCR runs beside the model and usually sets its pace).
+    /// included) and RapidOCR's text recognition (a screenshot's OCR runs beside the model and usually sets its pace).
     /// Nil when there's no Metal device.
     public static func measure() -> MeasuredCosts.Speed? {
         measuredSeconds().map(compared)
@@ -57,11 +57,16 @@ extension MeasuredCosts.Speed {
     }
 
     private static func ocrSeconds() -> Double? {
-        guard let image = sampleScreen() else { return nil }
-        _ = OCR.text(in: image)   // Vision loads its models the first time
+        guard OCR.isAvailable, let image = sampleScreen() else { return nil }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("sample.png")
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
+              (try? ImageExtractor.write(image, to: url, png: true)) != nil else { return nil }
+        _ = OCR.text(ofImageAt: url)   // the helper loads its models the first time
         return (0..<2).map { _ in
             let started = Date()
-            _ = OCR.text(in: image)
+            _ = OCR.text(ofImageAt: url)
             return Date().timeIntervalSince(started)
         }.min()
     }

@@ -112,51 +112,6 @@ extension ImageExtractor {
     }
 }
 
-extension OCR {
-    /// Tesseract, where the platform has no native OCR: beside the usual PATH lookup, `DIGUP_TESSERACT` may name a
-    /// folder or the executable itself (as DIGUP_FFMPEG does for ffmpeg). Optional: without it screenshots and scans
-    /// still index by picture meaning, just without exact words.
-    static let executable: String? = {
-        let environment = ProcessInfo.processInfo.environment
-        if let chosen = environment["DIGUP_TESSERACT"], !chosen.isEmpty {
-            if FileManager.default.isExecutableFile(atPath: chosen) { return chosen }
-            let candidate = chosen + "/" + FileSystem.program("tesseract")
-            if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
-        }
-        if let executable = Bundle.main.executableURL {
-            let beside = executable.deletingLastPathComponent().path + "/" + FileSystem.program("tesseract")
-            if FileManager.default.isExecutableFile(atPath: beside) { return beside }
-        }
-        return FileSystem.executable("tesseract")
-    }()
-
-    static let isAvailable = executable != nil
-
-    /// OCR language set chosen once from what this tesseract has. Simplified Chinese plus English is the product's
-    /// common mixed screenshot case; English alone is the usual baseline, and tesseract's default is the fallback.
-    static let languages: String? = {
-        guard let executable else { return nil }
-        guard let text = try? FFmpeg.output(executable, ["--list-langs"]) else { return nil }
-        let available = Set(text.split(separator: "\n").map { String($0).trimmingCharacters(in: .whitespaces) })
-        if available.contains("chi_sim"), available.contains("eng") { return "chi_sim+eng" }
-        if available.contains("chi_sim") { return "chi_sim" }
-        if available.contains("eng") { return "eng" }
-        return nil
-    }()
-
-    /// The text in the image at `url`, for keyword search (read at full resolution). Tesseract's default page
-    /// segmentation handles mixed UI layouts better than forcing one block; failures mean no OCR, not a failed file.
-    static func text(ofImageAt url: URL) -> String {
-        guard isAvailable, let executable else { return "" }
-        var arguments = [url.path, "stdout"]
-        if let languages { arguments += ["-l", languages] }
-        guard let text = try? FFmpeg.output(executable, arguments) else { return "" }
-        return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .replacingOccurrences(of: "\u{000C}", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-}
-
 /// Packed 8-bit RGB in memory: what stb decodes to and encodes from.
 struct RGBImage {
     var width: Int

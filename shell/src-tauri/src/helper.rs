@@ -409,3 +409,81 @@ mod job {
         }
     }
 }
+
+
+/// `digup ask-service`: retrieval and the answer model in one long-lived helper. Unlike SearchService its replies are a
+/// stream (`sources`, then text pieces, then `done`), so the shell forwards every numbered message as an event and only
+/// owns process startup, request ids and cancellation here.
+pub struct AskService {
+    launch: Launch,
+    running: Arc<Mutex<Option<Asking>>>,
+    next_id: AtomicU64,
+    on_event: EventSink,
+}
+
+struct Asking {
+    child: Child,
+    stdin: ChildStdin,
+    number: u64,
+}
+
+impl AskService {
+    pub fn new(launch: Launch, on_event: impl Fn(Value) + Send + Sync + 'static) -> AskService {
+        AskService { launch, running: Arc::default(), next_id: AtomicU64::new(1), on_event: Arc::new(on_event) }
+    }
+
+    /// Starts the helper if needed, sends one question and returns the id its events will carry.
+    pub fn ask(&self, mut request: Value) -> Result<u64, String> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        request["id"] = json!(id);
+        request["op"] = json!("ask");
+        self.write(&request).map(|_| id)
+    }
+
+    pub fn cancel(&self) -> Result<(), String> {
+        self.write(&json!({"op": "cancel"}))
+    }
+
+    fn write(&self, request: &Value) -> Result<(), String> {
+        let mut running = self.running.lock().unwrap();
+        if let Some(asking) = running.as_mut() {
+            if !matches!(asking.child.try_wait(), Ok(None)) {
+                *running = None;
+            }
+        }
+        if running.is_none() {
+            *running = Some(self.start()?);
+        }
+        let asking = running.as_mut().unwrap();
+        writeln!(asking.stdin, "{request}").and_then(|_| asking.stdin.flush())
+            .map_err(|error| format!("DigUp's ask helper isn't answering: {error}"))
+    }
+
+    fn start(&self) -> Result<Asking, String> {
+        let (child, stdin, stdout) = self.launch.spawn()?;
+        let number = STARTED.fetch_add(1, Ordering::Relaxed);
+        let (on_event, slot) = (self.on_event.clone(), self.running.clone());
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+                on_event(message);
+            }
+            let mut slot = slot.lock().unwrap();
+            if slot.as_ref().is_some_and(|asking| asking.number == number) {
+                if let Some(mut asking) = slot.take() {
+                    reap(&mut asking.child);
+                }
+            }
+            drop(slot);
+            on_event(json!({"event": "exit"}));
+        });
+        Ok(Asking { child, stdin, number })
+    }
+
+    pub fn stop(&self) {
+        if let Some(asking) = self.running.lock().unwrap().take() {
+            stop(asking.child, asking.stdin, &json!({"op": "quit"}).to_string());
+        }
+    }
+}

@@ -10,7 +10,7 @@
 |---|---|
 | 中文与国内网络 | 支持通过 `DIGUP_HF_ENDPOINT` 或 `hfEndpoint` 使用 Hugging Face 镜像（如 `https://hf-mirror.com`）；修复中日韩语义索引相关问题；改进中文连写查询的关键词召回，整句没有索引命中时按相邻字对回退；修复长中文页和只命中文件名时的问答取段问题。 |
 | 搜索结果可解释 | 关键词命中高亮、句级命中预览、小索引下的语义分数 z-gate，减少“为什么给我这个结果”的不确定感。 |
-| 探索与相似文件 | `digup similar` / macOS 结果右键 Find Similar；`digup explore` / macOS Explore 聚类窗口；音乐文件的 artist/title/album/genre 标签索引。 |
+| 相似文件与音乐标签 | `digup similar` / macOS 结果右键 Find Similar；音乐文件的 artist/title/album/genre 标签索引。 |
 | 文档覆盖 | 老格式 `.doc/.xls/.ppt` 和损坏/异形 Office 文件可通过本机安装的 LibreOffice 兜底转换；Windows/Linux 使用 PDFium、miniz、stb 等便携解析层。 |
 | 本地问答 | `digup ask` CLI 和 macOS Ask 窗口：先从索引检索段落，再由本机 Qwen2.5-3B-Instruct 生成带编号引用的回答；macOS 引用可打开内置 PDF 查看器并跳到对应页、高亮相关文字。 |
 | 模型分发 | 搜索模型和答案模型都固定版本、固定字节数和 SHA-256；下载支持断点续传。答案模型只在使用 Ask 时按需下载。 |
@@ -28,12 +28,12 @@
 | LibreOffice 文档兜底 | ✅ 老 `.xls/.ppt` 也需 LibreOffice | ✅ 需安装 LibreOffice | ✅ 需安装 LibreOffice |
 | 截图/扫描 PDF 内文字 OCR | ✅ Apple Vision | ❌ | ❌ |
 | RAW 照片、SVG | ✅ | ❌ | ❌ |
-| CLI：search / similar / explore / ask | ✅ | ✅ | ✅ |
-| Find Similar、Explore 图形界面 | ✅ | ❌ | ❌ |
+| CLI：search / similar / ask | ✅ | ✅ | ✅ |
+| Find Similar 图形界面 | ✅ | ❌ | ❌ |
 | Ask 图形界面、答案模型下载面板 | ✅ | ❌ | ❌ |
 | PDF 引用内置跳页/高亮查看器 | ✅ | ❌ | ❌ |
 
-跨平台功能一致是**保留下来的核心功能**的硬要求，但不等于把现有所有功能无差别移植到三端。结合产品审阅，下一步先做功能减法：索引、搜索、预览/高亮、结果打开、代码搜索和带引用的 Ask 是核心；macOS Explore 聚类窗口正在下线，CLI/引擎里的聚类入口也建议在最终产品定义确认后移除；Find Similar 暂缓 shell 移植，先用真实使用证据决定去留；Ask 不多轮扩张，只做可信引用层。核心功能的一致化顺序是：shell 版 Ask 与答案模型下载 → 引用跳页体验 → 便携 OCR / RAW / SVG。
+跨平台功能一致是**保留下来的核心功能**的硬要求，但不等于把现有所有功能无差别移植到三端。结合产品审阅，下一步先做功能减法：索引、搜索、预览/高亮、结果打开、代码搜索和带引用的 Ask 是核心；Explore 聚类视图已从产品中移除；Find Similar 暂缓 shell 移植，先用真实使用证据决定去留；Ask 不多轮扩张，只做可信引用层。核心功能的一致化顺序是：shell 版 Ask 与答案模型下载 → 引用跳页体验 → 便携 OCR / RAW / SVG。
 
 ## 模型、隐私和网络
 
@@ -112,7 +112,6 @@ DIGUP_MODELS=/path/to/models digup search "青岚站备用电池的校准电压"
 
 # 找相似与聚类
 DIGUP_MODELS=/path/to/models digup similar ~/Documents/report.pdf --index /path/to/index
-DIGUP_MODELS=/path/to/models digup explore --index /path/to/index
 
 # 本地问答；回答末的 [1] [2] 是引用编号
 DIGUP_MODELS=/path/to/models digup ask "青岚站备用电池的校准电压是多少？" --index /path/to/index
@@ -190,6 +189,6 @@ MIT。原始项目版权见 `LICENSE`；fork 的后续改动同样按 MIT 发布
 
 捞起 (working technical codename: digup) is a local-first, cross-platform multimodal file search fork of [ARahim3/DigUp](https://github.com/ARahim3/DigUp). It searches photos, screenshots, PDFs, documents, spreadsheets, slides, audio, video and code by meaning, with local EmbeddingGemma 2 inference, keyword fallback, citations for local question answering, and no upload of user files.
 
-This fork adds Chinese-oriented retrieval fixes, Hugging Face mirror support, sentence/hit highlighting, Find Similar, Explore clusters, music-tag indexing, LibreOffice fallback parsing, and a local RAG layer using Qwen2.5-3B-Instruct. The CLI already exposes search/similar/explore/ask across platforms. The product direction is now to subtract unproven experimental surface first, then make the retained core consistent across macOS, Windows and Linux; Explore is the leading removal/hiding candidate, while Ask remains a citation-first answer layer rather than a multi-turn assistant.
+This fork adds Chinese-oriented retrieval fixes, Hugging Face mirror support, sentence/hit highlighting, Find Similar, music-tag indexing, LibreOffice fallback parsing, and a local RAG layer using Qwen2.5-3B-Instruct. The CLI already exposes search/similar/ask across platforms. The product direction is now to subtract unproven experimental surface first, then make the retained core consistent across macOS, Windows and Linux; the experimental Explore cluster view has been removed, while Ask remains a citation-first answer layer rather than a multi-turn assistant.
 
 There is no formal release of this fork yet. Build from source with `./build.sh` on macOS, or use `scripts/fetch-vendor.sh`, `scripts/build-ffmpeg.sh`, `scripts/build-llama.sh` and `swift build -c release` for the portable engine/CLI. See the Chinese sections above for detailed capabilities, caveats, development commands and acknowledgements.

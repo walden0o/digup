@@ -113,6 +113,55 @@ import Testing
         #expect(both.first { $0.path == "/docs/lease terms.txt" }?.loc == 2)
     }
 
+    @Test func aChineseQuestionIsFoundByItsPairsOfCharacters() throws {
+        let store = try IndexStore(directory: folder)
+        func add(_ path: String, _ text: String, inode: UInt64) throws {
+            let id = try store.insert(Candidate(path: path, kind: .pdf, size: 1, mtime: 1, inode: inode, device: 1))
+            try store.addSegment(file: id, kind: .page, modality: .text, loc: 3, text: text)
+        }
+        try add("/docs/manual.pdf", "青岚站备用电池的校准电压是 47.6 伏。", inode: 1)
+        try add("/docs/rules.pdf", "租户不得在公寓内饲养宠物，包括猫和狗。", inode: 2)
+        let searcher = try Searcher(store: store, loadVectors: false)
+        let hits = try searcher.search("青岚站备用电池的校准电压是多少？", queryVector: nil)
+        #expect(hits.map(\.path) == ["/docs/manual.pdf"])
+        #expect(hits.first?.excerpt?.contains("«") == true)
+        // A phrase that is in a file as typed stays one phrase.
+        #expect(try searcher.search("饲养宠物", queryVector: nil).map(\.path) == ["/docs/rules.pdf"])
+        #expect(try searcher.search("校准宠物", queryVector: nil).isEmpty)
+    }
+
+    @Test func aChineseQuestionPointsAtTheTextNotTheName() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(Candidate(path: "/docs/青岚站电池校准手册.pdf", kind: .pdf, size: 1, mtime: 1, inode: 1,
+                                            device: 1))
+        try store.addSegment(file: id, kind: .page, modality: .text, loc: 3, text: "备用电池的电压是 47.6 伏。")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        let hit = try searcher.search("青岚站备用电池的校准电压是多少", queryVector: nil).first
+        #expect(hit?.segment == .page)
+        #expect(hit?.loc == 3)
+    }
+
+    @Test func halfOfAQuestionsPairsIsEnough() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(Candidate(path: "/docs/a.txt", kind: .doc, size: 1, mtime: 1, inode: 1, device: 1))
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "甲乙丙丁戊己庚")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        // 12 pairs, 6 of them in the file.
+        #expect(try searcher.search("甲乙丙丁戊己庚辛壬癸子丑寅", queryVector: nil).map(\.path) == ["/docs/a.txt"])
+        // 1/2, 2/3 and 1/3 of three words' pairs: half, though the sum of the shares rounds just below it.
+        let other = try store.insert(Candidate(path: "/docs/b.txt", kind: .doc, size: 1, mtime: 1, inode: 2, device: 1))
+        try store.addSegment(file: other, kind: .chunk, modality: .text, loc: 1, text: "甲乙，丁戊己，辛壬")
+        #expect(try searcher.search("甲乙丑 丁戊己子 辛壬寅卯", queryVector: nil).map(\.path) == ["/docs/b.txt"])
+    }
+
+    @Test func aNameWithAWordAsTypedKeepsTheHit() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(Candidate(path: "/docs/report.pdf", kind: .pdf, size: 1, mtime: 1, inode: 1, device: 1))
+        try store.addSegment(file: id, kind: .page, modality: .text, loc: 7, text: "电池")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        #expect(try searcher.search("report 青岚站备用电池", queryVector: nil).first?.segment == .name)
+    }
+
     @Test func aWordInNoFileIsFoundAtTheStartOfLongerOnes() throws {
         let store = try IndexStore(directory: folder)
         func add(_ path: String, _ text: String, kind: FileKind = .doc, segment: SegmentKind = .chunk) throws {

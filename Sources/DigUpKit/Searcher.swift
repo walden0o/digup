@@ -133,29 +133,64 @@ public final class Searcher {
 
         // Words: FTS5 with Porter stemming over file names, folder names, OCR, page and document text. A name from code
         // ("quantize_row_q8_0_ref") is matched as one phrase, as it's written.
-        let (terms, identifier, patterns) = try queryWords(text, prefixLast: prefixLast)
+        let (terms, identifier, groups, snippetTerms, paired) = try queryWords(text, prefixLast: prefixLast)
+        let patterns = groups.flatMap { $0 }
         var words: [(file: Int64, segment: Int64, snippet: String?)] = []
         var coverage: [Int64: Double] = [:]   // share of the query's words found anywhere in the file
         if !patterns.isEmpty {
-            var seen = Set<Int64>()
+            var seen: [Int64: Int] = [:]   // file → its place in `words`
+            var namesOnly = Set<Int64>()
+            let whole = groups.filter { $0.count == 1 }.map { $0[0] }
+            // A name that has a word of the query as typed is a match in itself and keeps the hit.
+            func nameHasWhole(_ segment: Int64) throws -> Bool {
+                guard !whole.isEmpty else { return false }
+                var found = false
+                try store.db.query("SELECT 1 FROM fts WHERE fts MATCH ? AND rowid = ?",
+                                   [.text("name : (\(whole.joined(separator: " OR ")))"), .int(segment)]) { _ in
+                    found = true
+                }
+                return found
+            }
             try store.db.query("""
-                SELECT s.file, s.id, snippet(fts, 1, '«', '»', '…', 12), fts.original FROM fts
+                SELECT s.file, s.id, snippet(fts, 1, '«', '»', '…', 12), fts.original, s.kind FROM fts
                 JOIN segments s ON s.id = fts.rowid
                 WHERE fts MATCH ? ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1000
                 """, [.text(patterns.joined(separator: " OR "))]) { row in
                 let file = row.int(0)
-                guard words.count < 100, allowed(file), seen.insert(file).inserted else { return }
+                guard allowed(file) else { return }
+                let isName = row.text(4) == SegmentKind.name.rawValue
+                // Pairs of characters are often in a file's name too, which then ranks first; a question is answered
+                // by the file's text, so a name matched by pairs gives way to the file's best matching text.
+                if let place = seen[file] {
+                    guard paired, !isName, namesOnly.remove(file) != nil else { return }
+                    let snippet = row.text(3).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(2)
+                    words[place] = (file, row.int(1), snippet)
+                    return
+                }
+                guard words.count < 100 else { return }
                 // Text that normalizing changed is quoted as it's written (with its hamza, harakat, joiners).
-                let snippet = row.text(3).flatMap { SearchText.snippet($0, terms: terms) } ?? row.text(2)
+                let snippet = row.text(3).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(2)
+                seen[file] = words.count
+                if paired, isName, try !nameHasWhole(row.int(1)) { namesOnly.insert(file) }
                 words.append((file, row.int(1), snippet))
             }
             if !words.isEmpty {
                 let files = words.map { String($0.file) }.joined(separator: ",")
-                for pattern in patterns {
-                    try store.db.query("""
-                        SELECT DISTINCT s.file FROM fts JOIN segments s ON s.id = fts.rowid
-                        WHERE fts MATCH ? AND s.file IN (\(files))
-                        """, [.text(pattern)]) { coverage[$0.int(0), default: 0] += 1 / Double(patterns.count) }
+                // Counted, then divided once: adding 1/12 six times comes to just under the half a file needs.
+                var found: [Int64: [Int]] = [:]   // file → patterns of each group it has
+                for (index, group) in groups.enumerated() {
+                    for pattern in group {
+                        try store.db.query("""
+                            SELECT DISTINCT s.file FROM fts JOIN segments s ON s.id = fts.rowid
+                            WHERE fts MATCH ? AND s.file IN (\(files))
+                            """, [.text(pattern)]) {
+                            found[$0.int(0), default: Array(repeating: 0, count: groups.count)][index] += 1
+                        }
+                    }
+                }
+                for (file, counts) in found {
+                    coverage[file] = zip(counts, groups).map { Double($0) / Double($1.count) }.reduce(0, +)
+                        / Double(groups.count)
                 }
             }
         }
@@ -174,7 +209,7 @@ public final class Searcher {
         let zBound = (Double(rowFile.count) - 1) / Double(rowFile.count).squareRoot()
         let gate = min(zGate, 0.8 * max(zBound, 0))
         var candidates = Set(best.filter { $0.value.z >= gate }.keys)
-        for (file, share) in coverage where share >= 0.5 { candidates.insert(file) }
+        for (file, share) in coverage where share >= 0.5 - 1e-9 { candidates.insert(file) }   // exactly half, summed
         var scored: [Int64: Double] = [:]
         for file in candidates {
             var score = meaningWeight * max(best[file]?.z ?? 0, 0) + wordsWeight * pow(coverage[file] ?? 0, 1.5)
@@ -442,9 +477,11 @@ public final class Searcher {
         return text
     }
 
-    /// The query's words (`terms`), a code name in it (`identifier`), and the FTS5 patterns `search` matches them with.
+    /// The query's words (`terms`), a code name in it (`identifier`), and the FTS5 patterns `search` matches them with:
+    /// one group per word (`groups`), the words to quote (`snippetTerms`), and whether a run of ideographs is
+    /// matched by its pairs (`paired`).
     private func queryWords(_ text: String, prefixLast: Bool) throws
-        -> (terms: [String], identifier: [String]?, patterns: [String]) {
+        -> (terms: [String], identifier: [String]?, groups: [[String]], snippetTerms: [String], paired: Bool) {
         let terms = Self.terms(text)
         let identifier = isCode ? CodeLookup.identifier(text) : nil
         var patterns = identifier.map { [CodeLookup.phrase($0)] } ?? Self.patterns(terms, prefixLast: prefixLast)
@@ -461,7 +498,23 @@ public final class Searcher {
                 if try !isIndexed(patterns[index]) { patterns[index] += "*" }
             }
         }
-        return (terms, identifier, patterns)
+        // A run of ideographs typed with nothing between, a whole question ("青岚站备用电池的校准电压是多少"), is in
+        // no file as one phrase. It's then matched by its pairs of adjacent pieces, the length of most Chinese words,
+        // and counts for coverage as one word: the share of its pairs the file has.
+        var groups = patterns.map { [$0] }
+        var snippetTerms = terms
+        var paired = false
+        if identifier == nil {
+            for index in terms.indices where patterns[index].contains(" ") {
+                let pieces = SearchText.ftsPieces(terms[index])
+                guard pieces.count >= 3, try !isIndexed(patterns[index]) else { continue }
+                let pairs = zip(pieces, pieces.dropFirst())
+                groups[index] = pairs.map { "\"\($0) \($1)\"" }
+                snippetTerms += pairs.map { $0 + $1 }
+                paired = true
+            }
+        }
+        return (terms, identifier, groups, snippetTerms, paired)
     }
 
     /// `hits` to answer from: one that points at a file's name (the query's words matched the name, its meaning fell
@@ -488,7 +541,8 @@ public final class Searcher {
 
     /// The segment of `file`'s text for `answerHits`, with the query's words quoted («word») when they are in it.
     private func textSegment(of file: Int64, query: String, queryVector: [Float]?) throws -> (Int64, String?)? {
-        let (terms, _, patterns) = try queryWords(query, prefixLast: false)
+        let words = try queryWords(query, prefixLast: false)
+        let patterns = words.groups.flatMap { $0 }
         var found: (Int64, String?)?
         if !patterns.isEmpty {
             // The segment with the most of the query's words; of those, the best by bm25.
@@ -498,7 +552,8 @@ public final class Searcher {
                 JOIN segments s ON s.id = fts.rowid
                 WHERE fts MATCH ? AND s.file = ? AND s.kind != 'name' ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1000
                 """, [.text(patterns.joined(separator: " OR ")), .int(file)]) { row in
-                ranked.append((row.int(0), row.text(2).flatMap { SearchText.snippet($0, terms: terms) } ?? row.text(1)))
+                ranked.append((row.int(0),
+                               row.text(2).flatMap { SearchText.snippet($0, terms: words.snippetTerms) } ?? row.text(1)))
             }
             var matched: [Int64: Int] = [:]
             if ranked.count > 1 {

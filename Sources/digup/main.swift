@@ -36,6 +36,7 @@ let usage = """
                                               an answer from the index's best passages, citing them ([1], [2]);
                                               "code: <question>" asks the code index (needs the answer model)
       digup answer-worker                     the answer model as a process (JSON lines, streamed; see Ask.swift)
+      digup ask-service                       retrieval plus the answer model as a process (JSON lines; see AskService)
       digup download-model [--to DIR] [--answer]
                                               the model files, from the Hugging Face cache or downloaded with
                                               resume, checked (JSON lines: see DownloadModel); --answer: the
@@ -759,7 +760,7 @@ do {
         exit(0)
     }
     let args = try Arguments(raw.dropFirst())
-    if ["index-service", "worker", "search-service", "download-model", "answer-worker"].contains(command)
+    if ["index-service", "worker", "search-service", "download-model", "answer-worker", "ask-service"].contains(command)
         || command == "estimate" && args.flags.contains("--json") {
         ParentWatch.start()   // an app's helper goes when the app does
     }
@@ -773,7 +774,7 @@ do {
     #if !os(macOS)
     // Queries are a few words: the processor encodes one in hundredths of a second, and starts sooner than a GPU (an RTX
     // 4050 laptop: a search from scratch 1.8 s on its i7, 3.0 s on the GPU under Vulkan). Indexing keeps the GPU.
-    if command == "search-service" {
+    if ["search-service", "ask-service"].contains(command) {
         LlamaEmbedder.cpuOnly = true
     }
     #endif
@@ -787,6 +788,13 @@ do {
     case "speed": try speed(args)
     case "eval": try evaluate(args)
     case "ask": try ask(args)
+    case "ask-service":
+        let status = askService(args)
+        #if os(Linux)
+        _exit(status)   // as answer-worker: the stdin reader holds the C streams' lock in readLine()
+        #else
+        exit(status)
+        #endif
     case "answer-worker":
         let status = answerService(args)
         #if os(Linux)

@@ -39,6 +39,8 @@ const state = {
   counts: {},           // strong results of each filter for the query, whatever the filter (the chips' numbers)
   meaning: true,        // the results matched by meaning too (false: words only)
   hasResults: false,    // the results of the query in the field are in
+  similarSource: null,  // these are Find Similar's results, not the query's: the source file's name
+  similarCode: false,   // Find Similar's results came from the code index
   codePhase: null,      // "hint": "code:" alone; "off": no code folders
   selection: null,      // a result's path
   showWeaker: false,
@@ -68,6 +70,8 @@ function run() {
   clearTimeout(state.timer);
   state.navigated = false;
   state.error = null;
+  state.similarSource = null;
+  state.similarCode = false;
   const typed = state.query.trim();
   const code = isCode();
   const text = /^code:/i.test(typed) ? typed.slice(5).trim() : typed;
@@ -111,6 +115,35 @@ function run() {
 function setQuery(text) {
   $query.value = text;
   queryChanged();
+}
+
+/// Right-click's "Find Similar": files like this one, by meaning alone, in place of the query's results.
+async function findSimilar(hit) {
+  const generation = ++state.generation;
+  clearTimeout(state.timer);
+  const code = isCode() || hit.kind === "code";
+  Object.assign(state, { navigated: false, error: null, similarSource: nameOf(hit.path), similarCode: code,
+                         ranked: [], weaker: [], counts: {}, hasResults: false, selection: null });
+  render();
+  try {
+    const answer = await ask({ op: "similar", path: hit.path, code, limit: LIMIT });
+    if (generation !== state.generation) return;
+    Object.assign(state, { counts: {}, text: "", meaning: true, hasResults: true, showWeaker: false,
+                           ranked: answer.hits.slice(0, answer.strong), weaker: answer.hits.slice(answer.strong) });
+    state.selection = rows()[0]?.path ?? null;
+    render();
+  } catch (error) {
+    if (generation !== state.generation) return;
+    state.error = String(error);
+    state.similarSource = null;
+    state.similarCode = false;
+    render();
+  }
+}
+
+/// These results can be opened/moved through: either a query's or Find Similar's.
+function hasResultSet() {
+  return state.hasResults && (state.query.trim() || state.similarSource);
 }
 
 function queryChanged(event) {
@@ -190,11 +223,11 @@ function renderContent() {
   $content.replaceChildren();
   $content.scrollTop = 0;
   if (!state.info.folders.length) $content.append(chooseFolders());
-  else if (!state.query.trim()) $content.append(home());
+  else if (!state.query.trim() && !state.similarSource) $content.append(home());
   else if (state.codePhase) $content.append(codeHintOrOff());
   else if (!state.hasResults) $content.append(centered(element("div", "spinner")));
   else if (!state.ranked.length && !state.weaker.length) $content.append(nothingFound());
-  else if (isCode()) $content.append(codeList());
+  else if (isCode() || state.similarCode) $content.append(codeList());
   else $content.append(grid());
 }
 
@@ -378,6 +411,7 @@ function wire(item, hit) {
     showMenu(event.clientX, event.clientY, [
       ["Open", () => open(hit)],
       [`Show in ${FILE_MANAGER}`, () => reveal(hit)],
+      ["Find Similar", () => findSimilar(hit)],
       null,
       ["Copy", () => invoke("copy_file", { path: hit.path }).catch(failed)],
       ["Copy Path", () => navigator.clipboard.writeText(hit.path).catch(() => {})],
@@ -514,7 +548,7 @@ function chooseFolders() {
 function nothingFound() {
   const icon = element("div", "quiet-icon");
   icon.innerHTML = isCode() ? ICONS.code : SEARCH_ICON;
-  return centered(icon, element("h3", "", `No good matches for “${state.query.trim()}”`),
+  return centered(icon, element("h3", "", state.similarSource ? `Nothing similar to “${state.similarSource}”` : `No good matches for “${state.query.trim()}”`),
                   element("p", "", isCode() ? "Try saying what the code does, or a name that's in it."
                     : "Try describing what's in it: what you'd see or hear, or words you remember."));
 }
@@ -548,7 +582,7 @@ let playing = null;   // the audio of the selected result, while it plays
 
 function renderSide() {
   stopPlaying();
-  const hit = state.hasResults && !state.codePhase && state.query.trim() ? selectedHit() : null;
+  const hit = hasResultSet() && !state.codePhase ? selectedHit() : null;
   $side.hidden = !state.showsPreview || !hit;
   $side.replaceChildren();
   if (!hit) return;
@@ -644,7 +678,7 @@ function closeBig() {
 }
 
 function renderBig() {
-  const hit = state.hasResults && state.query.trim() ? selectedHit() : null;
+  const hit = hasResultSet() ? selectedHit() : null;
   if (!hit) return closeBig();
   const sheet = element("div", "sheet");
   const head = element("div", "head");
@@ -874,7 +908,11 @@ function renderStatus() {
   }
   let count = "";
   if (state.error) count = `DigUp's helper: ${state.error}`;
-  else if (state.hasResults && state.query.trim()) {
+  else if (state.similarSource && state.hasResults) {
+    const strong = state.ranked.length, weaker = state.weaker.length;
+    count = `Similar to ${state.similarSource} · ${strong} ${strong === 1 ? "result" : "results"}`
+      + (weaker ? ` · ${weaker} weaker` : "");
+  } else if (state.hasResults && state.query.trim()) {
     const strong = state.ranked.length, weaker = state.weaker.length;
     count = app.caveat || (!state.meaning ? "Words only: meaning search isn't available"
       : `${strong} ${strong === 1 ? "result" : "results"}` + (weaker ? ` · ${weaker} weaker` : ""));
@@ -1024,7 +1062,7 @@ document.addEventListener("keydown", (event) => {
         invoke("close_window").catch(() => {});
         return;
       case "c":
-        copyResult(event, state.hasResults && state.query.trim() ? selectedHit() : null, state.navigated);
+        copyResult(event, hasResultSet() ? selectedHit() : null, state.navigated);
         return;
       case "f":
       case "l":
@@ -1038,7 +1076,7 @@ document.addEventListener("keydown", (event) => {
   switch (event.key) {
     case " ":
       // After the arrows or a click: the big preview. While typing: a space.
-      if (!plain || !(state.navigated || !$big.hidden) || !state.hasResults || !state.query.trim() || !selectedHit()) return;
+      if (!plain || !(state.navigated || !$big.hidden) || !hasResultSet() || !selectedHit()) return;
       event.preventDefault();
       toggleBig();
       return;
@@ -1055,7 +1093,7 @@ document.addEventListener("keydown", (event) => {
       move(event.key === "ArrowRight" ? 1 : -1);
       return;
     case "Enter": {
-      const hit = state.hasResults && state.query.trim() ? selectedHit() : null;
+      const hit = hasResultSet() ? selectedHit() : null;
       if (!hit) return;
       if (modifier && !event.altKey && !event.shiftKey) reveal(hit);
       else if (plain) open(hit);

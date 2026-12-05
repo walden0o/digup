@@ -33,7 +33,7 @@
 | Ask 图形界面、答案模型下载面板 | ✅ | ❌ | ❌ |
 | PDF 引用内置跳页/高亮查看器 | ✅ | ❌ | ❌ |
 
-跨平台功能一致是当前硬要求。上面的 ❌ 不是被接受的终局；优先一致化顺序是：shell 版 Find Similar / Explore → shell 版 Ask 与答案模型下载 → 引用跳页体验 → 便携 OCR / RAW / SVG。
+跨平台功能一致是**保留下来的核心功能**的硬要求，但不等于把现有所有功能无差别移植到三端。结合产品审阅，下一步先做功能减法：索引、搜索、预览/高亮、结果打开、代码搜索和带引用的 Ask 是核心；Explore 聚类视图是删除或隐藏的首要候选；Find Similar 暂缓 shell 移植，先用真实使用证据决定去留；Ask 不多轮扩张，只做可信引用层。核心功能的一致化顺序是：shell 版 Ask 与答案模型下载 → 引用跳页体验 → 便携 OCR / RAW / SVG。
 
 ## 模型、隐私和网络
 
@@ -190,6 +190,6 @@ MIT。原始项目版权见 `LICENSE`；fork 的后续改动同样按 MIT 发布
 
 digup is a local-first, cross-platform multimodal file search fork of [ARahim3/DigUp](https://github.com/ARahim3/DigUp). It searches photos, screenshots, PDFs, documents, spreadsheets, slides, audio, video and code by meaning, with local EmbeddingGemma 2 inference, keyword fallback, citations for local question answering, and no upload of user files.
 
-This fork adds Chinese-oriented retrieval fixes, Hugging Face mirror support, sentence/hit highlighting, Find Similar, Explore clusters, music-tag indexing, LibreOffice fallback parsing, and a local RAG layer using Qwen2.5-3B-Instruct. The CLI already exposes search/similar/explore/ask across platforms; some GUI features are currently macOS-only and are being ported to the Windows/Linux shell as part of the cross-platform parity work.
+This fork adds Chinese-oriented retrieval fixes, Hugging Face mirror support, sentence/hit highlighting, Find Similar, Explore clusters, music-tag indexing, LibreOffice fallback parsing, and a local RAG layer using Qwen2.5-3B-Instruct. The CLI already exposes search/similar/explore/ask across platforms. The product direction is now to subtract unproven experimental surface first, then make the retained core consistent across macOS, Windows and Linux; Explore is the leading removal/hiding candidate, while Ask remains a citation-first answer layer rather than a multi-turn assistant.
 
 There is no formal release of this fork yet. Build from source with `./build.sh` on macOS, or use `scripts/fetch-vendor.sh`, `scripts/build-ffmpeg.sh`, `scripts/build-llama.sh` and `swift build -c release` for the portable engine/CLI. See the Chinese sections above for detailed capabilities, caveats, development commands and acknowledgements.

@@ -32,8 +32,14 @@ let usage = """
       digup search-service <folder>... [--code-root DIR]... [--encoder-idle S]
                                               the searcher as a process, index open and encoder warm (JSON lines;
                                               see SearchService): for shells that can't link DigUpKit
-      digup download-model [--to DIR]         the model files, from the Hugging Face cache or downloaded with
-                                              resume, checked (JSON lines: see DownloadModel)
+      digup ask <question>... [--kind K,K] [-n 20] [--max-tokens N] [--json]
+                                              an answer from the index's best passages, citing them ([1], [2]);
+                                              "code: <question>" asks the code index (needs the answer model)
+      digup answer-worker                     the answer model as a process (JSON lines, streamed; see Ask.swift)
+      digup download-model [--to DIR] [--answer]
+                                              the model files, from the Hugging Face cache or downloaded with
+                                              resume, checked (JSON lines: see DownloadModel); --answer: the
+                                              answer model instead (Qwen2.5-3B-Instruct, 2.1 GB)
 
     Options:
       --index DIR          index folder (default: DigUp's Application Support folder; see `digup status`)
@@ -52,7 +58,8 @@ let usage = """
 
     The model: EmbeddingGemma 2 on llama.cpp, from $DIGUP_MODELS (only there, when set), else
     ~/Library/Application Support/DigUp/Models or the Hugging Face cache. DIGUP_WORKER_DIR=worker uses the
-    mlx-vlm reference worker instead (evals).
+    mlx-vlm reference worker instead (evals). The answer model: Qwen2.5-3B-Instruct (Q4_K_M) in the same folders,
+    or the GGUF file in $DIGUP_ANSWER_MODEL.
     """
 
 struct CLIError: Error, CustomStringConvertible {
@@ -67,7 +74,7 @@ struct Arguments {
     var flags: Set<String> = []
     static let valued: Set<String> = ["--index", "--limit", "--kind", "-n", "--zgate", "--word-weight", "--new-limit",
                                       "--linger", "--shot-tokens", "--code-stretch", "--encoder-idle", "--to",
-                                      "--memory-limit", "--time-limit", "--tries", "--when-quiet"]
+                                      "--memory-limit", "--time-limit", "--tries", "--when-quiet", "--max-tokens"]
     static let repeated: Set<String> = ["--exclude", "--exclude-ext", "--code-root", "--code-exclude"]
 
     init(_ raw: ArraySlice<String>) throws {
@@ -752,12 +759,15 @@ do {
         exit(0)
     }
     let args = try Arguments(raw.dropFirst())
-    if ["index-service", "worker", "search-service", "download-model"].contains(command)
+    if ["index-service", "worker", "search-service", "download-model", "answer-worker"].contains(command)
         || command == "estimate" && args.flags.contains("--json") {
         ParentWatch.start()   // an app's helper goes when the app does
     }
     // Where this machine's speed check found its processor faster than its GPU, the model runs on the processor.
-    if command != "speed", MeasuredCosts.load(from: args.indexFolder).speed?.device == "cpu" {
+    // Not for the answer worker: llama.cpp would leave the GPU out of the whole process, and it embeds nothing.
+    // (`ask` keeps it: its question must be embedded as the index was, so its answer is written on the CPU.)
+    if !["speed", "answer-worker"].contains(command),
+       MeasuredCosts.load(from: args.indexFolder).speed?.device == "cpu" {
         LlamaEmbedder.cpuOnly = true
     }
     #if !os(macOS)
@@ -776,6 +786,14 @@ do {
     case "status": try status(args)
     case "speed": try speed(args)
     case "eval": try evaluate(args)
+    case "ask": try ask(args)
+    case "answer-worker":
+        let status = answerService(args)
+        #if os(Linux)
+        _exit(status)   // as index-service: the stdin reader holds the C streams' lock in readLine()
+        #else
+        exit(status)
+        #endif
     case "index-service":
         let status = try indexService(args)
         #if os(Linux)

@@ -330,8 +330,8 @@ public final class LlamaEmbedder: Embedder {
         return type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU
     }
 
-    /// llama.cpp's process-wide setup, once.
-    private static let backend: Void = {
+    /// llama.cpp's process-wide setup, once (`LlamaGenerator` shares it).
+    static let backend: Void = {
         llama_log_set(LlamaLog.callback, LlamaLog.userData)
         mtmd_helper_log_set(LlamaLog.callback, LlamaLog.userData)
         #if !os(macOS)

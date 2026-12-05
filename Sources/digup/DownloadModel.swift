@@ -1,7 +1,8 @@
 import DigUpKit
 import Foundation
 
-/// `digup download-model [--to DIR]`: the model files into DIR (default: DigUp's own Models folder), for shells that
+/// `digup download-model [--to DIR] [--answer]`: the model files (with `--answer`, the answer model instead:
+/// `ModelFiles.answer`) into DIR (default: DigUp's own Models folder), for shells that
 /// set DigUp up on first launch (the Mac app downloads them itself, with the same `FileFetcher`). A file already in the
 /// Hugging Face cache is copied from there; anything else is downloaded, picking up where an earlier try stopped. Every
 /// file is checked (size, SHA-256) before it gets its name, so a file there is a good one.
@@ -16,8 +17,10 @@ import Foundation
 func downloadModel(_ args: Arguments) throws -> Int32 {
     let folder = args.values["--to"].map(Arguments.folderURL) ?? ModelFiles.installed
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let missing = ModelFiles.missing(in: folder)
-    var done = ModelFiles.totalBytes - missing.reduce(0) { $0 + $1.bytes }
+    let files = args.flags.contains("--answer") ? [ModelFiles.answer] : ModelFiles.all
+    let total = files.reduce(0) { $0 + $1.bytes }
+    let missing = ModelFiles.missing(files, in: folder)
+    var done = total - missing.reduce(0) { $0 + $1.bytes }
     for file in missing {
         let final = folder.appendingPathComponent(file.name)
         if let cached = ModelFiles.cachedCopy(of: file), (try? ModelFiles.sha256(of: cached)) == file.sha256 {
@@ -32,7 +35,7 @@ func downloadModel(_ args: Arguments) throws -> Int32 {
         emit(["event": "file", "name": file.name, "bytes": file.bytes, "from": "download"])
         var failures = 0
         while true {
-            switch fetch(file, into: folder, before: done) {
+            switch fetch(file, into: folder, before: done, total: total) {
             case .downloaded(let partial):
                 emit(["event": "verifying", "name": file.name])
                 guard try ModelFiles.sha256(of: partial) == file.sha256 else {
@@ -67,12 +70,12 @@ func downloadModel(_ args: Arguments) throws -> Int32 {
 }
 
 /// One try at one file: blocks until `FileFetcher` is through with it.
-private func fetch(_ file: ModelFiles.File, into folder: URL, before done: Int64) -> FileFetcher.Outcome {
+private func fetch(_ file: ModelFiles.File, into folder: URL, before done: Int64, total: Int64) -> FileFetcher.Outcome {
     let finished = DispatchSemaphore(value: 0)
     let result = OutcomeBox()
     let fetcher = FileFetcher(file: file, folder: folder, progress: { written in
         emit(["event": "progress", "name": file.name, "bytes": written, "total": file.bytes,
-              "all_bytes": done + written, "all_total": ModelFiles.totalBytes])
+              "all_bytes": done + written, "all_total": total])
     }, waiting: {
         emit(["event": "waiting"])
     }, done: { outcome in

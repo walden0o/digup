@@ -36,10 +36,22 @@ public enum ModelFiles {
         public let name: String
         public let bytes: Int64
         public let sha256: String
+        /// The Hugging Face repository and pinned revision it comes from (EmbeddingGemma 2's unless said otherwise).
+        public let repository: String
+        public let revision: String
+
+        public init(name: String, bytes: Int64, sha256: String, repository: String = ModelFiles.repository,
+                    revision: String = ModelFiles.revision) {
+            self.name = name
+            self.bytes = bytes
+            self.sha256 = sha256
+            self.repository = repository
+            self.revision = revision
+        }
 
         /// The endpoint's address for this file at the pinned revision (it redirects to a CDN that takes HTTP ranges).
         public var url: URL {
-            URL(string: "\(ModelFiles.endpoint)/\(ModelFiles.repository)/resolve/\(ModelFiles.revision)/\(name)")!
+            URL(string: "\(ModelFiles.endpoint)/\(repository)/resolve/\(revision)/\(name)")!
         }
     }
 
@@ -53,12 +65,24 @@ public enum ModelFiles {
     public static let all = [text, media]
     public static let totalBytes = all.reduce(0) { $0 + $1.bytes }
 
+    /// The answer model for questions about the index (`digup ask`, the Mac app's Ask window): Qwen2.5-3B-Instruct,
+    /// Qwen's own Q4_K_M GGUF (2.1 GB). EmbeddingGemma only makes vectors; answering needs a model that writes, and this
+    /// one answers Chinese as well as English at a size a 16 GB Mac holds beside the encoder. Downloaded only when asked
+    /// for (`download-model --answer`, the Ask window), never by onboarding: search doesn't need it.
+    public static let answer = File(name: "qwen2.5-3b-instruct-q4_k_m.gguf", bytes: 2_104_932_768,
+                                    sha256: "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d",
+                                    repository: "Qwen/Qwen2.5-3B-Instruct-GGUF",
+                                    revision: "7dabda4d13d513e3e842b20f0d435c732f172cbe")
+
     /// Where the app keeps them (`AppPaths`).
     public static let installed = AppPaths.applicationSupport.appendingPathComponent("Models")
 
     /// The pinned revision's folder in the Hugging Face cache (`hf download` puts the files there): `$HF_HUB_CACHE`,
     /// `$HF_HOME/hub`, or `~/.cache/huggingface/hub`.
-    public static var huggingFaceSnapshot: URL {
+    public static var huggingFaceSnapshot: URL { huggingFaceSnapshot(repository: repository, revision: revision) }
+
+    /// A pinned revision's folder in the Hugging Face cache, for any repository.
+    public static func huggingFaceSnapshot(repository: String, revision: String) -> URL {
         let environment = ProcessInfo.processInfo.environment
         let hub = environment["HF_HUB_CACHE"].map { URL(fileURLWithPath: $0) }
             ?? environment["HF_HOME"].map { URL(fileURLWithPath: $0).appendingPathComponent("hub") }
@@ -68,14 +92,17 @@ public enum ModelFiles {
 
     /// `file` in the Hugging Face cache, when it's there at the right size (its checksum is for the caller to check).
     public static func cachedCopy(of file: File) -> URL? {
-        let url = huggingFaceSnapshot.appendingPathComponent(file.name).resolvingSymlinksInPath()
+        let url = huggingFaceSnapshot(repository: file.repository, revision: file.revision)
+            .appendingPathComponent(file.name).resolvingSymlinksInPath()
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
         return size == file.bytes ? url : nil
     }
 
     /// The files that aren't in `folder` yet. Only verified files get their final name, so being there is enough.
-    public static func missing(in folder: URL) -> [File] {
-        all.filter { !FileManager.default.fileExists(atPath: folder.appendingPathComponent($0.name).path) }
+    public static func missing(in folder: URL) -> [File] { missing(all, in: folder) }
+
+    public static func missing(_ files: [File], in folder: URL) -> [File] {
+        files.filter { !FileManager.default.fileExists(atPath: folder.appendingPathComponent($0.name).path) }
     }
 
     /// The SHA-256 of a file as lowercase hex, read in 8 MB pieces (a 555 MB file takes about half a second).

@@ -46,7 +46,10 @@ jobs:
       - name: Build
         run: swift build -c release
       - name: Test
-        run: swift test
+        run: |
+          export DIGUP_OCR="$PWD/Vendor/ocr-helper/bin/digup-ocr"
+          export DIGUP_OCR_MODELS="$PWD/Vendor/ocr-models"
+          swift test
 
   linux:
     runs-on: ubuntu-24.04
@@ -103,6 +106,8 @@ jobs:
       - name: Test
         run: |
           export PATH="$PWD/Vendor/ffmpeg/bin:$PATH"
+          export DIGUP_OCR="$PWD/Vendor/ocr-helper/bin/digup-ocr"
+          export DIGUP_OCR_MODELS="$PWD/Vendor/ocr-models"
           swift test
 
   shell:

@@ -457,6 +457,61 @@ public final class Searcher {
         return text
     }
 
+    /// `hits` to answer from: one that points at a file's name (the query's words matched the name, its meaning fell
+    /// short of the gate) points at the file's text instead, which an answer can quote: the segment with the most
+    /// of the query's words, else the one closest in meaning, else the first. Other hits are kept as they are.
+    public func answerHits(_ hits: [SearchHit], query: String, queryVector: [Float]?) throws -> [SearchHit] {
+        try hits.map { hit in
+            guard hit.segment == .name, let file = try fileID(ofPath: hit.path),
+                  let (segmentID, snippet) = try textSegment(of: file, query: query, queryVector: queryVector)
+            else { return hit }
+            var segment = SegmentKind.name, loc: Double?, locEnd: Double?, storedExcerpt: String?
+            try store.db.query("SELECT kind, loc, loc_end, excerpt FROM segments WHERE id = ?", [.int(segmentID)]) {
+                segment = SegmentKind(rawValue: $0.text(0) ?? "") ?? .name
+                loc = $0.isNull(1) ? nil : $0.double(1)
+                locEnd = $0.isNull(2) ? nil : $0.double(2)
+                storedExcerpt = $0.text(3)
+            }
+            return SearchHit(path: hit.path, kind: hit.kind, score: hit.score, z: hit.z, gate: hit.gate,
+                             cosine: hit.cosine, keywordRank: hit.keywordRank, segment: segment, segmentID: segmentID,
+                             loc: loc, locEnd: locEnd, excerpt: snippet ?? storedExcerpt, modified: hit.modified,
+                             size: hit.size, info: hit.info)
+        }
+    }
+
+    /// The segment of `file`'s text for `answerHits`, with the query's words quoted («word») when they are in it.
+    private func textSegment(of file: Int64, query: String, queryVector: [Float]?) throws -> (Int64, String?)? {
+        let terms = Self.terms(query)
+        let patterns = Self.patterns(terms, prefixLast: false)
+        var found: (Int64, String?)?
+        if !patterns.isEmpty {
+            try store.db.query("""
+                SELECT s.id, snippet(fts, 1, '«', '»', '…', 12), fts.original FROM fts
+                JOIN segments s ON s.id = fts.rowid
+                WHERE fts MATCH ? AND s.file = ? AND s.kind != 'name' ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1
+                """, [.text(patterns.joined(separator: " OR ")), .int(file)]) { row in
+                let snippet = row.text(2).flatMap { SearchText.snippet($0, terms: terms) } ?? row.text(1)
+                found = (row.int(0), snippet.flatMap { $0.contains("«") ? excerpt($0, limit: 400) : nil })
+            }
+        }
+        if found == nil, let queryVector, queryVector.count == Vectors.dimension {
+            if !vectorsLoaded { try reload() }
+            let scores = score(queryVector)
+            let rows = rowFile.indices.filter { rowFile[$0] == file }.sorted { scores[$0] > scores[$1] }
+            for row in rows where try passage(ofSegment: rowSegment[row]) != nil {
+                found = (rowSegment[row], nil)
+                break
+            }
+        }
+        if found == nil {
+            try store.db.query("""
+                SELECT s.id FROM segments s JOIN fts ON fts.rowid = s.id
+                WHERE s.file = ? AND s.kind != 'name' ORDER BY s.loc, s.id LIMIT 1
+                """, [.int(file)]) { found = ($0.int(0), nil) }
+        }
+        return found
+    }
+
     /// (The Windows and Linux app's previews keep the same list in shell/ui/results.js.)
     static let stopwords: Set<String> = [
         "a", "an", "the", "of", "in", "on", "at", "to", "for", "with", "and", "or", "my", "me", "that", "this",

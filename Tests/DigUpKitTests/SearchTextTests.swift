@@ -68,6 +68,33 @@ import Testing
         #expect(try searcher.search("কলকাতা", queryVector: nil).isEmpty)
     }
 
+    @Test func anAnswerReadsTheFileANameHitIsAbout() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(Candidate(path: "/docs/rent contract.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                            device: 1))
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "Parking is free.")
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 2, text: "The deposit is two months of rent.")
+        let other = try store.insert(Candidate(path: "/docs/b.txt", kind: .doc, size: 1, mtime: 1, inode: 2, device: 1))
+        try store.addSegment(file: other, kind: .chunk, modality: .text, loc: 1, text: "A contract for the rent of a car.")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        // The words matched the name: the hit points at it, which has nothing to answer from.
+        let named = try searcher.search("rent contract", queryVector: nil)
+        #expect(named.first { $0.path == "/docs/rent contract.txt" }?.segment == .name)
+        #expect(Answering.sources(from: named.filter { $0.path == "/docs/rent contract.txt" }) {
+            try? searcher.passage(ofSegment: $0)
+        }.isEmpty)
+        // The answer reads the file's text instead: where the query's words are, else its first passage.
+        let hits = try searcher.answerHits(named, query: "rent contract", queryVector: nil)
+        let rent = try #require(hits.first { $0.path == "/docs/rent contract.txt" })
+        #expect(rent.segment == .chunk && rent.loc == 2)
+        #expect(rent.excerpt?.contains("«rent»") == true)
+        let sources = Answering.sources(from: hits) { try? searcher.passage(ofSegment: $0) }
+        #expect(sources.map(\.text).contains("The deposit is two months of rent."))
+        #expect(hits.first { $0.path == "/docs/b.txt" }?.segmentID == named.first { $0.path == "/docs/b.txt" }?.segmentID)
+        let unquoted = try searcher.answerHits(named, query: "lease", queryVector: nil)
+        #expect(unquoted.first { $0.path == "/docs/rent contract.txt" }?.loc == 1)
+    }
+
     @Test func aWordInNoFileIsFoundAtTheStartOfLongerOnes() throws {
         let store = try IndexStore(directory: folder)
         func add(_ path: String, _ text: String, kind: FileKind = .doc, segment: SegmentKind = .chunk) throws {

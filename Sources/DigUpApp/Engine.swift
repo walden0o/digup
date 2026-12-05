@@ -951,10 +951,12 @@ nonisolated final class Engine: @unchecked Sendable {
         let questionVector: QueryVector? = await withCheckedContinuation { continuation in
             encoderQueue.async { [self] in continuation.resume(returning: vector(for: question, code: code)) }
         }
-        let hits = await search(question, vector: questionVector, prefixLast: false, limit: 20, code: code)
+        let found = await search(question, vector: questionVector, prefixLast: false, limit: 20, code: code)
         return await withCheckedContinuation { continuation in
             searchQueue.async { [self] in
                 let index = code ? codeSearcher : searcher
+                let values = questionVector.flatMap { $0.source == index?.vectorSource ? $0.values : nil }
+                let hits = (try? index?.answerHits(found, query: question, queryVector: values)) ?? found
                 let sources = Answering.sources(from: hits) { id in (try? index?.passage(ofSegment: id)) ?? nil }
                 let byID = Dictionary(hits.map { ($0.segmentID, $0) }) { first, _ in first }
                 continuation.resume(returning: sources.compactMap { source in

@@ -20,7 +20,9 @@ func ask(_ args: Arguments) throws {
     let hits = try searcher.search(question, queryVector: vector, kinds: try args.kinds(),
                                    limit: max(1, args.values["-n"].flatMap(Int.init) ?? 20), zGate: args.zGate,
                                    wordWeight: args.wordWeight)
-    let sources = Answering.sources(from: hits) { try? searcher.passage(ofSegment: $0) }
+    let sources = Answering.sources(from: try searcher.answerHits(hits, query: question, queryVector: vector)) {
+        try? searcher.passage(ofSegment: $0)
+    }
     let retrieved = Date()
     guard !sources.isEmpty else {
         if json {

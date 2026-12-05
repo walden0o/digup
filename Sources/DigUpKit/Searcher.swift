@@ -133,24 +133,9 @@ public final class Searcher {
 
         // Words: FTS5 with Porter stemming over file names, folder names, OCR, page and document text. A name from code
         // ("quantize_row_q8_0_ref") is matched as one phrase, as it's written.
-        let terms = Self.terms(text)
-        let identifier = isCode ? CodeLookup.identifier(text) : nil
+        let (terms, identifier, patterns) = try queryWords(text, prefixLast: prefixLast)
         var words: [(file: Int64, segment: Int64, snippet: String?)] = []
         var coverage: [Int64: Double] = [:]   // share of the query's words found anywhere in the file
-        var patterns = identifier.map { [CodeLookup.phrase($0)] } ?? Self.patterns(terms, prefixLast: prefixLast)
-        // A word that's in no file as typed matches as the start of longer words, as the last word does while it's
-        // being typed: "grok" finds "Grok4" and "Grokipedia" (stemming only covers endings, as in "grokking").
-        // Otherwise a file the panel showed while you typed dropped out once you stopped. A word that is in the index
-        // as typed stays whole, so "cat" doesn't bring in "category"; so does a word of two letters, the start of too
-        // many words to stand for one.
-        if identifier == nil {
-            for index in terms.indices where terms[index].count >= 3 && !patterns[index].hasSuffix("*") {
-                // One word becomes a prefix when it's in no file as written. A multi-piece phrase (ideographs)
-                // doesn't: a prefix on its last piece is no looser than the pieces in any order.
-                guard !patterns[index].contains(" ") else { continue }
-                if try !isIndexed(patterns[index]) { patterns[index] += "*" }
-            }
-        }
         if !patterns.isEmpty {
             var seen = Set<Int64>()
             try store.db.query("""
@@ -457,6 +442,28 @@ public final class Searcher {
         return text
     }
 
+    /// The query's words (`terms`), a code name in it (`identifier`), and the FTS5 patterns `search` matches them with.
+    private func queryWords(_ text: String, prefixLast: Bool) throws
+        -> (terms: [String], identifier: [String]?, patterns: [String]) {
+        let terms = Self.terms(text)
+        let identifier = isCode ? CodeLookup.identifier(text) : nil
+        var patterns = identifier.map { [CodeLookup.phrase($0)] } ?? Self.patterns(terms, prefixLast: prefixLast)
+        // A word that's in no file as typed matches as the start of longer words, as the last word does while it's
+        // being typed: "grok" finds "Grok4" and "Grokipedia" (stemming only covers endings, as in "grokking").
+        // Otherwise a file the panel showed while you typed dropped out once you stopped. A word that is in the index
+        // as typed stays whole, so "cat" doesn't bring in "category"; so does a word of two letters, the start of too
+        // many words to stand for one.
+        if identifier == nil {
+            for index in terms.indices where terms[index].count >= 3 && !patterns[index].hasSuffix("*") {
+                // One word becomes a prefix when it's in no file as written. A multi-piece phrase (ideographs)
+                // doesn't: a prefix on its last piece is no looser than the pieces in any order.
+                guard !patterns[index].contains(" ") else { continue }
+                if try !isIndexed(patterns[index]) { patterns[index] += "*" }
+            }
+        }
+        return (terms, identifier, patterns)
+    }
+
     /// `hits` to answer from: one that points at a file's name (the query's words matched the name, its meaning fell
     /// short of the gate) points at the file's text instead, which an answer can quote: the segment with the most
     /// of the query's words, else the one closest in meaning, else the first. Other hits are kept as they are.
@@ -481,8 +488,7 @@ public final class Searcher {
 
     /// The segment of `file`'s text for `answerHits`, with the query's words quoted («word») when they are in it.
     private func textSegment(of file: Int64, query: String, queryVector: [Float]?) throws -> (Int64, String?)? {
-        let terms = Self.terms(query)
-        let patterns = Self.patterns(terms, prefixLast: false)
+        let (terms, _, patterns) = try queryWords(query, prefixLast: false)
         var found: (Int64, String?)?
         if !patterns.isEmpty {
             try store.db.query("""

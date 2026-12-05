@@ -93,6 +93,14 @@ import Testing
         #expect(hits.first { $0.path == "/docs/b.txt" }?.segmentID == named.first { $0.path == "/docs/b.txt" }?.segmentID)
         let unquoted = try searcher.answerHits(named, query: "lease", queryVector: nil)
         #expect(unquoted.first { $0.path == "/docs/rent contract.txt" }?.loc == 1)
+        // The words match the text as search matched them: "grok", in no file as typed, is the start of longer words.
+        let grok = try store.insert(Candidate(path: "/docs/Grok4 notes.txt", kind: .doc, size: 1, mtime: 1, inode: 3,
+                                              device: 1))
+        try store.addSegment(file: grok, kind: .chunk, modality: .text, loc: 1, text: "Parking is free.")
+        try store.addSegment(file: grok, kind: .chunk, modality: .text, loc: 2, text: "Grokipedia has a page on rivers.")
+        let prefixed = try searcher.answerHits(try searcher.search("grok", queryVector: nil), query: "grok",
+                                               queryVector: nil)
+        #expect(prefixed.first { $0.path == "/docs/Grok4 notes.txt" }?.loc == 2)
     }
 
     @Test func aWordInNoFileIsFoundAtTheStartOfLongerOnes() throws {

@@ -15,6 +15,9 @@ extension ImageExtractor {
     /// Pictures ImageIO can't open (SVG) are drawn with AppKit (`drawn`).
     static let drawsVectorPictures = true
 
+    /// ImageIO reads the camera RAW formats this platform supports.
+    static let readsRawPictures = true
+
     static func prepare(_ url: URL, maxPixel: Int, minSide: Int, to folder: URL, png: Bool) throws -> Prepared {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetType(source) != nil

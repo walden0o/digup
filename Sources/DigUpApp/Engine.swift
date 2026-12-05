@@ -910,41 +910,6 @@ nonisolated final class Engine: @unchecked Sendable {
         }
     }
 
-    /// The index's files grouped by meaning, for the Explore window (see `Searcher.clusters`). Filtered like search:
-    /// a cluster of files on an unplugged drive or in an excluded folder would only frustrate clicking.
-    func explore() async -> [FileCluster] {
-        await withCheckedContinuation { continuation in
-            searchQueue.async { [self] in
-                guard let searcher else { return continuation.resume(returning: []) }
-                let clusters = searcher.clusters()
-                // Explore loads the vectors without the encoder, so the encoder's idle exit — the clock that
-                // releases them — may never run. Release on the same timeout unless the encoder started since
-                // (then its own idle exit owns the vectors). Checked on the encoder's queue, where that state lives.
-                encoderQueue.asyncAfter(deadline: .now() + encoderIdleSeconds) { [self] in
-                    guard encoder == nil else { return }
-                    searchQueue.async { [self] in
-                        searcher.releaseVectors()
-                        codeSearcher?.releaseVectors()
-                        returnFreedMemory()
-                    }
-                }
-                let (chosen, excluded, types): ([URL], [URL], Set<String>) = lock.withLock {
-                    (self.roots, self.excluded, Set(self.excludedTypes))
-                }
-                let folders = chosen.map(\.path), skipped = excluded.map(\.path)
-                let visible: (String) -> Bool = { path in
-                    FolderSelection.isSearched(path, folders: folders, skipped: skipped)
-                        && !types.contains((path as NSString).pathExtension.lowercased())
-                        && FileManager.default.fileExists(atPath: path)
-                }
-                continuation.resume(returning: clusters.compactMap { cluster in
-                    let files = cluster.files.filter(visible)
-                    return files.isEmpty ? nil : FileCluster(center: files.first ?? cluster.center, files: files)
-                })
-            }
-        }
-    }
-
     /// The passages to answer `question` from (`Answering.sources` of a hybrid search, filtered like search), each
     /// with the hit it came from: what a citation opens. The query encoder embeds the question as a search would.
     func answerSources(for question: String, code: Bool = false) async -> [(source: AnswerSource, hit: SearchHit)] {

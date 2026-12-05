@@ -96,6 +96,14 @@ import Testing
         #expect(Answering.cited(in: "a [2] b [1][2] c [7]", count: 3) == [2, 1])
     }
 
+    @Test func landmarksArePhrasesOfThePassage() {
+        let phrases = Answering.landmarks(in: "租赁合同\n押金为两个月租金，于签约时支付。乙方:张三")
+        #expect(phrases.first == "押金为两个月租金")
+        #expect(phrases.contains("于签约时支付"))
+        #expect(!phrases.contains("乙方"))
+        #expect(Answering.landmarks(in: "The deposit is two months' rent, paid at signing.").contains("The deposit"))
+    }
+
     @Test func utf8StreamHoldsSplitCharacters() {
         let bytes = Array("租金6800元 ok".utf8)
         var stream = UTF8Stream()

@@ -32,8 +32,10 @@ final class ModelDownload {
     /// Bytes on disk over both files, what earlier runs left included.
     private(set) var received: Int64 = 0
     private(set) var bytesPerSecond: Double = 0
-    let total = ModelFiles.totalBytes
+    let total: Int64
     let folder: URL
+    /// What it gets: EmbeddingGemma's files (`ModelFiles.all`), or the answer model (`ModelFiles.answer`).
+    let files: [ModelFiles.File]
 
     @ObservationIgnored var onReady: () -> Void = {}
     @ObservationIgnored private var fetcher: FileFetcher?
@@ -47,9 +49,11 @@ final class ModelDownload {
     /// Files whose `.partial` was chosen by hand (`use`): one that fails its check says so rather than downloading.
     @ObservationIgnored private var chosen = Set<String>()
 
-    init(folder: URL) {
+    init(folder: URL, files: [ModelFiles.File] = ModelFiles.all) {
         self.folder = folder
-        phase = ModelFiles.missing(in: folder).isEmpty ? .ready : .needed
+        self.files = files
+        total = files.reduce(0) { $0 + $1.bytes }
+        phase = ModelFiles.missing(files, in: folder).isEmpty ? .ready : .needed
         received = bytesOnDisk()
     }
 
@@ -94,7 +98,7 @@ final class ModelDownload {
     }
 
     private func next() {
-        guard let file = ModelFiles.missing(in: folder).first else {
+        guard let file = ModelFiles.missing(files, in: folder).first else {
             phase = .ready
             received = total
             log("model: ready in \(tildePath(folder.path))")
@@ -112,7 +116,7 @@ final class ModelDownload {
             log("model: can't create \(folder.path): \(error)")
             return
         }
-        let needed = ModelFiles.missing(in: folder).reduce(0) { $0 + $1.bytes } - partialBytes(of: file) + 200_000_000
+        let needed = ModelFiles.missing(files, in: folder).reduce(0) { $0 + $1.bytes } - partialBytes(of: file) + 200_000_000
         if let free = freeSpace(), free < needed {
             phase = .failed("Needs \(bytes(needed)) free on this disk")
             log("model: needs \(bytes(needed)) free, \(bytes(free)) is free")
@@ -260,13 +264,13 @@ final class ModelDownload {
         var problem = "Those aren't the model's files"
         for url in urls {
             let size = FileFetcher.size(of: url)
-            guard let file = ModelFiles.all.first(where: { $0.bytes == size }) else {
-                if let named = ModelFiles.all.first(where: { $0.name == url.lastPathComponent }) {
+            guard let file = files.first(where: { $0.bytes == size }) else {
+                if let named = files.first(where: { $0.name == url.lastPathComponent }) {
                     problem = "The chosen \(named.name) is \(bytes(size)), not \(bytes(named.bytes))"
                 }
                 continue
             }
-            let wanted = ModelFiles.missing(in: folder).contains(file) && !picked.contains { $0.file == file }
+            let wanted = ModelFiles.missing(files, in: folder).contains(file) && !picked.contains { $0.file == file }
             if wanted { picked.append((file, url)) }
         }
         guard !picked.isEmpty else {
@@ -306,7 +310,7 @@ final class ModelDownload {
         panel.allowsMultipleSelection = true
         panel.prompt = "Use"
         panel.message = "Choose the model files you downloaded: "
-            + ModelFiles.all.map(\.name).joined(separator: " and ") + "."
+            + files.map(\.name).joined(separator: " and ") + "."
         let finish = { [weak self] (response: NSApplication.ModalResponse) in
             guard response == .OK else { return }
             self?.use(panel.urls)
@@ -330,11 +334,11 @@ final class ModelDownload {
     }
 
     private func completedBytes() -> Int64 {
-        ModelFiles.all.filter { !ModelFiles.missing(in: folder).contains($0) }.reduce(0) { $0 + $1.bytes }
+        files.filter { !ModelFiles.missing(files, in: folder).contains($0) }.reduce(0) { $0 + $1.bytes }
     }
 
     private func bytesOnDisk() -> Int64 {
-        completedBytes() + ModelFiles.missing(in: folder).reduce(0) { $0 + min(partialBytes(of: $1), $1.bytes) }
+        completedBytes() + ModelFiles.missing(files, in: folder).reduce(0) { $0 + min(partialBytes(of: $1), $1.bytes) }
     }
 
     private func size(of url: URL) -> Int64 {

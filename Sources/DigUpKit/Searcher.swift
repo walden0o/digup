@@ -491,13 +491,27 @@ public final class Searcher {
         let (terms, _, patterns) = try queryWords(query, prefixLast: false)
         var found: (Int64, String?)?
         if !patterns.isEmpty {
+            // The segment with the most of the query's words; of those, the best by bm25.
+            var ranked: [(id: Int64, snippet: String?)] = []
             try store.db.query("""
                 SELECT s.id, snippet(fts, 1, '«', '»', '…', 12), fts.original FROM fts
                 JOIN segments s ON s.id = fts.rowid
-                WHERE fts MATCH ? AND s.file = ? AND s.kind != 'name' ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1
+                WHERE fts MATCH ? AND s.file = ? AND s.kind != 'name' ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1000
                 """, [.text(patterns.joined(separator: " OR ")), .int(file)]) { row in
-                let snippet = row.text(2).flatMap { SearchText.snippet($0, terms: terms) } ?? row.text(1)
-                found = (row.int(0), snippet.flatMap { $0.contains("«") ? excerpt($0, limit: 400) : nil })
+                ranked.append((row.int(0), row.text(2).flatMap { SearchText.snippet($0, terms: terms) } ?? row.text(1)))
+            }
+            var matched: [Int64: Int] = [:]
+            if ranked.count > 1 {
+                for pattern in patterns {
+                    try store.db.query("""
+                        SELECT s.id FROM fts JOIN segments s ON s.id = fts.rowid
+                        WHERE fts MATCH ? AND s.file = ? AND s.kind != 'name'
+                        """, [.text(pattern), .int(file)]) { matched[$0.int(0), default: 0] += 1 }
+                }
+            }
+            let most = matched.values.max() ?? 0
+            if let pick = ranked.first(where: { matched[$0.id, default: 0] == most }) {
+                found = (pick.id, pick.snippet.flatMap { $0.contains("«") ? excerpt($0, limit: 400) : nil })
             }
         }
         if found == nil, let queryVector, queryVector.count == Vectors.dimension {

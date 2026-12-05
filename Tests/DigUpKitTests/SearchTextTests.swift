@@ -101,6 +101,16 @@ import Testing
         let prefixed = try searcher.answerHits(try searcher.search("grok", queryVector: nil), query: "grok",
                                                queryVector: nil)
         #expect(prefixed.first { $0.path == "/docs/Grok4 notes.txt" }?.loc == 2)
+        // More of the query's words win over a short passage with one of them.
+        let lease = try store.insert(Candidate(path: "/docs/lease terms.txt", kind: .doc, size: 1, mtime: 1, inode: 4,
+                                               device: 1))
+        try store.addSegment(file: lease, kind: .chunk, modality: .text, loc: 1, text: "Lease.")
+        try store.addSegment(file: lease, kind: .chunk, modality: .text, loc: 2, text: "Under the lease the tenant "
+            + "pays the deposit in advance; these terms run for two years from the day the keys are handed over.")
+        let leaseHits = try searcher.search("lease terms", queryVector: nil)
+        #expect(leaseHits.first { $0.path == "/docs/lease terms.txt" }?.segment == .name)
+        let both = try searcher.answerHits(leaseHits, query: "lease terms", queryVector: nil)
+        #expect(both.first { $0.path == "/docs/lease terms.txt" }?.loc == 2)
     }
 
     @Test func aWordInNoFileIsFoundAtTheStartOfLongerOnes() throws {

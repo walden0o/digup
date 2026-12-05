@@ -133,41 +133,10 @@ public final class Searcher {
 
         // Words: FTS5 with Porter stemming over file names, folder names, OCR, page and document text. A name from code
         // ("quantize_row_q8_0_ref") is matched as one phrase, as it's written.
-        let terms = Self.terms(text)
-        let identifier = isCode ? CodeLookup.identifier(text) : nil
+        let (terms, identifier, groups, snippetTerms, paired) = try queryWords(text, prefixLast: prefixLast)
+        let patterns = groups.flatMap { $0 }
         var words: [(file: Int64, segment: Int64, snippet: String?)] = []
         var coverage: [Int64: Double] = [:]   // share of the query's words found anywhere in the file
-        var patterns = identifier.map { [CodeLookup.phrase($0)] } ?? Self.patterns(terms, prefixLast: prefixLast)
-        // A word that's in no file as typed matches as the start of longer words, as the last word does while it's
-        // being typed: "grok" finds "Grok4" and "Grokipedia" (stemming only covers endings, as in "grokking").
-        // Otherwise a file the panel showed while you typed dropped out once you stopped. A word that is in the index
-        // as typed stays whole, so "cat" doesn't bring in "category"; so does a word of two letters, the start of too
-        // many words to stand for one.
-        if identifier == nil {
-            for index in terms.indices where terms[index].count >= 3 && !patterns[index].hasSuffix("*") {
-                // One word becomes a prefix when it's in no file as written. A multi-piece phrase (ideographs)
-                // doesn't: a prefix on its last piece is no looser than the pieces in any order.
-                guard !patterns[index].contains(" ") else { continue }
-                if try !isIndexed(patterns[index]) { patterns[index] += "*" }
-            }
-        }
-        // A run of ideographs typed with nothing between, a whole question ("青岚站备用电池的校准电压是多少"), is in
-        // no file as one phrase. It's then matched by its pairs of adjacent pieces, the length of most Chinese words,
-        // and counts for coverage as one word: the share of its pairs the file has.
-        var groups = patterns.map { [$0] }
-        var snippetTerms = terms
-        var paired = false
-        if identifier == nil {
-            for index in terms.indices where patterns[index].contains(" ") {
-                let pieces = SearchText.ftsPieces(terms[index])
-                guard pieces.count >= 3, try !isIndexed(patterns[index]) else { continue }
-                let pairs = zip(pieces, pieces.dropFirst())
-                groups[index] = pairs.map { "\"\($0) \($1)\"" }
-                snippetTerms += pairs.map { $0 + $1 }
-                paired = true
-            }
-            patterns = groups.flatMap { $0 }
-        }
         if !patterns.isEmpty {
             var seen: [Int64: Int] = [:]   // file → its place in `words`
             var namesOnly = Set<Int64>()
@@ -506,6 +475,165 @@ public final class Searcher {
             WHERE i.id = ? AND i.kind = 'image' ORDER BY o.id LIMIT 1
             """, [.int(id)]) { text = $0.text(0) }
         return text
+    }
+
+    /// The query's words (`terms`), a code name in it (`identifier`), and the FTS5 patterns `search` matches them with:
+    /// one group per word (`groups`), the words to quote (`snippetTerms`), and whether a run of ideographs is
+    /// matched by its pairs (`paired`).
+    private func queryWords(_ text: String, prefixLast: Bool) throws
+        -> (terms: [String], identifier: [String]?, groups: [[String]], snippetTerms: [String], paired: Bool) {
+        let terms = Self.terms(text)
+        let identifier = isCode ? CodeLookup.identifier(text) : nil
+        var patterns = identifier.map { [CodeLookup.phrase($0)] } ?? Self.patterns(terms, prefixLast: prefixLast)
+        // A word that's in no file as typed matches as the start of longer words, as the last word does while it's
+        // being typed: "grok" finds "Grok4" and "Grokipedia" (stemming only covers endings, as in "grokking").
+        // Otherwise a file the panel showed while you typed dropped out once you stopped. A word that is in the index
+        // as typed stays whole, so "cat" doesn't bring in "category"; so does a word of two letters, the start of too
+        // many words to stand for one.
+        if identifier == nil {
+            for index in terms.indices where terms[index].count >= 3 && !patterns[index].hasSuffix("*") {
+                // One word becomes a prefix when it's in no file as written. A multi-piece phrase (ideographs)
+                // doesn't: a prefix on its last piece is no looser than the pieces in any order.
+                guard !patterns[index].contains(" ") else { continue }
+                if try !isIndexed(patterns[index]) { patterns[index] += "*" }
+            }
+        }
+        // A run of ideographs typed with nothing between, a whole question ("青岚站备用电池的校准电压是多少"), is in
+        // no file as one phrase. It's then matched by its pairs of adjacent pieces, the length of most Chinese words,
+        // and counts for coverage as one word: the share of its pairs the file has.
+        var groups = patterns.map { [$0] }
+        var snippetTerms = terms
+        var paired = false
+        if identifier == nil {
+            for index in terms.indices where patterns[index].contains(" ") {
+                let pieces = SearchText.ftsPieces(terms[index])
+                guard pieces.count >= 3, try !isIndexed(patterns[index]) else { continue }
+                let pairs = zip(pieces, pieces.dropFirst())
+                groups[index] = pairs.map { "\"\($0) \($1)\"" }
+                snippetTerms += pairs.map { $0 + $1 }
+                paired = true
+            }
+        }
+        return (terms, identifier, groups, snippetTerms, paired)
+    }
+
+    /// `hits` to answer from: one that points at a file's name (the query's words matched the name, its meaning fell
+    /// short of the gate) points at the file's text instead, which an answer can quote: the segment with the most
+    /// of the query's words, else the one closest in meaning, else the first. Other hits are kept as they are.
+    public func answerHits(_ hits: [SearchHit], query: String, queryVector: [Float]?) throws -> [SearchHit] {
+        try hits.map { hit in
+            guard hit.segment == .name, let file = try fileID(ofPath: hit.path),
+                  let (segmentID, snippet) = try textSegment(of: file, query: query, queryVector: queryVector)
+            else { return hit }
+            var segment = SegmentKind.name, loc: Double?, locEnd: Double?, storedExcerpt: String?
+            try store.db.query("SELECT kind, loc, loc_end, excerpt FROM segments WHERE id = ?", [.int(segmentID)]) {
+                segment = SegmentKind(rawValue: $0.text(0) ?? "") ?? .name
+                loc = $0.isNull(1) ? nil : $0.double(1)
+                locEnd = $0.isNull(2) ? nil : $0.double(2)
+                storedExcerpt = $0.text(3)
+            }
+            return SearchHit(path: hit.path, kind: hit.kind, score: hit.score, z: hit.z, gate: hit.gate,
+                             cosine: hit.cosine, keywordRank: hit.keywordRank, segment: segment, segmentID: segmentID,
+                             loc: loc, locEnd: locEnd, excerpt: snippet ?? storedExcerpt, modified: hit.modified,
+                             size: hit.size, info: hit.info)
+        }
+    }
+
+    /// A short excerpt around where the query's words cluster in `text`: dense enough that one incidental pair of
+    /// ideographs at the start of a long page doesn't send the answer back to the page's first characters.
+    private func answerSnippet(_ text: String, terms: [String]) -> String? {
+        let marks = terms.flatMap { SearchText.matches(of: $0, in: text) }.sorted { $0.lowerBound < $1.lowerBound }
+        guard !marks.isEmpty else { return nil }
+        let before = 100, after = 180
+        let positioned = marks.map { mark -> (mark: Range<String.Index>, location: Int, length: Int) in
+            let range = NSRange(mark, in: text)
+            return (mark: mark, location: range.location, length: range.length)
+        }
+        let locations = positioned.map { $0.location }
+        var lengthPrefix = [0]
+        for item in positioned { lengthPrefix.append(lengthPrefix.last! + item.length) }
+        func firstIndex(atOrAfter value: Int) -> Int {
+            var low = 0, high = locations.count
+            while low < high {
+                let middle = (low + high) / 2
+                if locations[middle] < value { low = middle + 1 } else { high = middle }
+            }
+            return low
+        }
+        var best = 0, bestScore = -1
+        for (index, item) in positioned.enumerated() {
+            let lower = max(0, item.location - before)
+            let upper = item.location + item.length + after
+            let first = firstIndex(atOrAfter: lower)
+            let end = firstIndex(atOrAfter: upper)
+            let count = end - first
+            let length = lengthPrefix[end] - lengthPrefix[first]
+            let score = count * 100 + length
+            if score > bestScore {
+                best = index
+                bestScore = score
+            }
+        }
+        let anchor = positioned[best].mark
+        let start = text.index(anchor.lowerBound, offsetBy: -before, limitedBy: text.startIndex) ?? text.startIndex
+        let end = text.index(anchor.upperBound, offsetBy: after, limitedBy: text.endIndex) ?? text.endIndex
+        var out = start > text.startIndex ? "…" : ""
+        var cursor = start
+        for mark in marks where mark.lowerBound >= start && mark.upperBound <= end && mark.lowerBound >= cursor {
+            out += text[cursor..<mark.lowerBound] + "«" + text[mark] + "»"
+            cursor = mark.upperBound
+        }
+        out += text[cursor..<end] + (end < text.endIndex ? "…" : "")
+        return out.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The segment of `file`'s text for `answerHits`, with the query's words quoted («word») when they are in it.
+    private func textSegment(of file: Int64, query: String, queryVector: [Float]?) throws -> (Int64, String?)? {
+        let words = try queryWords(query, prefixLast: false)
+        let patterns = words.groups.flatMap { $0 }
+        var found: (Int64, String?)?
+        if !patterns.isEmpty {
+            // The segment with the most of the query's words; of those, the best by bm25.
+            var ranked: [(id: Int64, snippet: String?)] = []
+            try store.db.query("""
+                SELECT s.id, snippet(fts, 1, '«', '»', '…', 12), fts.original FROM fts
+                JOIN segments s ON s.id = fts.rowid
+                WHERE fts MATCH ? AND s.file = ? AND s.kind != 'name' ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1000
+                """, [.text(patterns.joined(separator: " OR ")), .int(file)]) { row in
+                ranked.append((row.int(0),
+                               row.text(2).flatMap { answerSnippet($0, terms: words.snippetTerms) } ?? row.text(1)))
+            }
+            var matched: [Int64: Int] = [:]
+            if ranked.count > 1 {
+                for pattern in patterns {
+                    try store.db.query("""
+                        SELECT s.id FROM fts JOIN segments s ON s.id = fts.rowid
+                        WHERE fts MATCH ? AND s.file = ? AND s.kind != 'name'
+                        """, [.text(pattern), .int(file)]) { matched[$0.int(0), default: 0] += 1 }
+                }
+            }
+            let most = matched.values.max() ?? 0
+            if let pick = ranked.first(where: { matched[$0.id, default: 0] == most }) {
+                found = (pick.id, pick.snippet.flatMap { $0.contains("«") ? excerpt($0, limit: 400) : nil })
+            }
+        }
+        if found == nil, let queryVector, queryVector.count == Vectors.dimension {
+            if !vectorsLoaded { try reload() }
+            let scores = score(queryVector)
+            let rows = rowFile.indices.filter { rowFile[$0] == file }.sorted { scores[$0] > scores[$1] }
+            for row in rows where try passage(ofSegment: rowSegment[row]) != nil {
+                found = (rowSegment[row], nil)
+                break
+            }
+        }
+        if found == nil {
+            try store.db.query("""
+                SELECT s.id FROM segments s JOIN fts ON fts.rowid = s.id
+                WHERE s.file = ? AND s.kind != 'name' ORDER BY s.loc, s.id LIMIT 1
+                """, [.int(file)]) { found = ($0.int(0), nil) }
+        }
+        return found
     }
 
     /// (The Windows and Linux app's previews keep the same list in shell/ui/results.js.)

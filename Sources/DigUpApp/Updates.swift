@@ -1,17 +1,17 @@
 import AppKit
 import Sparkle
 
-/// In-app updates, with Sparkle. Once a day DigUp reads its appcast (`SUFeedURL` in Info.plist); a newer version is
+/// In-app updates, with Sparkle. Once a day 捞起 reads its appcast (`SUFeedURL` in Info.plist); a newer version is
 /// downloaded, checked against the EdDSA key in Info.plist (`SUPublicEDKey`) and Apple's signature, put in place of this
-/// copy and reopened, after one click. Finder can't replace a running app, and DigUp runs most of the time.
+/// copy and reopened, after one click. Finder can't replace a running app, and 捞起 runs most of the time.
 ///
-/// DigUp lives in the menu bar, so an update the daily check finds doesn't pop up over whatever you're doing (Sparkle's
-/// "gentle reminders"): it waits in the menu ("Update to DigUp 0.6.1…"), as a dot on the menubar mark, and in the
+/// 捞起 lives in the menu bar, so an update the daily check finds doesn't pop up over whatever you're doing (Sparkle's
+/// "gentle reminders"): it waits in the menu ("Update to 捞起 0.6.1…"), as a dot on the menubar mark, and in the
 /// window's status bar, until you open it. Checks you ask for show Sparkle's window at once.
 final class Updates: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
     private let model: AppModel
     private var controller: SPUStandardUpdaterController!
-    /// Sparkle's window closed: the Dock icon goes unless one of DigUp's windows is open.
+    /// Sparkle's window closed: the Dock icon goes unless one of 捞起's windows is open.
     var onSessionEnded: () -> Void = {}
 
     init(model: AppModel) {
@@ -60,7 +60,7 @@ final class Updates: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate
     func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem,
                                                    state: SPUUserUpdateState) {
         if handleShowingUpdate {
-            // Sparkle's window comes up: like DigUp's own windows, with the Dock icon while it's open.
+            // Sparkle's window comes up: like 捞起's own windows, with the Dock icon while it's open.
             NSApp.setActivationPolicy(.regular)
             bringAppToFront()
         } else {

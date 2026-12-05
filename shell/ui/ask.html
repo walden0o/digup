@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>DigUp Ask</title>
+  <link rel="stylesheet" href="ask.css">
+</head>
+<body>
+  <header>
+    <label class="question">
+      <span>Ask</span>
+      <input id="question" type="text" autocomplete="off" spellcheck="false"
+             placeholder="Ask a question about your files">
+    </label>
+    <button id="send">Ask</button>
+    <button id="stop" hidden>Stop</button>
+  </header>
+
+  <section id="model" class="model" hidden>
+    <h1>Answer model needed</h1>
+    <p>Ask answers questions on this computer with Qwen2.5-3B-Instruct. The model is about 2.1 GB and is downloaded only for Ask; searching keeps working without it.</p>
+    <button id="download">Download answer model</button>
+    <progress id="progress" max="1" value="0" hidden></progress>
+    <p id="model-status" class="secondary"></p>
+  </section>
+
+  <main id="conversation">
+    <p id="status" class="status secondary"></p>
+    <article id="answer" class="answer" aria-live="polite"></article>
+    <section id="sources" class="sources"></section>
+  </main>
+
+  <script src="ask.js"></script>
+</body>
+</html>

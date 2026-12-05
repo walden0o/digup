@@ -973,6 +973,8 @@ function showMainMenu() {
   const button = $("more").getBoundingClientRect();
   const folders = state.info.folders.length > 0, paused = state.app.paused === true;
   showMenu(button.right - 200, button.bottom + 4, [
+    ["Ask…", () => invoke("open_ask").catch(failed)],
+    null,
     ["Choose Folders…", () => invoke("choose_folders").catch(failed)],
     ["Index Now", () => invoke("index_now").catch(failed), null, folders && state.app.busy === false],
     [paused ? "Resume Indexing" : "Pause Indexing", () => invoke("pause_indexing", { paused: !paused }).catch(failed),

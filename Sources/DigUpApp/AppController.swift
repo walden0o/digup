@@ -18,7 +18,6 @@ final class AppController {
     private let schedule: IndexSchedule
     private(set) var panel: SearchPanelController!
     private(set) var searchWindow: SearchWindowController!
-    private(set) var exploreWindow: ExploreWindowController!
     private(set) var askWindow: AskWindowController!
     /// The Ask window's answer model, and its own download (`ModelFiles.answer`, only when asked for).
     let answerer: Answerer
@@ -66,7 +65,6 @@ final class AppController {
     func start(showWindow: Bool = false) {
         panel = SearchPanelController(app: self)
         searchWindow = SearchWindowController(app: self)
-        exploreWindow = ExploreWindowController(app: self)
         askWindow = AskWindowController(app: self)
         settingsWindow = SettingsWindowController(app: self)
         statusMenu = StatusMenuController(model: model)
@@ -284,10 +282,6 @@ final class AppController {
         searchWindow.show(query: query, kind: kind)
     }
 
-    func showExplore() {
-        exploreWindow.show()
-    }
-
     func showAsk() {
         askWindow.show()
     }
@@ -324,7 +318,7 @@ final class AppController {
     /// A window closed: the Dock icon goes once none is left.
     func windowClosed() {
         DispatchQueue.main.async { [self] in
-            let open = [searchWindow?.isVisible, settingsWindow?.isVisible, onboarding?.isVisible, exploreWindow?.isVisible,
+            let open = [searchWindow?.isVisible, settingsWindow?.isVisible, onboarding?.isVisible,
                         askWindow?.isVisible]
                 .contains { $0 == true }
             if !open {

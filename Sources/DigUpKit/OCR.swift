@@ -41,23 +41,32 @@ extension OCR {
                 if let found = installation(executable: executable, models: chosenModels) { return found }
             }
         }
-        guard let executable = Bundle.main.executableURL else { return nil }
-        let beside = executable.deletingLastPathComponent()
-        for candidate in [beside.appendingPathComponent("ocr/" + program), beside.appendingPathComponent(program)] {
-            if let found = installation(executable: candidate.path, models: chosenModels) { return found }
+        // Normally the helper is beside `digup`. In `swift test` the main executable can be the platform's xctest
+        // runner outside the repository, while the loaded test bundle is inside `.build`: look from every loaded
+        // bundle's executable, not only Bundle.main's.
+        var starts: [URL] = []
+        if let executable = Bundle.main.executableURL { starts.append(executable.deletingLastPathComponent()) }
+        for bundle in Bundle.allBundles {
+            if let executable = bundle.executableURL { starts.append(executable.deletingLastPathComponent()) }
         }
-
-        // Source builds: `.build/.../digup` or `.build/static/release/digup` is a few folders below the repository.
-        var folder = beside
-        for _ in 0..<8 {
-            let rootModels = folder.appendingPathComponent("Vendor/ocr-models").path
-            for binary in [folder.appendingPathComponent("ocr-helper/target/release/" + program),
-                           folder.appendingPathComponent("Vendor/ocr-helper/bin/" + program)] {
-                if let found = installation(executable: binary.path, models: chosenModels ?? rootModels) { return found }
+        var seen = Set<String>()
+        for beside in starts where seen.insert(beside.path).inserted {
+            for candidate in [beside.appendingPathComponent("ocr/" + program), beside.appendingPathComponent(program)] {
+                if let found = installation(executable: candidate.path, models: chosenModels) { return found }
             }
-            let parent = folder.deletingLastPathComponent()
-            if parent.path == folder.path { break }
-            folder = parent
+
+            // Source builds: `.build/.../digup` or a test bundle is a few folders below the repository.
+            var folder = beside
+            for _ in 0..<10 {
+                let rootModels = folder.appendingPathComponent("Vendor/ocr-models").path
+                for binary in [folder.appendingPathComponent("ocr-helper/target/release/" + program),
+                               folder.appendingPathComponent("Vendor/ocr-helper/bin/" + program)] {
+                    if let found = installation(executable: binary.path, models: chosenModels ?? rootModels) { return found }
+                }
+                let parent = folder.deletingLastPathComponent()
+                if parent.path == folder.path { break }
+                folder = parent
+            }
         }
         return nil
     }

@@ -13,6 +13,7 @@ import Foundation
 ///         size and info.
 ///   {"op":"embed_ahead","q":…,"code":bool}   → {"ok":true}: embeds and caches the text (the panel sends what's typed so
 ///                                               far on every keystroke, so the pause's vector is usually ready)
+///   {"op":"similar","path":…,"code":bool,"limit":n} → {"hits":[…], "strong":n}: files like this one, by meaning alone
 ///   {"op":"text","segment":id,"code":bool}    → {"text":…}: the part of a file a hit points at, for the preview
 ///   {"op":"render","path":…,"kind":"pdf|video|image","loc":n,"pixels":n} → {"image":path}: a JPEG for a preview or a
 ///                                               thumbnail (a PDF's page `loc`, a video's frame at `loc` seconds, or a
@@ -168,6 +169,22 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
             ]
             if let warning { reply["warning"] = warning }
             return reply
+        case "similar":
+            guard let path = request["path"] as? String, !path.isEmpty else { throw CLIError("similar to what?") }
+            let code = request["code"] as? Bool ?? false
+            let limit = request["limit"] as? Int ?? 60
+            let index: Searcher? = code ? codeSearcher : searcher
+            guard let index, let file = try index.fileID(ofPath: path) else { return ["hits": [], "strong": 0] }
+            let hits = try index.similar(toFile: file, limit: limit).filter {
+                if code {
+                    return FolderSelection.isSearched($0.path, folders: codeRoots, skipped: codeSkipped)
+                        && FileManager.default.fileExists(atPath: $0.path)
+                }
+                return FolderSelection.isSearched($0.path, folders: roots, skipped: skipped)
+                    && !types.contains(($0.path as NSString).pathExtension.lowercased())
+                    && FileManager.default.fileExists(atPath: $0.path)
+            }
+            return ["hits": hits.map(hitFields), "strong": Searcher.strongCount(hits)]
         case "embed_ahead":
             _ = vector(for: request["q"] as? String ?? "", code: request["code"] as? Bool ?? false)
             return ["ok": true]

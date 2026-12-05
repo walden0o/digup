@@ -85,6 +85,26 @@ import Testing
         #expect(try searcher.search("校准宠物", queryVector: nil).isEmpty)
     }
 
+    @Test func aChineseQuestionPointsAtTheTextNotTheName() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(Candidate(path: "/docs/青岚站电池校准手册.pdf", kind: .pdf, size: 1, mtime: 1, inode: 1,
+                                            device: 1))
+        try store.addSegment(file: id, kind: .page, modality: .text, loc: 3, text: "备用电池的电压是 47.6 伏。")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        let hit = try searcher.search("青岚站备用电池的校准电压是多少", queryVector: nil).first
+        #expect(hit?.segment == .page)
+        #expect(hit?.loc == 3)
+    }
+
+    @Test func halfOfAQuestionsPairsIsEnough() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(Candidate(path: "/docs/a.txt", kind: .doc, size: 1, mtime: 1, inode: 1, device: 1))
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "甲乙丙丁戊己庚")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        // 12 pairs, 6 of them in the file.
+        #expect(try searcher.search("甲乙丙丁戊己庚辛壬癸子丑寅", queryVector: nil).map(\.path) == ["/docs/a.txt"])
+    }
+
     @Test func aWordInNoFileIsFoundAtTheStartOfLongerOnes() throws {
         let store = try IndexStore(directory: folder)
         func add(_ path: String, _ text: String, kind: FileKind = .doc, segment: SegmentKind = .chunk) throws {

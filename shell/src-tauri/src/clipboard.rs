@@ -45,7 +45,7 @@ pub fn copy_file(window: &tauri::WebviewWindow, path: &Path) -> Result<(), Strin
     Ok(())
 }
 
-/// GTK's clipboard, from the main thread; it answers whoever pastes for as long as DigUp runs (it lives in the tray).
+/// GTK's clipboard, from the main thread; it answers whoever pastes for as long as 捞起 runs (it lives in the tray).
 #[cfg(target_os = "linux")]
 pub fn copy_file(window: &tauri::WebviewWindow, path: &Path) -> Result<(), String> {
     use gtk::prelude::*;
@@ -73,5 +73,5 @@ pub fn copy_file(window: &tauri::WebviewWindow, path: &Path) -> Result<(), Strin
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn copy_file(_: &tauri::WebviewWindow, _: &Path) -> Result<(), String> {
-    Err("the shell copies files on Windows and Linux (on a Mac, the DigUp app does)".into())
+    Err("the shell copies files on Windows and Linux (on a Mac, the 捞起 app does)".into())
 }

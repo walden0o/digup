@@ -7,7 +7,7 @@ use std::path::PathBuf;
 pub const DEFAULT_HOTKEY: &str = "CommandOrControl+Shift+Space";
 
 pub struct Options {
-    /// DigUp's helper, `digup` (default: beside this program, where the installers put it).
+    /// 捞起's helper, `digup` (default: beside this program, where the installers put it).
     pub helper: PathBuf,
     /// The index folder. None: the helper's own default (%LOCALAPPDATA%\DigUp\index on Windows,
     /// ~/.local/share/digup/index on Linux).
@@ -43,10 +43,10 @@ pub struct Options {
     pub debug_settings: bool,
     /// Debug runs with `debug_window`: after its report the window copies its selected result, as Ctrl+C does.
     pub debug_copy: bool,
-    /// A desktop shortcut's command (hotkey.rs): show or hide the panel of the DigUp already running, or start DigUp
+    /// A desktop shortcut's command (hotkey.rs): show or hide the panel of the 捞起 already running, or start 捞起
     /// with the panel up.
     pub toggle: bool,
-    /// Started at login (the autostart entry says so): DigUp waits in the tray. Opened by hand, it shows its window.
+    /// Started at login (the autostart entry says so): 捞起 waits in the tray. Opened by hand, it shows its window.
     pub at_login: bool,
     /// Debug runs: check for updates at once (in a dev run too), once.
     pub debug_update_check: bool,
@@ -108,7 +108,7 @@ impl Options {
         }
         // On a Mac the shell is only tried out: the helper's default index there is the Mac app's.
         if cfg!(target_os = "macos") && options.index.is_none() {
-            return Err("pass --index: on a Mac the default index belongs to the DigUp app".into());
+            return Err("pass --index: on a Mac the default index belongs to the 捞起 app".into());
         }
         Ok(options)
     }

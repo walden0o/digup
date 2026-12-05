@@ -137,7 +137,7 @@ final class AskState {
         if !openPDF(source.row) { app.engine.open(source.row) }
     }
 
-    /// A PDF citation in DigUp's own PDF viewer: Preview opens the file but doesn't go to the page, so an external
+    /// A PDF citation in 捞起's own PDF viewer: Preview opens the file but doesn't go to the page, so an external
     /// open can't make the citation jump (a scanned page has no searchable text at all). The viewer also offers the
     /// ordinary external open as its own action.
     private func openPDF(_ row: ResultRow) -> Bool {

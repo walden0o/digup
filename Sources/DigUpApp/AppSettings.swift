@@ -16,7 +16,7 @@ nonisolated struct AppSettings: Sendable {
     var roots: [URL]
     /// Folders inside the roots that are never indexed.
     var excludedFolders: [URL]
-    /// File extensions that are never indexed ("heic", "txt"), on top of what DigUp never reads anyway.
+    /// File extensions that are never indexed ("heic", "txt"), on top of what 捞起 never reads anyway.
     var excludedTypes: [String]
     var indexDirectory: URL
     /// Where the model files are downloaded to and loaded from (the helpers get it as DIGUP_MODELS).

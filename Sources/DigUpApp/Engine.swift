@@ -37,7 +37,7 @@ nonisolated struct EngineStatus: Sendable, Equatable {
     var waitingForModel = false
     /// Chosen folders that aren't there right now (an unplugged drive): skipped, and their files kept.
     var missingRoots: [String] = []
-    /// Chosen folders macOS doesn't let DigUp read (Privacy & Security → Files and Folders): skipped, files kept.
+    /// Chosen folders macOS doesn't let 捞起 read (Privacy & Security → Files and Folders): skipped, files kept.
     var unreadableRoots: [String] = []
     /// What the last sync left out under each chosen folder, by reason (files inside code projects, other types, cloud
     /// placeholders…), for the Folders tab.
@@ -54,7 +54,7 @@ nonisolated struct EngineStatus: Sendable, Equatable {
         var indexing: Progress?
         /// Code folders that aren't there right now (an unplugged drive): skipped, and their files kept.
         var missingRoots: [String] = []
-        /// Code folders macOS doesn't let DigUp read: skipped, files kept.
+        /// Code folders macOS doesn't let 捞起 read: skipped, files kept.
         var unreadableRoots: [String] = []
     }
 
@@ -648,7 +648,7 @@ nonisolated final class Engine: @unchecked Sendable {
         case "stopped":
             log("indexer: skipped \(tildePath(event["path"] as? String ?? "?")): it \(event["why"] as? String ?? "")")
         case "rescan":
-            log("indexer: reading \(int("files")) files again that DigUp reads better now (scans' words, SVGs)")
+            log("indexer: reading \(int("files")) files again that 捞起 reads better now (scans' words, SVGs)")
         case "pruned":
             log("indexer: \(int("files")) files under folders no longer chosen left the index")
         case "reindex":

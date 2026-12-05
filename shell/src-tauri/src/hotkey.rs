@@ -1,21 +1,21 @@
 //! The panel's shortcut. Windows, macOS and X11 desktops let an app grab a key combination for itself (Tauri's global
-//! shortcut). Wayland doesn't let any app do that, so DigUp puts its shortcut where the desktop keeps them, where the
+//! shortcut). Wayland doesn't let any app do that, so 捞起 puts its shortcut where the desktop keeps them, where the
 //! person can change or remove it: on GNOME (Wayland or X11) a custom shortcut in its keyboard settings that runs
-//! `DigUp --toggle`, which asks the DigUp already running to show or hide the panel; on KDE an action in its global
-//! shortcuts (KGlobalAccel), which signals DigUp while it runs. On other Wayland desktops the person adds a shortcut that
+//! `捞起 --toggle`, which asks the 捞起 already running to show or hide the panel; on KDE an action in its global
+//! shortcuts (KGlobalAccel), which signals 捞起 while it runs. On other Wayland desktops the person adds a shortcut that
 //! runs the command.
 
 use std::path::PathBuf;
 
-/// How the shortcut reaches DigUp on this desktop.
+/// How the shortcut reaches 捞起 on this desktop.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // Windows and macOS always grab it
 pub enum Method {
-    /// DigUp grabs the keys itself.
+    /// 捞起 grabs the keys itself.
     Grab,
     /// A custom shortcut in GNOME's keyboard settings runs `--toggle`.
     Gnome,
-    /// KDE's global shortcuts signal DigUp.
+    /// KDE's global shortcuts signal 捞起.
     Kde,
     /// The desktop lets no app set a shortcut: the person adds one that runs `--toggle`.
     ByHand,
@@ -67,13 +67,13 @@ fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
-/// `--toggle` while DigUp runs: the toggle goes to it over D-Bus, as a second launch's single-instance plugin would
-/// send it, but before this process starts GTK (the panel shows ~35 ms sooner). False when no DigUp answers.
+/// `--toggle` while 捞起 runs: the toggle goes to it over D-Bus, as a second launch's single-instance plugin would
+/// send it, but before this process starts GTK (the panel shows ~35 ms sooner). False when no 捞起 answers.
 #[cfg(target_os = "linux")]
 pub fn hand_over() -> bool {
     // tauri-plugin-single-instance 2.5's object: the app's identifier + ".SingleInstance", and that as a path.
     const NAME: &str = "com.abdurrahim.DigUp.SingleInstance";
-    const PATH: &str = "/com/abdurrahim/DigUp/SingleInstance";
+    const PATH: &str = "/com/abdurrahim/捞起/SingleInstance";
     let Ok(connection) = zbus::blocking::Connection::session() else { return false };
     let args: Vec<String> = std::env::args().collect();
     let folder = std::env::current_dir().map(|folder| folder.display().to_string()).unwrap_or_default();
@@ -81,7 +81,7 @@ pub fn hand_over() -> bool {
 }
 
 /// GNOME's custom shortcuts (Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts), which its
-/// settings daemon runs on X11 and Wayland alike. DigUp keeps one entry of its own there.
+/// settings daemon runs on X11 and Wayland alike. 捞起 keeps one entry of its own there.
 #[cfg(target_os = "linux")]
 pub mod gnome {
     use gio::prelude::*;
@@ -103,7 +103,7 @@ pub mod gnome {
         list.strv("custom-keybindings").iter().any(|path| path.as_str() == OURS)
     }
 
-    /// DigUp's shortcut as GNOME has it now ("<Control><Shift>space"), if it's there.
+    /// 捞起's shortcut as GNOME has it now ("<Control><Shift>space"), if it's there.
     pub fn binding() -> Option<String> {
         if !listed(&gio::Settings::new(MEDIA_KEYS)) {
             return None;
@@ -111,7 +111,7 @@ pub mod gnome {
         Some(gio::Settings::with_path(CUSTOM, OURS).string("binding").to_string()).filter(|binding| !binding.is_empty())
     }
 
-    /// Adds DigUp's shortcut (`accelerator` in Tauri's form) running `command`. When it's there already, only the
+    /// Adds 捞起's shortcut (`accelerator` in Tauri's form) running `command`. When it's there already, only the
     /// command is brought up to date: a key the person chose in GNOME's settings stays.
     pub fn bind(accelerator: &str, command: &str) -> Result<(), String> {
         let list = gio::Settings::new(MEDIA_KEYS);
@@ -121,7 +121,7 @@ pub mod gnome {
         if new {
             set("binding", &to_gnome(accelerator)?)?;
         }
-        set("name", "DigUp")?;
+        set("name", "捞起")?;
         set("command", command)?;
         if new {
             // Listed last, so GNOME never reads half an entry.
@@ -134,7 +134,7 @@ pub mod gnome {
         Ok(())
     }
 
-    /// Brings the command of DigUp's shortcut up to date when it's there (DigUp moved: a new AppImage, a new install).
+    /// Brings the command of 捞起's shortcut up to date when it's there (捞起 moved: a new AppImage, a new install).
     pub fn refresh(command: &str) {
         if listed(&gio::Settings::new(MEDIA_KEYS)) {
             let ours = gio::Settings::with_path(CUSTOM, OURS);
@@ -199,8 +199,8 @@ pub mod gnome {
     }
 }
 
-/// KDE's global shortcuts (System Settings → Shortcuts), which KDE's own apps register through KGlobalAccel: DigUp's
-/// component there has one action, the panel, with DigUp's shortcut as its default. A key the person sets there stays.
+/// KDE's global shortcuts (System Settings → Shortcuts), which KDE's own apps register through KGlobalAccel: 捞起's
+/// component there has one action, the panel, with 捞起's shortcut as its default. A key the person sets there stays.
 #[cfg(target_os = "linux")]
 pub mod kde {
     use zbus::blocking::{Connection, Proxy};
@@ -208,7 +208,7 @@ pub mod kde {
 
     const SERVICE: &str = "org.kde.kglobalaccel";
     /// The component, the action, and their names as System Settings shows them (sent as a slice: `as` on D-Bus).
-    const ACTION: [&str; 4] = ["com.abdurrahim.DigUp", "toggle-panel", "DigUp", "Show or Hide the Search Panel"];
+    const ACTION: [&str; 4] = ["com.abdurrahim.DigUp", "toggle-panel", "捞起", "Show or Hide the Search Panel"];
     // KGlobalAccel's flags (kglobalacceld.h), and Qt's modifiers in a key code.
     const SET_PRESENT: u32 = 2;
     const IS_DEFAULT: u32 = 8;
@@ -235,7 +235,7 @@ pub mod kde {
     }
 
     /// Registers the panel's action with `accelerator` (Tauri's form) as its default, then runs `pressed` on a thread of
-    /// its own each time the key is pressed while DigUp runs.
+    /// its own each time the key is pressed while 捞起 runs.
     pub fn listen(accelerator: &str, pressed: impl Fn() + Send + 'static) -> Result<(), String> {
         let key = to_qt(accelerator)?;
         let (ready, answer) = std::sync::mpsc::channel();
@@ -274,14 +274,14 @@ pub mod kde {
         answer.recv().map_err(|_| "KDE's shortcut service didn't answer".to_string())?
     }
 
-    /// DigUp's key as KDE has it now ("Ctrl+Shift+Space"), once registered.
+    /// 捞起's key as KDE has it now ("Ctrl+Shift+Space"), once registered.
     pub fn current() -> Option<String> {
         let connection = Connection::session().ok()?;
         let keys: Vec<(Vec<i32>,)> = service(&connection).ok()?.call("shortcutKeys", &(ACTION.as_slice(),)).ok()?;
         keys.first().and_then(|(chords,)| chords.first()).map(|&key| shown(key))
     }
 
-    /// DigUp quits: the key is free again until it runs.
+    /// 捞起 quits: the key is free again until it runs.
     pub fn stop() {
         if let Ok(connection) = Connection::session() {
             if let Ok(accel) = service(&connection) {

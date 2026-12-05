@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The menubar icon: DigUp's logo (`Resources/AppIcon/tray.svg` and its `tray*.png`, as the Windows and Linux app's tray
+/// The menubar icon: 捞起's logo (`Resources/AppIcon/tray.svg` and its `tray*.png`, as the Windows and Linux app's tray
 /// shows it). While the model downloads or files index, the tiles are dimmed and get their color back in a sweep from
 /// the top, clockwise, as far as it has come; while indexing is paused, two bars take the D's place.
 enum StatusIcon {
@@ -41,7 +41,7 @@ enum StatusIcon {
             }
             return true
         }
-        image.accessibilityDescription = "DigUp"
+        image.accessibilityDescription = "捞起"
         return image
     }
 }
@@ -94,7 +94,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             shownPaused = paused
             shownUpdate = update
         }
-        button.toolTip = "DigUp — \(model.statusLine)"
+        button.toolTip = "捞起 — \(model.statusLine)"
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -106,7 +106,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(header)
         menu.addItem(.separator())
         if let version = model.updateAvailable {
-            menu.addItem(ActionMenuItem("Update to DigUp \(version)…") { [weak self] in self?.onCheckForUpdates() })
+            menu.addItem(ActionMenuItem("Update to 捞起 \(version)…") { [weak self] in self?.onCheckForUpdates() })
             menu.addItem(.separator())
         }
 
@@ -119,7 +119,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             search.keyEquivalentModifierMask = modifiers
         }
         menu.addItem(search)
-        menu.addItem(ActionMenuItem("Open DigUp") { [weak self] in self?.onOpenWindow() })
+        menu.addItem(ActionMenuItem("Open 捞起") { [weak self] in self?.onOpenWindow() })
         menu.addItem(ActionMenuItem("Ask…") { [weak self] in self?.onAsk() })
         if model.hasFolders {
             menu.addItem(.separator())
@@ -139,7 +139,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         if model.updateAvailable == nil {
             menu.addItem(ActionMenuItem("Check for Updates…") { [weak self] in self?.onCheckForUpdates() })
         }
-        menu.addItem(ActionMenuItem("Quit DigUp", key: "q") { NSApp.terminate(nil) })
+        menu.addItem(ActionMenuItem("Quit 捞起", key: "q") { NSApp.terminate(nil) })
     }
 
     /// The menu as text, for the -debugMenu launch argument (menus can't be clicked from a script).

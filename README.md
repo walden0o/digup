@@ -1,2 +1,195 @@
 # digup
-端侧全模态文件搜索(基于 ARahim3/DigUp fork,博采 GemmaFind/dowse/gemma-genie 之长)
+
+端侧全模态文件搜索：用自然语言找到自己电脑里的照片、截图、PDF、文档、表格、幻灯片、音频、视频和代码。索引、向量化和问答都在本地运行，不把文件上传到云端。
+
+本仓库是 [ARahim3/DigUp](https://github.com/ARahim3/DigUp) 的 fork，在原有跨平台搜索基座上继续做了中文检索、可解释结果、相似文件、聚类浏览和本地 RAG 问答等改造。项目正在准备更名；在更名完成前，代码、包和文档中仍会看到 DigUp 这个名字。
+
+## 这个 fork 已完成的改造
+
+| 方向 | 已完成的工作 |
+|---|---|
+| 中文与国内网络 | 支持通过 `DIGUP_HF_ENDPOINT` 或 `hfEndpoint` 使用 Hugging Face 镜像（如 `https://hf-mirror.com`）；修复中日韩语义索引相关问题；改进中文连写查询的关键词召回，整句没有索引命中时按相邻字对回退；修复长中文页和只命中文件名时的问答取段问题。 |
+| 搜索结果可解释 | 关键词命中高亮、句级命中预览、小索引下的语义分数 z-gate，减少“为什么给我这个结果”的不确定感。 |
+| 探索与相似文件 | `digup similar` / macOS 结果右键 Find Similar；`digup explore` / macOS Explore 聚类窗口；音乐文件的 artist/title/album/genre 标签索引。 |
+| 文档覆盖 | 老格式 `.doc/.xls/.ppt` 和损坏/异形 Office 文件可通过本机安装的 LibreOffice 兜底转换；Windows/Linux 使用 PDFium、miniz、stb 等便携解析层。 |
+| 本地问答 | `digup ask` CLI 和 macOS Ask 窗口：先从索引检索段落，再由本机 Qwen2.5-3B-Instruct 生成带编号引用的回答；macOS 引用可打开内置 PDF 查看器并跳到对应页、高亮相关文字。 |
+| 模型分发 | 搜索模型和答案模型都固定版本、固定字节数和 SHA-256；下载支持断点续传。答案模型只在使用 Ask 时按需下载。 |
+| 工程质量 | macOS / Linux / Windows shell CI；`swift test`、Rust shell 测试和 eval 数据集。最近 macOS CI 为 146 个 Swift 测试全部通过。 |
+
+## 当前能力
+
+| 能力 | macOS | Windows | Linux |
+|---|---:|---:|---:|
+| 语义搜索：照片、截图、PDF、文档、音频、视频 | ✅ | ✅ | ✅ |
+| 文件名和正文关键词搜索 | ✅ | ✅ | ✅ |
+| 中文连写查询关键词召回改进 | ✅ | ✅ | ✅ |
+| 代码搜索 | ✅ | ✅ | ✅ |
+| 音乐标签索引 | ✅ | ✅ | ✅ |
+| LibreOffice 文档兜底 | ✅ 老 `.xls/.ppt` 也需 LibreOffice | ✅ 需安装 LibreOffice | ✅ 需安装 LibreOffice |
+| 截图/扫描 PDF 内文字 OCR | ✅ Apple Vision | ❌ | ❌ |
+| RAW 照片、SVG | ✅ | ❌ | ❌ |
+| CLI：search / similar / explore / ask | ✅ | ✅ | ✅ |
+| Find Similar、Explore 图形界面 | ✅ | ❌ | ❌ |
+| Ask 图形界面、答案模型下载面板 | ✅ | ❌ | ❌ |
+| PDF 引用内置跳页/高亮查看器 | ✅ | ❌ | ❌ |
+
+跨平台功能一致是当前硬要求。上面的 ❌ 不是被接受的终局；优先一致化顺序是：shell 版 Find Similar / Explore → shell 版 Ask 与答案模型下载 → 引用跳页体验 → 便携 OCR / RAW / SVG。
+
+## 模型、隐私和网络
+
+- 搜索模型：EmbeddingGemma 2 Q8_0 GGUF，总计约 865 MB。
+- 问答模型：Qwen2.5-3B-Instruct Q4_K_M GGUF，约 2.1 GB；只在使用 `ask` 或 Ask 窗口时按需下载。
+- 模型文件来自 Hugging Face 上固定 repository 和 revision，下载后校验字节数与 SHA-256。
+- 默认 endpoint 是 `https://huggingface.co`；可用环境变量切换到镜像：
+
+```bash
+export DIGUP_HF_ENDPOINT=https://hf-mirror.com
+```
+
+- 文件内容、索引、搜索和问答都在本机完成。软件只会为下载模型和检查更新访问网络；不上传用户文件、搜索词或索引。
+
+## 安装状态
+
+这个 fork 目前还没有正式发布安装包，也没有继承上游发布产物作为本项目的 release。当前推荐使用源码构建。正式发布前还需要完成更名、跨端一致化和真实整机验收。
+
+## 从源码构建
+
+### macOS 应用
+
+要求：macOS 14+，Xcode / Swift 6.2+。
+
+```bash
+git clone https://github.com/walden0o/digup.git
+cd digup
+./build.sh
+```
+
+构建产物是 `build.noindex/DigUp.app`。开发运行可以使用隔离的测试索引、模型目录和 settings：
+
+```bash
+scripts/dev-run.sh
+```
+
+常用测试变量：
+
+```bash
+ROOTS=/path/to/test-corpus INDEX=/path/to/index MODELS=/path/to/models scripts/dev-run.sh
+```
+
+不要把临时测试语料或索引放在 `/tmp` 后再依赖它们；系统可能清理临时目录。
+
+### Linux / Windows 引擎和 CLI
+
+引擎本体是 Swift。Linux 和 Windows 还需要先准备 portable 依赖：
+
+```bash
+scripts/fetch-vendor.sh   # SQLite FTS5、stb、miniz、PDFium，按 SHA-256 固定版本校验
+scripts/build-ffmpeg.sh   # 便携媒体解码
+scripts/build-llama.sh    # llama.cpp 运行时
+swift build -c release
+swift test
+```
+
+Windows/Linux 图形 shell 在 `shell/`，使用 Tauri/Rust；shell 测试：
+
+```bash
+cd shell/src-tauri
+cargo test
+```
+
+完整 Windows/Linux 打包过程见 `.github/workflows/packages.yml`、`scripts/package-windows.sh` 和 `scripts/package-linux.sh`。
+
+## CLI 速查
+
+```bash
+# 下载搜索模型；答案模型用 --answer
+digup download-model --to /path/to/models
+digup download-model --to /path/to/models --answer
+
+# 建索引并搜索
+DIGUP_MODELS=/path/to/models digup index ~/Documents --index /path/to/index
+DIGUP_MODELS=/path/to/models digup search "青岚站备用电池的校准电压" --index /path/to/index
+
+# 找相似与聚类
+DIGUP_MODELS=/path/to/models digup similar ~/Documents/report.pdf --index /path/to/index
+DIGUP_MODELS=/path/to/models digup explore --index /path/to/index
+
+# 本地问答；回答末的 [1] [2] 是引用编号
+DIGUP_MODELS=/path/to/models digup ask "青岚站备用电池的校准电压是多少？" --index /path/to/index
+
+# 代码搜索/问答用 code: 前缀
+digup search "code: retry a request with backoff" --index /path/to/index
+digup ask "code: 这个项目的重试逻辑在哪里？" --index /path/to/index
+```
+
+完整参数：
+
+```bash
+digup --help
+```
+
+## 测试与 evals
+
+```bash
+swift test
+cd shell/src-tauri && cargo test
+node --test shell/tests/*.test.cjs
+```
+
+搜索质量 eval：
+
+```bash
+digup eval evals/synthetic.json --index /path/to/test-index
+digup eval evals/multilingual.json --index /path/to/test-index
+digup eval evals/code.json --index /path/to/test-index
+```
+
+当前 eval 集主要覆盖合成文件、孟加拉语/阿拉伯语跨语种样例和代码搜索；它能够防止回归，但还不能替代真实用户整机验收。中文真实语料、长 PDF、扫描件、中英混排和数字单位仍是后续重点。
+
+## 架构
+
+- `Sources/DigUpKit`：跨平台搜索引擎、索引、抽取器、排序、问答检索。
+- `Sources/DigUpKit/Platform/Apple`：macOS/iOS 平台能力，如 PDFKit、Vision、Spotlight 元数据。
+- `Sources/DigUpKit/Platform/Portable`：Windows/Linux 便携实现，如 PDFium、miniz、stb、ffmpeg/ffprobe 调用。
+- `Sources/DigUpApp`：macOS SwiftUI/AppKit 应用。
+- `Sources/digup`：三端 CLI，同时也是 GUI 的 index/search/model helper。
+- `shell/`：Windows/Linux Tauri 图形 shell。
+- `evals/`、`scripts/testbed/`：搜索质量回归数据和测试语料生成。
+
+## 致谢与参考
+
+本项目直接基于并感谢：
+
+- [ARahim3/DigUp](https://github.com/ARahim3/DigUp)：原始跨平台端侧语义搜索项目，本仓库从其 fork。
+- [windmaple/GemmaFind](https://github.com/windmaple/GemmaFind)：句级命中解释、模态校准混合排序和键盘优先交互的参考。
+- [WalidHadri-Iron/dowse](https://github.com/WalidHadri-Iron/dowse)：Find Similar、Explore 聚类浏览和音乐标签索引的参考。
+- [sbmandava/gemma-genie](https://github.com/sbmandava/gemma-genie)：本地文件问答和文档解析兜底思路的参考。
+
+关键模型和开源组件：
+
+- Google DeepMind [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) / [ggml-org GGUF conversion](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF)
+- [Qwen2.5-3B-Instruct GGUF](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF)
+- [llama.cpp](https://github.com/ggml-org/llama.cpp)
+- [SQLite](https://www.sqlite.org/) FTS5
+- [PDFium](https://pdfium.googlesource.com/pdfium/) / [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)
+- [ffmpeg](https://ffmpeg.org/) 与 [dav1d](https://code.videolan.org/videolan/dav1d)
+- [Tauri](https://tauri.app/)
+- [LibreOffice](https://www.libreoffice.org/)
+- [Sparkle](https://github.com/sparkle-project/Sparkle)
+- [stb](https://github.com/nothings/stb)、[miniz](https://github.com/richgel999/miniz)
+
+各组件许可证见 `Resources/Acknowledgements.txt`、`scripts/notices.py` 和对应上游项目。
+
+## License
+
+MIT。原始项目版权见 `LICENSE`；fork 的后续改动同样按 MIT 发布。
+
+---
+
+## English summary
+
+digup is a local-first, cross-platform multimodal file search fork of [ARahim3/DigUp](https://github.com/ARahim3/DigUp). It searches photos, screenshots, PDFs, documents, spreadsheets, slides, audio, video and code by meaning, with local EmbeddingGemma 2 inference, keyword fallback, citations for local question answering, and no upload of user files.
+
+This fork adds Chinese-oriented retrieval fixes, Hugging Face mirror support, sentence/hit highlighting, Find Similar, Explore clusters, music-tag indexing, LibreOffice fallback parsing, and a local RAG layer using Qwen2.5-3B-Instruct. The CLI already exposes search/similar/explore/ask across platforms; some GUI features are currently macOS-only and are being ported to the Windows/Linux shell as part of the cross-platform parity work.
+
+There is no formal release of this fork yet. Build from source with `./build.sh` on macOS, or use `scripts/fetch-vendor.sh`, `scripts/build-ffmpeg.sh`, `scripts/build-llama.sh` and `swift build -c release` for the portable engine/CLI. See the Chinese sections above for detailed capabilities, caveats, development commands and acknowledgements.

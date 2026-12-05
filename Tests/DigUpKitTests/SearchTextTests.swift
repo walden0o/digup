@@ -103,6 +103,18 @@ import Testing
         let searcher = try Searcher(store: store, loadVectors: false)
         // 12 pairs, 6 of them in the file.
         #expect(try searcher.search("甲乙丙丁戊己庚辛壬癸子丑寅", queryVector: nil).map(\.path) == ["/docs/a.txt"])
+        // 1/2, 2/3 and 1/3 of three words' pairs: half, though the sum of the shares rounds just below it.
+        let other = try store.insert(Candidate(path: "/docs/b.txt", kind: .doc, size: 1, mtime: 1, inode: 2, device: 1))
+        try store.addSegment(file: other, kind: .chunk, modality: .text, loc: 1, text: "甲乙，丁戊己，辛壬")
+        #expect(try searcher.search("甲乙丑 丁戊己子 辛壬寅卯", queryVector: nil).map(\.path) == ["/docs/b.txt"])
+    }
+
+    @Test func aNameWithAWordAsTypedKeepsTheHit() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(Candidate(path: "/docs/report.pdf", kind: .pdf, size: 1, mtime: 1, inode: 1, device: 1))
+        try store.addSegment(file: id, kind: .page, modality: .text, loc: 7, text: "电池")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        #expect(try searcher.search("report 青岚站备用电池", queryVector: nil).first?.segment == .name)
     }
 
     @Test func aWordInNoFileIsFoundAtTheStartOfLongerOnes() throws {

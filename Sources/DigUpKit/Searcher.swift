@@ -171,6 +171,17 @@ public final class Searcher {
         if !patterns.isEmpty {
             var seen: [Int64: Int] = [:]   // file → its place in `words`
             var namesOnly = Set<Int64>()
+            let whole = groups.filter { $0.count == 1 }.map { $0[0] }
+            // A name that has a word of the query as typed is a match in itself and keeps the hit.
+            func nameHasWhole(_ segment: Int64) throws -> Bool {
+                guard !whole.isEmpty else { return false }
+                var found = false
+                try store.db.query("SELECT 1 FROM fts WHERE fts MATCH ? AND rowid = ?",
+                                   [.text("name : (\(whole.joined(separator: " OR ")))"), .int(segment)]) { _ in
+                    found = true
+                }
+                return found
+            }
             try store.db.query("""
                 SELECT s.file, s.id, snippet(fts, 1, '«', '»', '…', 12), fts.original, s.kind FROM fts
                 JOIN segments s ON s.id = fts.rowid
@@ -191,7 +202,7 @@ public final class Searcher {
                 // Text that normalizing changed is quoted as it's written (with its hamza, harakat, joiners).
                 let snippet = row.text(3).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(2)
                 seen[file] = words.count
-                if isName { namesOnly.insert(file) }
+                if paired, isName, try !nameHasWhole(row.int(1)) { namesOnly.insert(file) }
                 words.append((file, row.int(1), snippet))
             }
             if !words.isEmpty {
@@ -229,7 +240,7 @@ public final class Searcher {
         let zBound = (Double(rowFile.count) - 1) / Double(rowFile.count).squareRoot()
         let gate = min(zGate, 0.8 * max(zBound, 0))
         var candidates = Set(best.filter { $0.value.z >= gate }.keys)
-        for (file, share) in coverage where share >= 0.5 { candidates.insert(file) }
+        for (file, share) in coverage where share >= 0.5 - 1e-9 { candidates.insert(file) }   // exactly half, summed
         var scored: [Int64: Double] = [:]
         for file in candidates {
             var score = meaningWeight * max(best[file]?.z ?? 0, 0) + wordsWeight * pow(coverage[file] ?? 0, 1.5)

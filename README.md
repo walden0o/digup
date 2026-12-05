@@ -1,8 +1,8 @@
-# digup
+# 捞起（开发代号：digup）
 
 端侧全模态文件搜索：用自然语言找到自己电脑里的照片、截图、PDF、文档、表格、幻灯片、音频、视频和代码。索引、向量化和问答都在本地运行，不把文件上传到云端。
 
-本仓库是 [ARahim3/DigUp](https://github.com/ARahim3/DigUp) 的 fork，在原有跨平台搜索基座上继续做了中文检索、可解释结果、相似文件、聚类浏览和本地 RAG 问答等改造。项目正在准备更名；在更名完成前，代码、包和文档中仍会看到 DigUp 这个名字。
+本仓库是 [ARahim3/DigUp](https://github.com/ARahim3/DigUp) 的 fork，在原有跨平台搜索基座上继续做了中文检索、可解释结果、相似文件、聚类浏览和本地 RAG 问答等改造。产品中文名已确定为“捞起”；英文名、包名和 CLI 技术标识仍在过渡方案中，因此代码、包和部分文档暂时仍会看到 DigUp/digup。
 
 ## 这个 fork 已完成的改造
 
@@ -33,7 +33,7 @@
 | Ask 图形界面、答案模型下载面板 | ✅ | ❌ | ❌ |
 | PDF 引用内置跳页/高亮查看器 | ✅ | ❌ | ❌ |
 
-跨平台功能一致是**保留下来的核心功能**的硬要求，但不等于把现有所有功能无差别移植到三端。结合产品审阅，下一步先做功能减法：索引、搜索、预览/高亮、结果打开、代码搜索和带引用的 Ask 是核心；Explore 聚类视图是删除或隐藏的首要候选；Find Similar 暂缓 shell 移植，先用真实使用证据决定去留；Ask 不多轮扩张，只做可信引用层。核心功能的一致化顺序是：shell 版 Ask 与答案模型下载 → 引用跳页体验 → 便携 OCR / RAW / SVG。
+跨平台功能一致是**保留下来的核心功能**的硬要求，但不等于把现有所有功能无差别移植到三端。结合产品审阅，下一步先做功能减法：索引、搜索、预览/高亮、结果打开、代码搜索和带引用的 Ask 是核心；macOS Explore 聚类窗口正在下线，CLI/引擎里的聚类入口也建议在最终产品定义确认后移除；Find Similar 暂缓 shell 移植，先用真实使用证据决定去留；Ask 不多轮扩张，只做可信引用层。核心功能的一致化顺序是：shell 版 Ask 与答案模型下载 → 引用跳页体验 → 便携 OCR / RAW / SVG。
 
 ## 模型、隐私和网络
 
@@ -188,7 +188,7 @@ MIT。原始项目版权见 `LICENSE`；fork 的后续改动同样按 MIT 发布
 
 ## English summary
 
-digup is a local-first, cross-platform multimodal file search fork of [ARahim3/DigUp](https://github.com/ARahim3/DigUp). It searches photos, screenshots, PDFs, documents, spreadsheets, slides, audio, video and code by meaning, with local EmbeddingGemma 2 inference, keyword fallback, citations for local question answering, and no upload of user files.
+捞起 (working technical codename: digup) is a local-first, cross-platform multimodal file search fork of [ARahim3/DigUp](https://github.com/ARahim3/DigUp). It searches photos, screenshots, PDFs, documents, spreadsheets, slides, audio, video and code by meaning, with local EmbeddingGemma 2 inference, keyword fallback, citations for local question answering, and no upload of user files.
 
 This fork adds Chinese-oriented retrieval fixes, Hugging Face mirror support, sentence/hit highlighting, Find Similar, Explore clusters, music-tag indexing, LibreOffice fallback parsing, and a local RAG layer using Qwen2.5-3B-Instruct. The CLI already exposes search/similar/explore/ask across platforms. The product direction is now to subtract unproven experimental surface first, then make the retained core consistent across macOS, Windows and Linux; Explore is the leading removal/hiding candidate, while Ask remains a citation-first answer layer rather than a multi-turn assistant.
 

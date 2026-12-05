@@ -30,7 +30,7 @@ enum ImageExtractor {
     }
 }
 
-/// Text recognition in screenshots and scan pages, for keyword search only: Apple Vision on macOS, optional Tesseract elsewhere.
+/// Text recognition in screenshots and scan pages, for keyword search only: local RapidOCR/PP-OCRv6 on every platform.
 enum OCR {}
 
 /// PDF pages as text, or as pictures when they have little text (scans, slides): PDFKit on macOS, PDFium elsewhere.
@@ -39,7 +39,7 @@ enum PDFExtractor {
         let number: Int        // 1-based
         let text: String       // may be empty for scans
         let imagePath: String? // set when the page had too little text and was rendered for the vision encoder
-        var ocr = false        // the text came from OCR: the text layer was garbled (`PageTextProblem.lostLetters`)
+        var ocr = false        // the text came from OCR rather than the page's usable text layer
         /// Text read in glyph order (`PageTextProblem.glyphOrder`): too garbled to show or match words against, but
         /// enough of its words survive for a meaning vector beside the page's picture.
         var garbled: String?

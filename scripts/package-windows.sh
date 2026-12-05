@@ -10,6 +10,7 @@ cd "$(dirname "$0")/.."
 [[ -x Vendor/ffmpeg/bin/ffmpeg.exe ]] || { echo "no Vendor/ffmpeg/bin/ffmpeg.exe: run scripts/build-ffmpeg.sh in MSYS2" >&2; exit 1; }
 TAURI_CLI=2.12.2
 
+scripts/build-ocr-helper.sh
 swift build -c release --product digup
 
 # What the installer puts beside DigUp.exe, in helper\ ("DigUp.exe" and "digup.exe" can't share a folder): the helper
@@ -20,7 +21,9 @@ swift_runtime=$(ls -d "$swift_root"/Runtimes/*/usr/bin | tail -1)
 crt=$(ls -d "$(cygpath "$VCToolsRedistDir")"x64/Microsoft.VC*.CRT | tail -1)   # set by the developer environment
 helper=shell/src-tauri/helper
 rm -rf "$helper"
-mkdir -p "$helper"
+mkdir -p "$helper/ocr/models"
+cp Vendor/ocr-helper/bin/digup-ocr.exe "$helper/ocr/"
+cp Vendor/ocr-models/small_det.onnx Vendor/ocr-models/small_rec.onnx Vendor/ocr-models/rec_keys.txt "$helper/ocr/models/"
 cp .build/release/digup.exe Vendor/llama/lib/*.dll Vendor/pdfium/bin/pdfium.dll "$helper/"
 cp "$swift_runtime"/*.dll "$helper/"
 cp "$crt"/*.dll "$helper/"   # over the Swift runtime's copies of the same: the newer C++ runtime

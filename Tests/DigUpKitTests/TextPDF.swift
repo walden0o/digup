@@ -59,7 +59,7 @@ enum TextPDF {
     }
 }
 
-#if canImport(Vision)
+#if canImport(CoreGraphics)
 import CoreGraphics
 import CoreText
 

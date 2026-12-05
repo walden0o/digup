@@ -2593,7 +2593,7 @@ fn answer_model_event(app: &AppHandle, event: Value) {
 /// the index; estimates on Linux and Windows go by it until indexing has measured enough itself), then indexing.
 fn measure_then_index(app: &AppHandle) {
     let shell = app.state::<Arc<Shell>>().inner().clone();
-    // A Mac times itself without the model (Metal, and Vision for the OCR that indexing runs there).
+    // A Mac times itself without the model (Metal, and the local OCR helper that indexing runs there).
     if cfg!(target_os = "macos") {
         return run_index(app);
     }

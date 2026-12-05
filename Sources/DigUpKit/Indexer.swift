@@ -14,7 +14,7 @@ public enum IndexerError: Error, CustomStringConvertible {
 
 /// Keeps the index in step with the chosen folders, then extracts and embeds whatever is pending.
 ///
-/// Model work goes to an `Embedder` (made on first use, freed by `closeWorker`). Extraction (ImageIO, Vision, PDFKit,
+/// Model work goes to an `Embedder` (made on first use, freed by `closeWorker`). Extraction (ImageIO, OCR, PDFKit,
 /// AVFoundation) runs on a second thread one batch ahead, so reading files and embedding them overlap (see `run`).
 public final class Indexer {
     public struct SyncSummary: Sendable {
@@ -221,8 +221,7 @@ public final class Indexer {
     /// its place in `jobs`). Jobs that `skip` turns down when their turn comes are left out.
     ///
     /// Two stages overlap: while the model embeds one job, the next one is read and decoded on another thread
-    /// (images scaled, screenshots OCR'd, PDF pages rendered, audio and video decoded). OCR alone is ~0.24 s per Retina
-    /// screenshot, about as long as embedding it.
+    /// (images scaled, screenshots OCR'd, PDF pages rendered, audio and video decoded). OCR alone is a few tenths of a second per screenshot in its helper process, about as long as embedding it.
     private func process(_ jobs: [Job], shouldStop: () -> Bool,
                          committed: (Int, Job, [(String, String?)], Double) -> Void,
                          skip: (Job) -> Bool = { _ in false }) throws {
@@ -422,7 +421,7 @@ public final class Indexer {
                         let image = try ImageExtractor.prepare(url, maxPixel: screenshot ? 1536 : 1024,
                                                                minSide: options.minImageSide, to: folder,
                                                                png: screenshot)
-                        let ocr = screenshot ? OCR.text(ofImageAt: url) : ""
+                        let ocr = screenshot ? OCR.text(ofImageAt: URL(fileURLWithPath: image.path)) : ""
                         ready.append(ReadyImage(slot: slot, image: image, ocr: ocr))
                     } catch let error as ExtractError {
                         if case .tooSmall = error {

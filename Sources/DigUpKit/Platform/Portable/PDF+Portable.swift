@@ -1,5 +1,5 @@
 // PDFs without PDFKit (Linux, Windows): PDFium, Chromium's PDF library, prebuilt (Vendor/pdfium, scripts/fetch-vendor.sh).
-// OCR is optional Tesseract; without it a text layer that lost letters stays as it is.
+// OCR is local RapidOCR when its bundled helper is present; without it a text layer that lost letters stays as it is.
 #if !canImport(PDFKit)
 import CPDFium
 import Foundation

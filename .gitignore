@@ -1,5 +1,6 @@
 # Build output
 .build/
+/ocr-helper/target/
 .swiftpm/
 build.noindex/
 /Vendor/

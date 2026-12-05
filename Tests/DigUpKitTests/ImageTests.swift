@@ -34,6 +34,18 @@ import ImageIO
         }
     }
 
+    /// The shared local OCR helper, wherever it is installed: this exact text is a keyword-searchable OCR result.
+    /// Source checkouts without scripts/build-ocr-helper.sh + scripts/fetch-ocr-models.sh simply skip it.
+    @Test func rapidOCRReadsASample() throws {
+        guard OCR.isAvailable else {
+            #expect(ProcessInfo.processInfo.environment["CI"] == nil)   // CI builds the helper: it must be found there
+            return
+        }
+        let text = OCR.text(ofImageAt: Self.pictures.appendingPathComponent("ocr-sample.png"))
+        #expect(text.localizedCaseInsensitiveContains("QXTEST87231"))
+        #expect(text.localizedCaseInsensitiveContains("Payment due Friday"))
+    }
+
     @Test(arguments: ["pattern-o6.jpg", "pattern-o6.heic", "pattern-o6.webp"])
     func smallPicturesAreSkipped(_ name: String) {
         #expect(throws: ExtractError.self) {

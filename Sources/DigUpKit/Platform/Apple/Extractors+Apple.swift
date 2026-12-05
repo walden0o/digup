@@ -1,4 +1,4 @@
-// The extractors on macOS: ImageIO, Vision, PDFKit and the Cocoa text system. Platform/Portable has the same names for
+// The extractors on macOS: ImageIO, PDFKit and the Cocoa text system. Platform/Portable has the same names for
 // Linux and Windows.
 #if canImport(AppKit)
 import AppKit
@@ -7,7 +7,6 @@ import Foundation
 import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
-import Vision
 
 extension ImageExtractor {
     /// Writes a downscaled copy for the model. ImageIO decodes straight to the thumbnail size, so a 48 MP photo never
@@ -82,40 +81,9 @@ extension ImageExtractor {
     }
 }
 
-extension OCR {
-    /// Text recognition runs here (Vision).
-    static let isAvailable = true
-
-    /// Apple Vision text recognition: ~0.1 s for a 1440×900 screenshot on an M4 Pro.
-    /// Runs on the full-resolution image; small UI text is what screenshots are full of.
-    /// Accurate beats fast here: fast saved only 8% of screenshot indexing time once OCR overlapped with embedding,
-    /// read 9% fewer characters, and lost an exact lookup ("externally-managed-environment") (2026-10-07).
-    static func text(in image: CGImage) -> String {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        request.automaticallyDetectsLanguage = true
-        try? VNImageRequestHandler(cgImage: image).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
-    }
-
-    /// Accurate recognition reads Arabic on this system (macOS 15 and later).
-    static let readsArabic: Bool = {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        return (try? request.supportedRecognitionLanguages())?.contains { $0.hasPrefix("ar") } ?? false
-    }()
-
-    /// The text in the image at `url`, for keyword search (read at full resolution).
-    static func text(ofImageAt url: URL) -> String {
-        ImageExtractor.fullImage(url).map(text(in:)) ?? ""
-    }
-}
-
 extension PDFExtractor {
     /// Reads the pages in `range(pageCount)` (0-based). Pages with real text become text; scans and slides are
-    /// rendered. Text layers PDFKit reads garbled are replaced: by OCR where letters were lost (Arabic ligatures), by
-    /// the rendered page where the words came out in glyph order (Bengali, which OCR can't read). On the multilingual
+    /// rendered. Text layers PDFKit reads in glyph order are replaced by the rendered page (Bengali, which OCR can't read). On the multilingual
     /// eval (2026-10-08), a glyph-order page as picture + garbled-text vector beat the picture alone: R@1 0.75 vs 0.73,
     /// MRR 0.84 vs 0.81 (an English query for a Bengali page found it only through the text vector).
     static func pages(of url: URL, range: (Int) -> Range<Int>, minText: Int, renderPixels: Int, to folder: URL)
@@ -129,15 +97,7 @@ extension PDFExtractor {
             var garbled: String?
             switch PageTextProblem.check(text) {
             case .lostLetters:
-                // OCR's reading replaces the text layer only when it's real Arabic; otherwise the layer stays as it is.
-                if OCR.readsArabic, let image = render(page, pixels: 2000) {
-                    let read = OCR.text(in: image).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if read.count >= minText, PageTextProblem.check(read) == nil,
-                       read.unicodeScalars.contains(where: { Script.arabic.contains($0.value) }) {
-                        pages.append(Page(number: index + 1, text: read, imagePath: nil, ocr: true))
-                        continue
-                    }
-                }
+                // RapidOCR's PP-OCRv6 small model does not repair Arabic ligature loss; the text layer stays as it is.
                 if text.count >= minText {
                     pages.append(Page(number: index + 1, text: text, imagePath: nil))
                     continue
@@ -157,8 +117,8 @@ extension PDFExtractor {
             // number on a scan, as on a screenshot), and its meaning stays the picture's vector. Not for a text layer
             // that came out in glyph order (Bengali), which OCR can't read either.
             var ocr = false
-            if garbled == nil {
-                let read = OCR.text(in: image).trimmingCharacters(in: .whitespacesAndNewlines)
+            if garbled == nil, OCR.isAvailable {
+                let read = OCR.text(ofImageAt: out)
                 if read.count > text.count { (text, ocr) = (read, true) }
             }
             pages.append(Page(number: index + 1, text: text, imagePath: out.path, ocr: ocr, garbled: garbled))

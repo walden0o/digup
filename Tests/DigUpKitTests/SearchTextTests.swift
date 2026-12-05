@@ -141,6 +141,25 @@ import Testing
         #expect(hit?.loc == 3)
     }
 
+    @Test func aNameHitReadsTheDensestChinesePartOfALongPage() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(Candidate(path: "/docs/report.pdf", kind: .pdf, size: 1, mtime: 1, inode: 1, device: 1))
+        let filler = String(repeating: "一般记录。", count: 90)
+        let page = "青岚。" + filler + "备用电池的校准电压是 47.6 伏。" + filler
+        try store.addSegment(file: id, kind: .page, modality: .text, loc: 3, text: page)
+        let searcher = try Searcher(store: store, loadVectors: false)
+        let question = "report 青岚站备用电池的校准电压是多少"
+        let named = SearchHit(path: "/docs/report.pdf", kind: .pdf, score: 1, z: nil, gate: 0, cosine: nil,
+                              keywordRank: 1, segment: .name, segmentID: 0, loc: nil, locEnd: nil, excerpt: nil,
+                              modified: 1, size: 1, info: [:])
+        let hits = try searcher.answerHits([named], query: question, queryVector: nil)
+        let hit = try #require(hits.first)
+        #expect(hit.excerpt?.contains("«") == true)
+        #expect(hit.excerpt?.contains("47.6") == true)
+        let sources = Answering.sources(from: hits, text: { try? searcher.passage(ofSegment: $0) }, maxCharacters: 200)
+        #expect(sources.first?.text.contains("备用电池的校准电压是 47.6 伏。") == true)
+    }
+
     @Test func halfOfAQuestionsPairsIsEnough() throws {
         let store = try IndexStore(directory: folder)
         let id = try store.insert(Candidate(path: "/docs/a.txt", kind: .doc, size: 1, mtime: 1, inode: 1, device: 1))

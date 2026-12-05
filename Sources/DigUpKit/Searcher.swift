@@ -539,6 +539,55 @@ public final class Searcher {
         }
     }
 
+    /// A short excerpt around where the query's words cluster in `text`: dense enough that one incidental pair of
+    /// ideographs at the start of a long page doesn't send the answer back to the page's first characters.
+    private func answerSnippet(_ text: String, terms: [String]) -> String? {
+        let marks = terms.flatMap { SearchText.matches(of: $0, in: text) }.sorted { $0.lowerBound < $1.lowerBound }
+        guard !marks.isEmpty else { return nil }
+        let before = 100, after = 180
+        let positioned = marks.map { mark -> (mark: Range<String.Index>, location: Int, length: Int) in
+            let range = NSRange(mark, in: text)
+            return (mark: mark, location: range.location, length: range.length)
+        }
+        let locations = positioned.map { $0.location }
+        var lengthPrefix = [0]
+        for item in positioned { lengthPrefix.append(lengthPrefix.last! + item.length) }
+        func firstIndex(atOrAfter value: Int) -> Int {
+            var low = 0, high = locations.count
+            while low < high {
+                let middle = (low + high) / 2
+                if locations[middle] < value { low = middle + 1 } else { high = middle }
+            }
+            return low
+        }
+        var best = 0, bestScore = -1
+        for (index, item) in positioned.enumerated() {
+            let lower = max(0, item.location - before)
+            let upper = item.location + item.length + after
+            let first = firstIndex(atOrAfter: lower)
+            let end = firstIndex(atOrAfter: upper)
+            let count = end - first
+            let length = lengthPrefix[end] - lengthPrefix[first]
+            let score = count * 100 + length
+            if score > bestScore {
+                best = index
+                bestScore = score
+            }
+        }
+        let anchor = positioned[best].mark
+        let start = text.index(anchor.lowerBound, offsetBy: -before, limitedBy: text.startIndex) ?? text.startIndex
+        let end = text.index(anchor.upperBound, offsetBy: after, limitedBy: text.endIndex) ?? text.endIndex
+        var out = start > text.startIndex ? "…" : ""
+        var cursor = start
+        for mark in marks where mark.lowerBound >= start && mark.upperBound <= end && mark.lowerBound >= cursor {
+            out += text[cursor..<mark.lowerBound] + "«" + text[mark] + "»"
+            cursor = mark.upperBound
+        }
+        out += text[cursor..<end] + (end < text.endIndex ? "…" : "")
+        return out.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+
     /// The segment of `file`'s text for `answerHits`, with the query's words quoted («word») when they are in it.
     private func textSegment(of file: Int64, query: String, queryVector: [Float]?) throws -> (Int64, String?)? {
         let words = try queryWords(query, prefixLast: false)
@@ -553,7 +602,7 @@ public final class Searcher {
                 WHERE fts MATCH ? AND s.file = ? AND s.kind != 'name' ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1000
                 """, [.text(patterns.joined(separator: " OR ")), .int(file)]) { row in
                 ranked.append((row.int(0),
-                               row.text(2).flatMap { SearchText.snippet($0, terms: words.snippetTerms) } ?? row.text(1)))
+                               row.text(2).flatMap { answerSnippet($0, terms: words.snippetTerms) } ?? row.text(1)))
             }
             var matched: [Int64: Int] = [:]
             if ranked.count > 1 {

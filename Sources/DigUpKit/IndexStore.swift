@@ -459,7 +459,7 @@ public final class IndexStore {
             flags.append("raw_pictures")
         }
         #if arch(x86_64) && os(macOS)
-        if try meta("intel_encoder_retry") == nil {
+        if ProcessInfo.processInfo.environment["DIGUP_DEVICE"] != "gpu", try meta("intel_encoder_retry") == nil {
             try db.query("SELECT id FROM files WHERE state = 'failed' AND detail LIKE 'the encoder failed%'") {
                 files.insert($0.int(0))
             }

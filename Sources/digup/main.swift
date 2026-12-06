@@ -745,7 +745,8 @@ do {
     // Not for the answer worker: llama.cpp would leave the GPU out of the whole process, and it embeds nothing.
     // (`ask` keeps it: its question must be embedded as the index was, so its answer is written on the CPU.)
     if !["speed", "answer-worker"].contains(command),
-       MeasuredCosts.load(from: args.indexFolder).speed?.device == "cpu" {
+       MeasuredCosts.load(from: args.indexFolder).speed?.device == "cpu",
+       ProcessInfo.processInfo.environment["DIGUP_DEVICE"] != "gpu" {
         LlamaEmbedder.cpuOnly = true
     }
     #if !os(macOS)

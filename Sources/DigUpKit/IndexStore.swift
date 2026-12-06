@@ -437,8 +437,9 @@ public final class IndexStore {
 
     /// Files read once more because DigUp reads them better now, each kind once per index (the schema stays as it was,
     /// so an older DigUp still opens the index): PDFs with pages read as pictures, whose words come from OCR now
-    /// (`meta` "scans_ocr"), and pictures that couldn't be read at all, like SVGs, which AppKit draws now
-    /// ("pictures_drawn"). Only where this machine does either. Returns how many files.
+    /// (`meta` "scans_ocr"), pictures that couldn't be read at all, like SVGs, which AppKit draws now
+    /// ("pictures_drawn"), and on Intel Macs the pictures the old Metal GPU path timed out on ("intel_encoder_retry").
+    /// Only where this machine does either. Returns how many files.
     @discardableResult
     public func readAgainOnce() throws -> Int {
         var files = Set<Int64>(), flags: [String] = []
@@ -457,6 +458,14 @@ public final class IndexStore {
                 """) { files.insert($0.int(0)) }
             flags.append("raw_pictures")
         }
+        #if arch(x86_64) && os(macOS)
+        if ProcessInfo.processInfo.environment["DIGUP_DEVICE"] != "gpu", try meta("intel_encoder_retry") == nil {
+            try db.query("SELECT id FROM files WHERE state = 'failed' AND detail LIKE 'the encoder failed%'") {
+                files.insert($0.int(0))
+            }
+            flags.append("intel_encoder_retry")
+        }
+        #endif
         guard !flags.isEmpty else { return 0 }
         try db.transaction {
             for file in files { try requeue(file) }

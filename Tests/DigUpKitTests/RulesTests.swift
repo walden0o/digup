@@ -97,14 +97,22 @@ import Testing
         #expect(DocExtractor.plainText(fromHTML: html) == "Trip & plans\nFly to Tokyo on Friday.\nCafé — ramen")
     }
 
-    @Test func halfVectorsConvertBackExactly() throws {
+    @Test func halfVectorsUseIEEE754Binary16() {
+        let data = Vectors.half([1, 0.5, -2, 65504, 5.9604645e-08, 0, -0.0])
+        let bits = stride(from: 0, to: data.count, by: 2).map { UInt16(data[$0]) | UInt16(data[$0 + 1]) << 8 }
+        #expect(bits == [0x3c00, 0x3800, 0xc000, 0x7bff, 0x0001, 0x0000, 0x8000])
+    }
+
+    @Test func halfVectorsRoundTripWithinHalfPrecision() throws {
         let vector = (0..<Vectors.dimension).map { Float(sin(Double($0) * 0.37)) * 0.05 }
         let storage = try #require(VectorStorage(rows: 2))
         Vectors.half(vector).copyBytes(to: UnsafeMutableRawBufferPointer(start: storage.halves + Vectors.dimension,
                                                                          count: Vectors.dimension * 2))
         Vectors.floats(fromHalf: storage.halves, count: Vectors.dimension * 2, to: storage.block)
         let back = Array(UnsafeBufferPointer(start: storage.block + Vectors.dimension, count: Vectors.dimension))
-        #expect(back == vector.map { Float(Float16($0)) })
+        for (rounded, original) in zip(back, vector) {
+            #expect(abs(rounded - original) <= 1e-5 + abs(original) * 0.001)
+        }
         #expect(storage.block[0] == 0)   // fresh mmap'd memory is zeroed, and row 0 was left alone
     }
 

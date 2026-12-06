@@ -7,7 +7,7 @@
 # time (GGML_BACKEND_DL): the CPU variants always, CUDA when nvcc is found (CUDACXX, or on PATH; CUDA_ARCHS picks the GPU
 # architectures, default native), else Vulkan when its SDK is. LLAMA_SOURCE / LLAMA_BUILD point at an existing clone and
 # build folder. On Windows it runs in Git for Windows' bash inside the MSVC environment (vcvars64) and
-# leaves DLLs with their import libraries.
+# leaves DLLs with their import libraries. On macOS, MACOS_ARCH=x86_64 or arm64 chooses the machine to build for.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 TAG=b11461   # the first tags with EmbeddingGemma 2 (text + vision + audio) are b11452+
@@ -17,9 +17,19 @@ COMMIT=4d756bc72bf00a4aacf410ae15a2d315f3db400d   # TAG's commit: a tag can be m
 # (DIGUP_WRITE_REFERENCE=1 swift test --filter ReferenceVectorTests): every index then embeds again.
 PATCH=scripts/llama.cpp-no-logits.patch
 SOURCE="${LLAMA_SOURCE:-Vendor/llama.cpp}"
-BUILD="${LLAMA_BUILD:-Vendor/llama-build}"
-OUT=Vendor/llama
 OS=$(uname -s)
+MAC_ARCH=
+DEFAULT_BUILD=Vendor/llama-build
+if [[ $OS == Darwin ]]; then
+  MAC_ARCH=${MACOS_ARCH:-$(uname -m)}
+  case "$MAC_ARCH" in
+    arm64|x86_64) ;;
+    *) echo "MACOS_ARCH must be arm64 or x86_64, not $MAC_ARCH" >&2; exit 1 ;;
+  esac
+  DEFAULT_BUILD="Vendor/llama-build-$MAC_ARCH"
+fi
+BUILD="${LLAMA_BUILD:-$DEFAULT_BUILD}"
+OUT=Vendor/llama
 if [[ $OS == Darwin ]]; then
   FLAVOR=metal
 elif command -v "${CUDACXX:-nvcc}" > /dev/null; then
@@ -29,7 +39,7 @@ elif command -v glslc > /dev/null; then
 else
   FLAVOR=cpu
 fi
-STAMP="$TAG $(shasum -a 256 "$PATCH" 2>/dev/null | cut -c1-12 || sha256sum "$PATCH" | cut -c1-12) $FLAVOR"
+STAMP="$TAG $(shasum -a 256 "$PATCH" 2>/dev/null | cut -c1-12 || sha256sum "$PATCH" | cut -c1-12) $FLAVOR${MAC_ARCH:+ $MAC_ARCH}"
 if [[ ( -f "$OUT/lib/libllamacpp.a" || -f "$OUT/lib/libllama.so" || -f "$OUT/lib/llama.dll" ) \
       && "$(cat "$OUT/BUILD" 2>/dev/null)" == "$STAMP" ]]; then
   exit 0
@@ -70,6 +80,7 @@ if [[ $OS == Darwin ]]; then
   GENERATOR=$(command -v ninja > /dev/null && echo Ninja || echo "Unix Makefiles")
   # Only the libraries: no tools, no server, nothing downloaded at build time.
   cmake -S "$SOURCE" -B "$BUILD" -G "$GENERATOR" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+    -DCMAKE_OSX_ARCHITECTURES="$MAC_ARCH" \
     -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_NATIVE=OFF -DLLAMA_BUILD_MTMD=ON \
     -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
     -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_OPENSSL=OFF > /dev/null

@@ -315,7 +315,16 @@ public final class LlamaEmbedder: Embedder {
 
     /// The GPU left out: where this machine's speed check found its processor faster than its GPU
     /// (`MeasuredCosts.Speed.device`; the helpers set it before the model loads), or `DIGUP_DEVICE=cpu`.
-    nonisolated(unsafe) public static var cpuOnly = ProcessInfo.processInfo.environment["DIGUP_DEVICE"] == "cpu"
+    /// Intel Macs default to the processor: their old Metal GPUs time out in EmbeddingGemma's vision encoder, and the
+    /// processor is often faster there. `DIGUP_DEVICE=gpu` opts back in for comparison and debugging.
+    nonisolated(unsafe) public static var cpuOnly: Bool = {
+        let chosen = ProcessInfo.processInfo.environment["DIGUP_DEVICE"]
+        #if arch(x86_64) && os(macOS)
+        return chosen != "gpu"
+        #else
+        return chosen == "cpu"
+        #endif
+    }()
 
     /// A GPU llama.cpp can run on here (Metal on a Mac; CUDA or Vulkan elsewhere, when their backend loaded and found
     /// one), before `cpuOnly` leaves it out.

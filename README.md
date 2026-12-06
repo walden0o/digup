@@ -81,7 +81,7 @@ cd digup
 MACOS_ARCH=x86_64 scripts/package-macos-dev-dmg.sh
 ```
 
-该脚本输出 `build.noindex/dev-dmg/DigUp-<版本>-macos-x86_64-dev.dmg`。它只用于开发/测试：没有 Developer ID 签名和公证，Gatekeeper 会提示需要确认。正式签名、公证 DMG 仍使用 `scripts/release.sh`，需要 Apple 凭证。
+该脚本输出 `build.noindex/dev-dmg/捞起-<版本>-macos-x86_64-dev.dmg`，DMG 内的应用副本名为 `捞起.app`。它只用于开发/测试：没有 Developer ID 签名和公证，Gatekeeper 会提示需要确认。正式签名、公证 DMG 仍使用 `scripts/release.sh`，需要 Apple 凭证。
 
 开发运行可以使用隔离的测试索引、模型目录和 settings：
 

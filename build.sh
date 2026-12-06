@@ -6,6 +6,7 @@
 #   SIGN_ID="<identity>" ./build.sh  this identity instead
 #   RELEASE=1 SIGN_ID="Developer ID Application: …" ./build.sh   plus the secure timestamp notarization needs
 #                                    (scripts/release.sh does that, then notarizes and makes the DMG)
+#   MACOS_ARCH=x86_64 ./build.sh    cross-build Intel on Apple silicon (the default is this Mac's architecture)
 # There's no install step: run it from build.noindex (see scripts/dev-run.sh).
 # For testing in-app updates with a copy of its own (never the installed DigUp's settings or updates), these replace
 # Info.plist values: BUNDLE_ID, VERSION, BUILD_NUMBER, SPARKLE_FEED (the appcast URL), SPARKLE_KEY (the EdDSA public key).
@@ -21,6 +22,13 @@ if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app ]]; then
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
 
+export MACOS_ARCH="${MACOS_ARCH:-$(uname -m)}"
+case "$MACOS_ARCH" in
+  arm64|x86_64) ;;
+  *) echo "MACOS_ARCH must be arm64 or x86_64, not $MACOS_ARCH" >&2; exit 1 ;;
+esac
+SWIFT_TRIPLE="$MACOS_ARCH-apple-macosx14.0"
+
 # llama.cpp, the embedding runtime, linked into the helper (only rebuilt when its tag or patch changes).
 scripts/build-llama.sh
 # OCR is a small Rust helper plus its pinned local model, on every platform.
@@ -28,23 +36,30 @@ scripts/fetch-ocr-models.sh
 scripts/build-ocr-helper.sh
 
 # Both executables: the app, and the `digup` CLI, which the app runs as its indexing helper and query encoder.
-swift build -c release --product DigUpApp
-swift build -c release --product digup
-BIN_DIR="$(swift build -c release --show-bin-path)"
+swift build -c release --triple "$SWIFT_TRIPLE" --product DigUpApp
+swift build -c release --triple "$SWIFT_TRIPLE" --product digup
+BIN_DIR="$(swift build -c release --triple "$SWIFT_TRIPLE" --show-bin-path)"
 
 # The app icon ("One space", moss; Resources/AppIcon/README.md): macOS 26 draws the layered AppIcon.icon (compiled into
 # Assets.car), older macOS the .icns. Without the former, macOS 26 shows the icon shrunk inside a gray square.
 ICON="Resources/AppIcon.icns"
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers/ocr/models" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers/ocr" "$APP/Contents/Resources/ocr-models"
 # The binary is DigUpApp in SwiftPM (it can't share a name with the `digup` CLI on a case-insensitive disk).
 cp "$BIN_DIR/DigUpApp" "$APP/Contents/MacOS/$APP_NAME"
 # The indexing helper lives in Helpers/: next to DigUp in MacOS/ it would collide on a case-insensitive disk.
 cp "$BIN_DIR/digup" "$APP/Contents/Helpers/digup"
 cp Vendor/ocr-helper/bin/digup-ocr "$APP/Contents/Helpers/ocr/digup-ocr"
+# OCR's data files are resources, not nested code under Helpers/: putting them there makes codesign reject the bundle.
 cp Vendor/ocr-models/small_det.onnx Vendor/ocr-models/small_rec.onnx Vendor/ocr-models/rec_keys.txt \
-  "$APP/Contents/Helpers/ocr/models/"
+  "$APP/Contents/Resources/ocr-models/"
+for executable in "$APP/Contents/MacOS/$APP_NAME" "$APP/Contents/Helpers/digup" "$APP/Contents/Helpers/ocr/digup-ocr"; do
+  lipo -info "$executable" | grep -q "$MACOS_ARCH" || {
+    echo "$executable is not built for $MACOS_ARCH: $(lipo -info "$executable")" >&2
+    exit 1
+  }
+done
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 xcrun actool --compile "$APP/Contents/Resources" --platform macosx --target-device mac --minimum-deployment-target 14.0 \
   --app-icon AppIcon --output-partial-info-plist "$(mktemp -d)/AppIcon.plist" --enable-on-demand-resources NO \

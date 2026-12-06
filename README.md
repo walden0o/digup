@@ -75,7 +75,15 @@ cd digup
 ./build.sh
 ```
 
-构建产物是 `build.noindex/DigUp.app`。开发运行可以使用隔离的测试索引、模型目录和 settings：
+构建产物是 `build.noindex/DigUp.app`。默认按当前 Mac 架构构建；在 Apple silicon 机器上为 Intel Mac 交叉构建并生成未签名开发 DMG：
+
+```bash
+MACOS_ARCH=x86_64 scripts/package-macos-dev-dmg.sh
+```
+
+该脚本输出 `build.noindex/dev-dmg/DigUp-<版本>-macos-x86_64-dev.dmg`。它只用于开发/测试：没有 Developer ID 签名和公证，Gatekeeper 会提示需要确认。正式签名、公证 DMG 仍使用 `scripts/release.sh`，需要 Apple 凭证。
+
+开发运行可以使用隔离的测试索引、模型目录和 settings：
 
 ```bash
 scripts/dev-run.sh

@@ -74,7 +74,8 @@ extension OCR {
     private static func installation(executable: String, models explicitModels: String?) -> Installation? {
         guard FileManager.default.isExecutableFile(atPath: executable) else { return nil }
         let folder = (executable as NSString).deletingLastPathComponent
-        let candidates = [explicitModels, folder + "/models", folder + "/ocr-models", folder + "/../ocr-models"]
+        let candidates = [explicitModels, folder + "/models", folder + "/ocr-models", folder + "/../ocr-models",
+                          folder + "/../../Resources/ocr-models"]
             .compactMap { $0 }
         for models in candidates where hasModels(models) {
             return Installation(executable: executable, models: models)

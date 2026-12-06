@@ -9,15 +9,16 @@ cd "$(dirname "$0")/.."
 VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Resources/Info.plist)
 ARCH=${MACOS_ARCH:-$(uname -m)}
 APP=build.noindex/DigUp.app
+DISPLAY_NAME=捞起
 OUT=build.noindex/dev-dmg
 STAGE="$OUT/stage"
-DMG="$OUT/DigUp-$VERSION-macos-$ARCH-dev.dmg"
+DMG="$OUT/$DISPLAY_NAME-$VERSION-macos-$ARCH-dev.dmg"
 
 rm -rf "$STAGE" "$DMG"
 mkdir -p "$STAGE"
-ditto "$APP" "$STAGE/DigUp.app"
+ditto "$APP" "$STAGE/$DISPLAY_NAME.app"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -quiet -volname "DigUp" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
+hdiutil create -quiet -volname "$DISPLAY_NAME" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
 rm -rf "$STAGE"
 
 echo "Built $DMG ($(du -h "$DMG" | cut -f1))"

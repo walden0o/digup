@@ -13,8 +13,9 @@ if [[ $(uname -s) == Darwin && -n "${MACOS_ARCH:-}" ]]; then
     x86_64) triple=x86_64-apple-darwin ;;
     *) echo "MACOS_ARCH must be arm64 or x86_64, not $MACOS_ARCH" >&2; exit 1 ;;
   esac
-  if ! rustup target list --installed 2>/dev/null | grep -qx "$triple"; then
-    rustup target add "$triple"
+  # rustup selects the pinned nightly only inside ocr-helper/; at the repo root it would install/check the target for the default toolchain.
+  if ! (cd ocr-helper && rustup target list --installed 2>/dev/null | grep -qx "$triple"); then
+    (cd ocr-helper && rustup target add "$triple")
   fi
   target=(--target "$triple")
   binary="ocr-helper/target/$triple/release/digup-ocr"

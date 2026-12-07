@@ -108,9 +108,18 @@ public enum Answering {
             // The excerpt folds line breaks into spaces: any run of white space in the text matches one.
             let pattern = context.split(whereSeparator: \.isWhitespace)
                 .map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "\\s+")
-            if let found = text.range(of: pattern, options: [.regularExpression, .caseInsensitive])
+            let wordMatches = SearchText.matches(of: word, in: text)
+            // The context pattern is a plain substring search: with a short excerpt it can be just "total", which
+            // is also inside an earlier "subtotal". Try it only where the marked word really starts; the wider
+            // fallbacks below keep normalized and line-broken excerpts working.
+            let contextual = wordMatches.first { candidate in
+                text.range(of: pattern, options: [.regularExpression, .caseInsensitive],
+                           range: candidate.lowerBound..<text.endIndex)?.lowerBound == candidate.lowerBound
+            }
+            if let found = contextual
+                ?? text.range(of: pattern, options: [.regularExpression, .caseInsensitive])
                 ?? text.range(of: word, options: options)
-                ?? SearchText.matches(of: word, in: text).first {
+                ?? wordMatches.first {
                 start = text.index(found.lowerBound, offsetBy: -room / 4, limitedBy: text.startIndex) ?? text.startIndex
             }
         }

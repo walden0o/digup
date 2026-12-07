@@ -27,6 +27,7 @@ import Testing
         #expect(SearchText.ftsPieces("高筋面粉") == ["高", "筋", "面", "粉"])
         #expect(SearchText.ftsPieces("q4预算") == ["q4", "预", "算"])
         #expect(SearchText.ftsPieces("milk") == ["milk"])
+        #expect(SearchText.segmented("长度2.1米") == "长 度 2.digupdecimal1 米")
     }
 
     let folder: URL = {
@@ -118,7 +119,7 @@ import Testing
         #expect(both.first { $0.path == "/docs/lease terms.txt" }?.loc == 2)
     }
 
-    @Test func aChineseQuestionIsFoundByItsPairsOfCharacters() throws {
+    @Test func aChineseQuestionIsFoundByWordsAndOutOfVocabularyBigrams() throws {
         let store = try IndexStore(directory: folder)
         func add(_ path: String, _ text: String, inode: UInt64) throws {
             let id = try store.insert(Candidate(path: path, kind: .pdf, size: 1, mtime: 1, inode: inode, device: 1))
@@ -132,7 +133,72 @@ import Testing
         #expect(hits.first?.excerpt?.contains("«") == true)
         // A phrase that is in a file as typed stays one phrase.
         #expect(try searcher.search("饲养宠物", queryVector: nil).map(\.path) == ["/docs/rules.pdf"])
-        #expect(try searcher.search("校准宠物", queryVector: nil).isEmpty)
+        // Dictionary words are ORed with the usual half-coverage recall rule; there is no invented cross-boundary
+        // requirement that 校准 and 宠物 be one phrase.
+        #expect(Set(try searcher.search("校准宠物", queryVector: nil).map(\.path)) == ["/docs/manual.pdf", "/docs/rules.pdf"])
+    }
+
+
+    @Test func aKindWordAloneStillFindsAFileNamedForIt() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(Candidate(path: "/docs/notes.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                            device: 1))
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "ordinary content")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        #expect(try searcher.search("notes", queryVector: nil).map(\.path) == ["/docs/notes.txt"])
+    }
+
+    @Test func aDecimalFractionIsNotTheShorterMeasurement() throws {
+        let store = try IndexStore(directory: folder)
+        let exact = try store.insert(Candidate(path: "/docs/exact.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                               device: 1))
+        try store.addSegment(file: exact, kind: .chunk, modality: .text, loc: 1, text: "旗杆高度是1米。")
+        let fraction = try store.insert(Candidate(path: "/docs/fraction.txt", kind: .doc, size: 1, mtime: 1, inode: 2,
+                                                  device: 1))
+        try store.addSegment(file: fraction, kind: .chunk, modality: .text, loc: 1, text: "旗杆高度是2.1米。")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        #expect(try searcher.search("1米", queryVector: nil).map(\.path) == ["/docs/exact.txt"])
+        #expect(try searcher.search("2.1米", queryVector: nil).map(\.path) == ["/docs/fraction.txt"])
+        #expect(try searcher.search("2.1米", queryVector: nil).first?.excerpt?.contains("digupdecimal") == false)
+    }
+
+    @Test func aDecimalAnswerKeepsTheHitInALongPage() throws {
+        let store = try IndexStore(directory: folder)
+        let filler = String(repeating: "一般记录。", count: 400)
+        let id = try store.insert(Candidate(path: "/docs/measurements.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                            device: 1))
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1,
+                             text: filler + "旗杆高度是2.1米，顶部有警示灯。")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        let hit = try #require(try searcher.search("2.1米", queryVector: nil).first)
+        #expect(hit.excerpt?.contains("digupdecimal") == false)
+        #expect(hit.excerpt?.contains("«") == true)
+        let sources = Answering.sources(from: [hit], text: { try? searcher.passage(ofSegment: $0) })
+        #expect(sources.first?.text.contains("旗杆高度是2.1米") == true)
+    }
+
+    @Test func schemaEightSeparatesDecimalFractionKeywords() throws {
+        let directory = folder.appendingPathComponent("schema8-\(UUID().uuidString)")
+        let store = try IndexStore(directory: directory)
+        let id = try store.insert(Candidate(path: "/docs/height.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                            device: 1))
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "旗杆高度是2.1米。")
+        try store.db.run("UPDATE fts SET body = ?, original = ? WHERE rowid = 2",
+                         [.text("旗 杆 高 度 是 2.1 米 。"), .text("旗杆高度是2.1米。")])
+        try store.db.execute("PRAGMA user_version = 8")
+
+        let migrated = try IndexStore(directory: directory)
+        let searcher = try Searcher(store: migrated, loadVectors: false)
+        #expect(try searcher.search("1米", queryVector: nil).isEmpty)
+    }
+
+    @Test func letterHanCompoundsAreSearchable() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(Candidate(path: "/docs/A股笔记.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                            device: 1))
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "每周复盘。")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        #expect(try searcher.search("A股", queryVector: nil).map(\.path) == ["/docs/A股笔记.txt"])
     }
 
     @Test func traditionalChineseIsFoundByASimplifiedQuery() throws {
@@ -149,11 +215,17 @@ import Testing
         let store = try IndexStore(directory: folder)
         let id = try store.insert(Candidate(path: "/docs/青岚站电池校准手册.pdf", kind: .pdf, size: 1, mtime: 1, inode: 1,
                                             device: 1))
-        try store.addSegment(file: id, kind: .page, modality: .text, loc: 3, text: "备用电池的电压是 47.6 伏。")
+        let filler = String(repeating: "一般记录。", count: 400)
+        try store.addSegment(file: id, kind: .page, modality: .text, loc: 3,
+                             text: filler + "备用电池的电压是 47.6 伏。")
         let searcher = try Searcher(store: store, loadVectors: false)
         let hit = try searcher.search("青岚站备用电池的校准电压是多少", queryVector: nil).first
         #expect(hit?.segment == .page)
         #expect(hit?.loc == 3)
+        #expect(hit?.excerpt?.contains("«") == true)
+        let required = try #require(hit)
+        let sources = Answering.sources(from: [required], text: { try? searcher.passage(ofSegment: $0) })
+        #expect(sources.first?.text.contains("备用电池的电压是 47.6 伏。") == true)
     }
 
     @Test func aNameHitReadsTheDensestChinesePartOfALongPage() throws {
@@ -178,22 +250,25 @@ import Testing
     @Test func halfOfAQuestionsPairsIsEnough() throws {
         let store = try IndexStore(directory: folder)
         let id = try store.insert(Candidate(path: "/docs/a.txt", kind: .doc, size: 1, mtime: 1, inode: 1, device: 1))
-        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "甲乙丙丁戊己庚")
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "㐀㐁㐂㐃㐄㐅㐆")
         let searcher = try Searcher(store: store, loadVectors: false)
-        // 12 pairs, 6 of them in the file.
-        #expect(try searcher.search("甲乙丙丁戊己庚辛壬癸子丑寅", queryVector: nil).map(\.path) == ["/docs/a.txt"])
-        // 1/2, 2/3 and 1/3 of three words' pairs: half, though the sum of the shares rounds just below it.
+        // Rare characters are out of the lexicon, so retrieval falls back to overlapping bigrams: 12 pairs,
+        // 6 of them in the file.
+        #expect(try searcher.search("㐀㐁㐂㐃㐄㐅㐆㐇㐈㐉㐊㐋㐌", queryVector: nil).map(\.path) == ["/docs/a.txt"])
+        // Across three separated runs, four of the seven independent bigram terms are in the file.
         let other = try store.insert(Candidate(path: "/docs/b.txt", kind: .doc, size: 1, mtime: 1, inode: 2, device: 1))
-        try store.addSegment(file: other, kind: .chunk, modality: .text, loc: 1, text: "甲乙，丁戊己，辛壬")
-        #expect(try searcher.search("甲乙丑 丁戊己子 辛壬寅卯", queryVector: nil).map(\.path) == ["/docs/b.txt"])
+        try store.addSegment(file: other, kind: .chunk, modality: .text, loc: 1, text: "㐀㐁，㐃㐄㐅，㐇㐈")
+        #expect(try searcher.search("㐀㐁㐋 㐃㐄㐅㐊 㐇㐈㐌㐍", queryVector: nil).map(\.path) == ["/docs/b.txt"])
     }
 
-    @Test func aNameWithAWordAsTypedKeepsTheHit() throws {
+    @Test func aQuerySplitBetweenNameAndTextPointsAtTheText() throws {
         let store = try IndexStore(directory: folder)
         let id = try store.insert(Candidate(path: "/docs/report.pdf", kind: .pdf, size: 1, mtime: 1, inode: 1, device: 1))
         try store.addSegment(file: id, kind: .page, modality: .text, loc: 7, text: "电池")
         let searcher = try Searcher(store: store, loadVectors: false)
-        #expect(try searcher.search("report 青岚站备用电池", queryVector: nil).first?.segment == .name)
+        let hit = try searcher.search("report 电池", queryVector: nil).first
+        #expect(hit?.segment == .page)
+        #expect(hit?.loc == 7)
     }
 
     @Test func aWordInNoFileIsFoundAtTheStartOfLongerOnes() throws {
@@ -364,6 +439,13 @@ extension SearchTextTests {
 }
 
 extension SearchTextTests {
+    @Test func aContinuousChineseSnippetStaysAroundItsMatch() {
+        let text = String(repeating: "一般记录。", count: 400) + "备用电池的电压是 47.6 伏。"
+        let snippet = SearchText.snippet(text, terms: ["备用", "电池", "电压"])
+        #expect(snippet?.contains("«备用»") == true)
+        #expect((snippet?.count ?? 1000) < 100)
+    }
+
     @Test func ideographicWordsMatchMidSentence() {
         let text = "承租方违约时需支付违约金5000元,违约金不得抵扣租金。"
         #expect(SearchText.matches(of: "违约金", in: text).count == 2)
@@ -399,3 +481,6 @@ extension SearchTextTests {
         #expect(Searcher.patterns(["milk"], prefixLast: true) == ["\"milk\"*"])
     }
 }
+
+
+

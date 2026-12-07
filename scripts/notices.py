@@ -187,6 +187,8 @@ def main():
         section("OpenCC TSCharacters.txt (https://github.com/BYVoid/OpenCC), Traditional Chinese single characters "
                 "folded to Simplified in keyword search",
                 need(ROOT / "scripts/licenses/apache-2.0.txt")),
+        section("jieba dict.txt (https://github.com/fxsjy/jieba), Chinese word frequencies for query segmentation",
+                need(ROOT / "scripts/licenses/jieba-MIT.txt")),
         section("PP-OCRv6 Small (PaddleOCR/RapidOCR), the local OCR model, and simd-paddle-ocr-rs, its inference engine",
                 "The OCR model files are copyright Baidu and/or the PaddleOCR rights holders, distributed by RapidOCR "
                 "under the Apache License 2.0. simd-paddle-ocr-rs is also Apache-2.0; its required notice and the MIT "

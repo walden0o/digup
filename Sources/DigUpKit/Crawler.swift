@@ -268,7 +268,10 @@ public enum Crawler {
                     guard let result = box.results[index].result else { continue }
                     progressBox.add(result.checked, root: root.path)
                     for (reason, count) in result.leftOut {
-                        report.skipped[reason, default: 0] += count
+                        // Folder skip counts belong to skippedFolders; `skipped` counts files, as the serial walk did.
+                        if !reason.hasPrefix("folders ") {
+                            report.skipped[reason, default: 0] += count
+                        }
                         report.leftOut[root.path, default: [:]][reason, default: 0] += count
                     }
                     for (reason, count) in result.skippedFolders {

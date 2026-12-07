@@ -33,6 +33,9 @@ import Testing
         #expect(observed.candidates.map(\.path) == baseline.candidates.map(\.path))
         #expect(observed.skipped == baseline.skipped)
         #expect(observed.skippedFolders == baseline.skippedFolders)
+        #expect(observed.skipped == ["other type": 1])   // folders are counted in skippedFolders, not as files
+        #expect(observed.skippedFolders == ["excluded folder": 1])
+        #expect(observed.leftOut[root.path]?["folders excluded folder"] == 1)
         #expect(observed.candidates.map(\.path) == [FolderSelection.realPath(root.appendingPathComponent("keep.txt").path)])
         #expect(updates.first == CrawlProgress(checked: 0, root: root.standardizedFileURL.path))
         #expect(updates.last == CrawlProgress(checked: 3, root: nil))

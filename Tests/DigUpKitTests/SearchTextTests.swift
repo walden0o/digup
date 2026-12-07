@@ -159,6 +159,22 @@ import Testing
         let searcher = try Searcher(store: store, loadVectors: false)
         #expect(try searcher.search("1米", queryVector: nil).map(\.path) == ["/docs/exact.txt"])
         #expect(try searcher.search("2.1米", queryVector: nil).map(\.path) == ["/docs/fraction.txt"])
+        #expect(try searcher.search("2.1米", queryVector: nil).first?.excerpt?.contains("digupdecimal") == false)
+    }
+
+    @Test func aDecimalAnswerKeepsTheHitInALongPage() throws {
+        let store = try IndexStore(directory: folder)
+        let filler = String(repeating: "一般记录。", count: 400)
+        let id = try store.insert(Candidate(path: "/docs/measurements.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                            device: 1))
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1,
+                             text: filler + "旗杆高度是2.1米，顶部有警示灯。")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        let hit = try #require(try searcher.search("2.1米", queryVector: nil).first)
+        #expect(hit.excerpt?.contains("digupdecimal") == false)
+        #expect(hit.excerpt?.contains("«") == true)
+        let sources = Answering.sources(from: [hit], text: { try? searcher.passage(ofSegment: $0) })
+        #expect(sources.first?.text.contains("旗杆高度是2.1米") == true)
     }
 
     @Test func schemaEightSeparatesDecimalFractionKeywords() throws {

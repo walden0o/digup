@@ -610,7 +610,9 @@ public final class Searcher {
         // no file as one phrase. It's then matched by its pairs of adjacent pieces, the length of most Chinese words,
         // and counts for coverage as one word: the share of its pairs the file has.
         var groups = patterns.map { [$0] }
-        var snippetTerms = terms
+        // The decimal sentinel is only how index and query agree with FTS; it is never in the document as written.
+        // Quote the fractional digits it hides instead ("digupdecimal1米" is shown and found as "1米" inside 2.1米).
+        var snippetTerms = terms.map { $0.hasPrefix("digupdecimal") ? String($0.dropFirst("digupdecimal".count)) : $0 }
         var paired = false
         if identifier == nil {
             for index in terms.indices where patterns[index].contains(" ") {

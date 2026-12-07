@@ -604,10 +604,15 @@ public final class Indexer {
 
         var frameVectors: [Embedding] = []
         var soundVectors: [Embedding] = []
+        // Startup is a batch-level failure: keep the queued media job instead of mistaking it for a corrupt file.
+        var startedWorker: (worker: any Embedder, startup: Double)?
+        if !frames.isEmpty || !sound.isEmpty {
+            let made = try embeddingWorker()
+            startupSeconds += made.startup
+            startedWorker = made
+        }
         do {
-            if !frames.isEmpty || !sound.isEmpty {
-                let startedWorker = try embeddingWorker()
-                startupSeconds += startedWorker.startup
+            if let startedWorker {
                 if !frames.isEmpty {
                     frameVectors = try startedWorker.worker.embedImages(frames.map(\.path), budget: options.frameBudget)
                     guard frameVectors.count == frames.count else {

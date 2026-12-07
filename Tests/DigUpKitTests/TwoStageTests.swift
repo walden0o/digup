@@ -303,6 +303,24 @@ import Testing
         #expect(state == "done")
     }
 
+    @Test func modelStartupFailureKeepsTheMediaVectorJob() throws {
+        _ = try wav("startup-tone.wav", loud: true)
+        let store = try store("media-startup-failure-index")
+        var attempts = 0
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: {
+            attempts += 1
+            throw WorkerError.failed("missing model")
+        })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+
+        #expect(throws: WorkerError.self) { try indexer.finishQueuedVectors() }
+        #expect(attempts == 1)
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try store.counts().vectors == 0)
+    }
+
     @Test func aSilentDeferredAudioFileIsSkippedAfterItsQueuedDecode() throws {
         _ = try wav("silent.wav", loud: false)
         let store = try store("silent-audio-index")

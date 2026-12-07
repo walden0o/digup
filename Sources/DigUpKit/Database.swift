@@ -52,9 +52,44 @@ public final class Database {
         }
     }
 
+    // Prepared statements are reused per connection. Indexing and search repeat a small set of SQL strings thousands
+    // of times; preparing each one again costs more than the row work for the short lookups search is made of.
+    private var statementCache: [String: [Statement]] = [:]
+    private var statementLRU: [String] = []
+    private var cachedStatements = 0
+    private let cachedStatementLimit = 96
+    private let cachedSQLLimit = 48
+
+    private func leaseStatement(_ sql: String) throws -> Statement {
+        if var cached = statementCache[sql], let statement = cached.popLast() {
+            cachedStatements -= 1
+            statementCache[sql] = cached.isEmpty ? nil : cached
+            return statement
+        }
+        return try Statement(self, sql)
+    }
+
+    private func recycleStatement(_ statement: Statement, sql: String) {
+        statement.resetForReuse()
+        guard cachedStatements < cachedStatementLimit else { return }
+        statementLRU.removeAll { $0 == sql }
+        statementLRU.append(sql)
+        if statementLRU.count > cachedSQLLimit, let oldest = statementLRU.first {
+            cachedStatements -= statementCache[oldest]?.count ?? 0
+            statementCache[oldest] = nil
+            statementLRU.removeFirst()
+        }
+        // Two entries cover a nested use of the same query; a recursive or pathological one prepares anew instead of
+        // accumulating unbounded statements.
+        guard (statementCache[sql]?.count ?? 0) < 2 else { return }
+        statementCache[sql, default: []].append(statement)
+        cachedStatements += 1
+    }
+
     /// Runs `sql` with `values` bound and calls `row` for each result row.
     public func query(_ sql: String, _ values: [SQLValue] = [], row: (Statement) throws -> Void = { _ in }) throws {
-        let statement = try Statement(self, sql)
+        let statement = try leaseStatement(sql)
+        defer { recycleStatement(statement, sql: sql) }
         try statement.bind(values)
         while try statement.step() { try row(statement) }
     }
@@ -111,6 +146,11 @@ public final class Statement {
     }
 
     deinit { sqlite3_finalize(statement) }
+
+    func resetForReuse() {
+        sqlite3_reset(statement)
+        sqlite3_clear_bindings(statement)
+    }
 
     func bind(_ values: [SQLValue]) throws {
         for (offset, value) in values.enumerated() {

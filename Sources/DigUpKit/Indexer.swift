@@ -494,9 +494,11 @@ public final class Indexer {
             return [try stopReading(batch[0], at: step.lowerBound, because: outcome.detail ?? outcome.state)]
         }
         var results = [(String, String?)](repeating: ("failed", nil), count: batch.count)
-        for (slot, outcome) in prepared.outcomes {
-            try store.finish(batch[slot].id, state: outcome.state, detail: outcome.detail)
-            results[slot] = (outcome.state, outcome.detail)
+        try store.db.transaction {
+            for (slot, outcome) in prepared.outcomes {
+                try store.finish(batch[slot].id, state: outcome.state, detail: outcome.detail)
+                results[slot] = (outcome.state, outcome.detail)
+            }
         }
         do {
             try store.db.transaction {

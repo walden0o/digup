@@ -913,8 +913,11 @@ public final class Searcher {
     private func inverseDocumentFrequency(of groups: [[String]]) throws -> [Double] {
         let flat = groups.flatMap { $0 }
         guard !flat.isEmpty else { return [] }
+        // IDF needs the corpus's magnitude, not an exact FTS row count (the weights are normalized before use), so
+        // count the ordinary segments table: SQLite answers that from its index rather than scanning the FTS content
+        // table on every search. Vector-only rows make the denominator slightly high for every term alike.
         var rows = 0
-        try store.db.query("SELECT COUNT(*) FROM fts") { rows = Int($0.int(0)) }
+        try store.db.query("SELECT COUNT(*) FROM segments") { rows = Int($0.int(0)) }
         var frequency = Array(repeating: 0, count: flat.count)
         for batchStart in stride(from: 0, to: flat.count, by: 100) {
             let batch = Array(flat[batchStart..<min(batchStart + 100, flat.count)])

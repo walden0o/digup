@@ -49,6 +49,12 @@ extension OCR {
         for bundle in Bundle.allBundles {
             if let executable = bundle.executableURL { starts.append(executable.deletingLastPathComponent()) }
         }
+        #if DEBUG
+        // In a source checkout the bundles loaded by `swift test` don't always expose their executable through
+        // Foundation on macOS. The compile-time path still points at this file there; release apps don't use it.
+        starts.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent())
+        #endif
         var seen = Set<String>()
         for beside in starts where seen.insert(beside.path).inserted {
             for candidate in [beside.appendingPathComponent("ocr/" + program), beside.appendingPathComponent(program)] {

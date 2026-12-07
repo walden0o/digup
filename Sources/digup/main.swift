@@ -739,9 +739,13 @@ func bench(_ args: Arguments) throws {
         .deletingLastPathComponent().deletingLastPathComponent()
     let sample = sourceRoot.appendingPathComponent("Tests/DigUpKitTests/Pictures/ocr-sample.png")
     if FileManager.default.fileExists(atPath: sample.path), let measured = OCRBenchmark.measure(url: sample) {
-        result["ocr"] = ["batch_seconds": measured.seconds, "images": measured.images,
-                         "images_per_second": measured.seconds > 0 ? Double(measured.images) / measured.seconds : 0,
-                         "characters": measured.characters]
+        if measured.daemon {
+            result["ocr"] = ["batch_seconds": measured.seconds, "images": measured.images,
+                             "images_per_second": measured.seconds > 0 ? Double(measured.images) / measured.seconds : 0,
+                             "characters": measured.characters]
+        } else {
+            result["ocr"] = ["skipped": "OCR helper has no working daemon mode"]
+        }
     } else {
         result["ocr"] = ["skipped": OCRBenchmark.isAvailable ? "benchmark sample not found" : "OCR helper not available"]
     }

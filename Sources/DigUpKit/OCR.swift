@@ -9,19 +9,22 @@ import Foundation
 public enum OCRBenchmark {
     public static var isAvailable: Bool { OCR.isAvailable }
 
-    /// Best seconds for one batch after a warm-up batch, and how many images/characters that batch read.
-    public static func measure(url: URL, batch: Int = 8, tries: Int = 2) -> (seconds: Double, images: Int, characters: Int)? {
+    /// Best seconds for one batch after a warm-up batch, how many images/characters it read, and whether the resident
+    /// helper really served it. An older helper's one-shot fallback starts for every image, so it is not batch throughput.
+    public static func measure(url: URL, batch: Int = 8,
+                               tries: Int = 2) -> (seconds: Double, images: Int, characters: Int, daemon: Bool)? {
         guard OCR.isAvailable, batch > 0, tries > 0 else { return nil }
         let urls = Array(repeating: url, count: batch)
-        _ = OCR.texts(ofImagesAt: urls)   // resident helper startup and model load don't count
+        var daemon = OCR.textsAndMode(ofImagesAt: urls).daemon   // startup and model load don't count
         var best = Double.infinity, characters = 0
         for _ in 0..<tries {
             let started = Date()
-            let texts = OCR.texts(ofImagesAt: urls)
+            let read = OCR.textsAndMode(ofImagesAt: urls)
             best = min(best, Date().timeIntervalSince(started))
-            characters = texts.reduce(0) { $0 + $1.count }
+            characters = read.texts.reduce(0) { $0 + $1.count }
+            daemon = daemon && read.daemon
         }
-        return (best, batch, characters)
+        return (best, batch, characters, daemon)
     }
 }
 
@@ -43,16 +46,21 @@ extension OCR {
     /// OCR text for a batch of images. One resident helper reads them all, so a scan does not pay the model's startup
     /// cost per page; inside the helper a small fixed pool recognizes batch members in parallel.
     static func texts(ofImagesAt urls: [URL]) -> [String] {
-        guard let installation, !urls.isEmpty else { return urls.map { _ in "" } }
+        textsAndMode(ofImagesAt: urls).texts
+    }
+
+    /// The batch and whether the resident helper served it (`OCRBenchmark` reports the one-shot fallback separately).
+    static func textsAndMode(ofImagesAt urls: [URL]) -> (texts: [String], daemon: Bool) {
+        guard let installation, !urls.isEmpty else { return (urls.map { _ in "" }, false) }
         let paths = urls.map(\.path)
-        if let read = Daemon.shared?.texts(at: paths, installation: installation) { return read }
+        if let read = Daemon.shared?.texts(at: paths, installation: installation) { return (read, true) }
         // An older helper has no daemon mode: keep the one-shot command as the compatibility fallback.
-        return paths.map { path in
+        return (paths.map { path in
             let arguments = ["--models-dir", installation.models, "--threads", "2", path]
             guard let text = try? output(installation.executable, arguments) else { return "" }
             return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+        }, false)
     }
 
     private static var program: String {

@@ -171,7 +171,12 @@ import Testing
         let realFile = FolderSelection.realPath(file.path)
         #expect(candidates.map(\.path) == [realFile])
         #expect(FolderSelection(chosen: [link.path]).isSearched(realFile))
-        #expect(!FolderSelection(chosen: [link.path], skipped: [target.appendingPathComponent("Sub").path]).isSearched(realFile))
+        let subfolder = target.appendingPathComponent("Sub").path
+        #expect(!FolderSelection(chosen: [link.path], skipped: [subfolder]).isSearched(realFile))
+        // The same file is also searchable through the real folder when both spellings are chosen, even if the
+        // symlink spelling skips that subfolder.
+        let linkSubfolder = link.appendingPathComponent("Sub").path
+        #expect(FolderSelection(chosen: [link.path, target.path], skipped: [linkSubfolder]).isSearched(realFile))
     }
     #endif
 

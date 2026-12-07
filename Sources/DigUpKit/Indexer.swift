@@ -238,10 +238,12 @@ public final class Indexer {
         // batches decoding at once, but commit them strictly in indexing order: the model and SQLite stay serial.
         // Media and PDF batches can hold many rendered pages or WAV windows in scratch, so they cost two slots: at
         // most two of them are in flight, as before this pipeline was widened, while cheap text/image work can go four deep.
+        // Two-phase media batches only probe metadata here; their decode artifacts belong to the second phase instead.
         let scratchBudget = 4
         func cost(of job: Job) -> Int {
             switch job.files[0].kind {
-            case .pdf, .audio, .video: 2
+            case .pdf: 2
+            case .audio, .video: defersVectors ? 1 : 2
             default: 1
             }
         }

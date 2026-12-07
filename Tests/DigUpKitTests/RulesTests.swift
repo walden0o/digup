@@ -104,6 +104,22 @@ import Testing
         }
     }
 
+
+    @Test func markdownSectionsBecomeEmbeddingContextOnly() {
+        let chunks = [
+            "# 安装 ##\n先安装依赖。",
+            "继续安装步骤。",
+            "# 使用\n运行程序。",
+            "没有标题的前言。"
+        ]
+        #expect(DocExtractor.contextTitles(document: "handbook", chunks: chunks) == [
+            "handbook | 安装",
+            "handbook | 安装",
+            "handbook | 使用",
+            "handbook | 使用"
+        ])
+    }
+
     @Test func markdownHeadingsStartANewChunk() {
         let filler = String(repeating: "第一节的内容说明电池校准步骤。", count: 5)
         let text = filler + "\n\n# 第二节\n" + String(repeating: "第二节说明安全注意事项。", count: 20)

@@ -658,10 +658,11 @@ public final class Indexer {
             return ("skipped", "no text")
         }
         let title = URL(fileURLWithPath: file.path).deletingPathExtension().lastPathComponent
+        let contexts = DocExtractor.contextTitles(document: title, chunks: chunks)
         // Text that's mostly digits (a data dump saved as .txt) gets keyword search only.
         let worded = chunks.indices.filter { SearchText.hasProse(chunks[$0]) }
         let vectors = worded.isEmpty ? [] : try fullWorker().embedTexts(worded.map {
-            Prompts.document(title: title, text: chunks[$0])
+            Prompts.document(title: contexts[$0], text: chunks[$0])
         })
         let vector = Dictionary(uniqueKeysWithValues: zip(worded, vectors))
         let end = min(total, options.maxChunks)

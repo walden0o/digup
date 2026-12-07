@@ -125,6 +125,40 @@ enum DocExtractor {
         return result + text[last...]
     }
 
+
+    /// Embedding titles for document chunks: the file name plus the Markdown section the chunk belongs to. The
+    /// searchable text itself stays exactly as written; this context goes only into the embedding prompt.
+    static func contextTitles(document title: String, chunks: [String]) -> [String] {
+        var section: String?
+        return chunks.map { chunk in
+            if let found = chunk.split(separator: "\n", omittingEmptySubsequences: false)
+                .compactMap({ markdownTitle(in: String($0)) }).last {
+                section = found
+            }
+            guard let section else { return title }
+            return "\(title) | \(section)"
+        }
+    }
+
+    /// The text of one ATX Markdown heading line (`## Heading`), nil for anything else.
+    private static func markdownTitle(in line: String) -> String? {
+        var scalars = Array(line.unicodeScalars)
+        while scalars.last?.properties.isWhitespace == true { scalars.removeLast() }
+        var hashes = 0
+        while hashes < scalars.count, scalars[hashes] == "#" { hashes += 1 }
+        guard hashes > 0, hashes <= 6, hashes < scalars.count, scalars[hashes].properties.isWhitespace else { return nil }
+        var title = String(String.UnicodeScalarView(scalars[hashes...])).trimmingCharacters(in: .whitespaces)
+        // ATX headings may close with a run of hashes after whitespace.
+        var end = title.endIndex
+        while end > title.startIndex, title[title.index(before: end)] == "#" { end = title.index(before: end) }
+        if end < title.endIndex, title[..<end].last?.isWhitespace == true {
+            var closing = title[..<end]
+            while closing.last?.isWhitespace == true { closing = closing.dropLast() }
+            title = String(closing)
+        }
+        return title.isEmpty ? nil : title
+    }
+
     /// Splits text into sentence-aware pieces of about `tokens` estimated tokens (480 by default, inside the plan's
     /// 400–512). Chunks end at the strongest boundary available: Markdown headings and blank paragraphs first, then
     /// Chinese sentence punctuation, English sentence punctuation, commas and whitespace. About 15% of each chunk is

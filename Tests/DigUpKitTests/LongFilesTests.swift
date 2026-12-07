@@ -138,6 +138,28 @@ import Testing
         #expect(try state(store, url.path).state == "done")
     }
 
+
+    @Test func sectionContextGoesToTheEmbeddingPromptButNotKeywordText() throws {
+        let text = "# First\n" + String(repeating: "Battery calibration stays stable. ", count: 80)
+            + "\n\n# Second\n" + String(repeating: "Safety checks continue here. ", count: 100)
+        let url = files.appendingPathComponent("handbook.txt")
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        try text.write(to: url, atomically: false, encoding: .utf8)
+        let store = try store()
+        let embedder = FakeEmbedder()
+        let indexer = try indexer(store, embedder)
+        _ = try indexer.sync([files])
+        try indexer.run()
+
+        #expect(embedder.embeddedTexts.contains { $0.hasPrefix("title: handbook | First | text:") })
+        #expect(embedder.embeddedTexts.contains { $0.hasPrefix("title: handbook | Second | text:") })
+        var indexedPrompts = 0
+        try store.db.query("SELECT COUNT(*) FROM fts WHERE body LIKE '%title: handbook%' OR original LIKE '%title: handbook%'") {
+            indexedPrompts = Int($0.int(0))
+        }
+        #expect(indexedPrompts == 0)
+    }
+
     @Test func digitsGetKeywordSearchOnly() throws {
         var dump = ""
         for row in 0..<4_000 { dump += "\(row) \(row * 7919 % 100_003) \(row * 31 % 977)\n" }

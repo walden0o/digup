@@ -46,7 +46,9 @@ import Testing
         #expect(SearchText.normalized("a\u{200B}b") == "a b")                      // zero-width space breaks words
         #expect(SearchText.normalized("圖書館") == "图书馆")                        // OpenCC traditional → simplified
         #expect(SearchText.normalized("高筋麵粉") == "高筋面粉")
+        #expect(SearchText.normalized("薴麻") == "苎麻")                            // a chained OpenCC variant
         #expect(SearchText.segmented(SearchText.normalized("圖書館")) == "图 书 馆")
+        #expect(SearchText.segmented(SearchText.normalized("嗰3個檔案")) == "𠮶 3 个 档 案")
     }
 
     @Test func queryWordsOfLanguagesWithEndingsArePrefixes() {

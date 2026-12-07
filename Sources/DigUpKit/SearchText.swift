@@ -308,7 +308,9 @@ enum Script {
              0x4E00...0x9FFF,  // CJK unified ideographs
              0xAC00...0xD7AF,  // hangul syllables
              0xF900...0xFAFF,  // CJK compatibility ideographs
-             0xFF66...0xFF9D:  // halfwidth katakana
+             0xFF66...0xFF9D,  // halfwidth katakana
+             0x20000...0x323AF,  // CJK extensions B through H (contiguous supplementary ideograph blocks)
+             0x2F800...0x2FA1F:  // CJK compatibility supplement
             return true
         default:
             return false

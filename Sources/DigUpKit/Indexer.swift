@@ -357,7 +357,7 @@ public final class Indexer {
     struct ReadyImage: Sendable {
         let slot: Int
         let image: ImageExtractor.Prepared
-        let ocr: String
+        var ocr: String
     }
 
     /// A batch being prepared on the preparation queue.
@@ -421,14 +421,22 @@ public final class Indexer {
                         let image = try ImageExtractor.prepare(url, maxPixel: screenshot ? 1536 : 1024,
                                                                minSide: options.minImageSide, to: folder,
                                                                png: screenshot)
-                        let ocr = screenshot ? OCR.text(ofImageAt: URL(fileURLWithPath: image.path)) : ""
-                        ready.append(ReadyImage(slot: slot, image: image, ocr: ocr))
+                        ready.append(ReadyImage(slot: slot, image: image, ocr: ""))
                     } catch let error as ExtractError {
                         if case .tooSmall = error {
                             prepared.outcomes[slot] = Outcome(state: "skipped", detail: "\(error)")
                         } else {
                             prepared.outcomes[slot] = Outcome(state: "failed", detail: "\(error)")
                         }
+                    }
+                }
+                if screenshot {
+                    // One request per screenshot through the same resident helper. The batch files differ, unlike PDF
+                    // pages: the watchdog has to keep attributing a runaway read to the screenshot being recognized.
+                    for index in ready.indices {
+                        startReading(batch[ready[index].slot].path)
+                        let read = OCR.texts(ofImagesAt: [URL(fileURLWithPath: ready[index].image.path)])
+                        ready[index].ocr = read.first ?? ""
                     }
                 }
                 prepared.payload = .images(screenshot: screenshot, ready: ready)

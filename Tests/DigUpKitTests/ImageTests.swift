@@ -88,7 +88,7 @@ import ImageIO
         let searcher = try Searcher(store: store)
         let query = FakeEmbedder.vector(for: embedder.embeddedTexts[0])
         let hits = try searcher.search("invoice error", queryVector: query, limit: 1)
-        #expect(hits.first?.path == shot.path)
+        #expect(hits.first?.path == FolderSelection.realPath(shot.path))
         #expect(hits.first?.segment == .ocr)   // late fusion: the better calibrated OCR vector represents the screenshot
     }
 
@@ -110,7 +110,9 @@ import ImageIO
         #expect(embedder.embeddedTexts.isEmpty)   // the blank screenshot genuinely has no new OCR text
 
         var id: Int64 = 0
-        try store.db.query("SELECT id FROM files WHERE path = ?", [.text(shot.path)]) { id = $0.int(0) }
+        try store.db.query("SELECT id FROM files WHERE path = ?", [.text(FolderSelection.realPath(shot.path))]) {
+            id = $0.int(0)
+        }
         let preserved = "发票号码 QXTEST87231，付款期限是星期五。"
         try store.addSegment(file: id, kind: .ocr, modality: .none, excerpt: "发票…", text: preserved)
         try store.requeueWhenRead(id)   // as schema 11 does: the old row stays until this run commits

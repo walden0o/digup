@@ -21,7 +21,12 @@ if [[ $(uname -s) == Darwin && -n "${MACOS_ARCH:-}" ]]; then
   binary="ocr-helper/target/$triple/release/digup-ocr"
 fi
 
-(cd ocr-helper && cargo build --release --locked "${target[@]}")
+if ((${#target[@]})); then
+  (cd ocr-helper && cargo build --release --locked "${target[@]}")
+else
+  # Bash 3.2 (still /bin/bash on macOS) treats expanding an empty array under `set -u` as unbound.
+  (cd ocr-helper && cargo build --release --locked)
+fi
 
 out=Vendor/ocr-helper/bin
 mkdir -p "$out"

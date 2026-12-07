@@ -207,6 +207,26 @@ import Testing
         #expect(try store.vectorQueueCount() == 0)
     }
 
+    @Test func aReusedMediaPlaceholderRowidIsNotRemovedByAnOlderCompletion() throws {
+        let store = try store("reused-media-rowid-index")
+        let file = try store.insert(Candidate(path: "/clip.mp4", kind: .video, size: 10, mtime: 1, inode: 1, device: 1))
+        let placeholder = try store.addSegment(file: file, kind: .frame, modality: .none)
+        try store.queueVector(segment: placeholder, file: file, modality: .none, prompt: "", immediate: false,
+                              input: .media)
+        let oldJob = try #require(store.vectorJobs(limit: 1).first)
+
+        try store.deleteSegments(of: file, keepingName: true)
+        let replacement = try store.addSegment(file: file, kind: .chunk, modality: .text, text: "replacement")
+        #expect(replacement == placeholder)
+
+        try store.removeVectorJobPlaceholder(segment: oldJob.segment, token: oldJob.token)
+        var surviving = 0
+        try store.db.query("SELECT COUNT(*) FROM segments WHERE id = ?", [.int(replacement)]) {
+            surviving = Int($0.int(0))
+        }
+        #expect(surviving == 1)
+    }
+
     @Test func deletingQueuedSegmentsDeletesTheirVectorJobs() throws {
         let store = try store("cascade-index")
         let file = try store.insert(Candidate(path: "/notes.txt", kind: .doc, size: 10, mtime: 1, inode: 1, device: 1))
@@ -241,6 +261,96 @@ import Testing
         }
         #expect(row?.kind == "image")
         #expect(row?.modality == "image")
+    }
+
+    func wav(_ name: String, loud: Bool) throws -> URL {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let count = Int(3 * AudioExtractor.sampleRate)
+        let samples = (0..<count).map { index -> Int16 in
+            guard loud else { return 0 }
+            let wave = sin(2 * Double.pi * 440 * Double(index) / AudioExtractor.sampleRate)
+            return Int16((wave * 0.2 * 32767).rounded())
+        }
+        let url = files.appendingPathComponent(name)
+        try AudioExtractor.writeWAV(ArraySlice(samples), to: url)
+        return url
+    }
+
+    @Test func deferredAudioDecodesAndEmbedsInTheSecondPhase() throws {
+        _ = try wav("tone.wav", loud: true)
+        let store = try store("audio-index")
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { FakeEmbedder() })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try store.counts().vectors == 0)
+        let job = try #require(store.vectorJobs(limit: 1).first)
+        #expect(job.input == .media)
+        #expect(job.kind == .audio)
+
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 1)
+        var rows = 0
+        try store.db.query("""
+            SELECT COUNT(*) FROM segments
+            WHERE kind = 'audio' AND modality = 'audio' AND vec IS NOT NULL AND loc IS NOT NULL AND loc_end IS NOT NULL
+            """) { rows = Int($0.int(0)) }
+        #expect(rows == 1)
+        var state: String?
+        try store.db.query("SELECT state FROM files WHERE kind = 'audio'") { state = $0.text(0) }
+        #expect(state == "done")
+    }
+
+    @Test func aSilentDeferredAudioFileIsSkippedAfterItsQueuedDecode() throws {
+        _ = try wav("silent.wav", loud: false)
+        let store = try store("silent-audio-index")
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { FakeEmbedder() })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 1)
+
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 0)
+        var row: (state: String, detail: String?)?
+        try store.db.query("SELECT state, detail FROM files WHERE kind = 'audio'") {
+            row = ($0.text(0) ?? "", $0.text(1))
+        }
+        #expect(row?.state == "skipped")
+        #expect(row?.detail == "silent or shorter than 2 s")
+        var audioRows = 0
+        try store.db.query("SELECT COUNT(*) FROM segments WHERE kind = 'audio'") { audioRows = Int($0.int(0)) }
+        #expect(audioRows == 0)   // the vector-only placeholder went away
+    }
+
+    @Test func deferredVideoFramesCatchUpFromTheOriginalFile() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let clip = files.appendingPathComponent("shots.ts")
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Videos")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("shots.ts"), to: clip)
+        let store = try store("video-index")
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { FakeEmbedder() })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try store.counts().vectors == 0)
+        let job = try #require(store.vectorJobs(limit: 1).first)
+        #expect(job.input == .media)
+        #expect(job.kind == .frame)
+
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 3)
+        var rows = 0
+        try store.db.query("""
+            SELECT COUNT(*) FROM segments
+            WHERE kind = 'frame' AND modality = 'image' AND vec IS NOT NULL AND loc IS NOT NULL
+            """) { rows = Int($0.int(0)) }
+        #expect(rows == 3)
     }
 
     @Test func aMissingDeferredImageKeepsItsVectorJobForTheNextHelper() throws {

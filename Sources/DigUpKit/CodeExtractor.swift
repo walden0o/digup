@@ -352,6 +352,12 @@ public enum CodeLookup {
             }
             searchStart = found.upperBound
         }
+        // Keyword search matched normalized text (Traditional Chinese folds to Simplified), while this line is still
+        // the source as written. Use the same origin-mapping matcher for hits that only exist after that folding.
+        let source = String(line)
+        if SearchText.normalized(word) != word || SearchText.normalized(source).lowercased() != lower {
+            return !SearchText.matches(of: word, in: source).isEmpty
+        }
         return false
     }
 

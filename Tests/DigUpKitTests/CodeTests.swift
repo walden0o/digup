@@ -336,6 +336,8 @@ import Testing
         let module = "\"\"\"Retrying calls to flaky services.\"\"\"\n\nimport random\n\ndef retry_with_backoff(f):\n    pass\n"
         #expect(CodeLookup.firstLine(with: ["retry", "backoff"], in: module, first: 1) == 5)
         #expect(CodeLookup.firstLine(with: ["calls"], in: module + "x = calls()\n", first: 1) == 7)
+        // Query words are normalized as keyword search sees them; the line itself stays as written.
+        #expect(CodeLookup.firstLine(with: ["图书"], in: "// 註釋\nlet title = \"圖書館\"", first: 10) == 11)
     }
 
     @Test func aStretchInOneLine() {

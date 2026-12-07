@@ -169,6 +169,7 @@ public final class IndexStore {
                 file INTEGER NOT NULL,
                 modality TEXT NOT NULL,
                 prompt TEXT NOT NULL,
+                immediate INTEGER NOT NULL,
                 queued_at REAL NOT NULL
             );
             CREATE INDEX vector_queue_file ON vector_queue(file);
@@ -333,6 +334,7 @@ public final class IndexStore {
                 file INTEGER NOT NULL,
                 modality TEXT NOT NULL,
                 prompt TEXT NOT NULL,
+                immediate INTEGER NOT NULL,
                 queued_at REAL NOT NULL
             );
             CREATE INDEX IF NOT EXISTS vector_queue_file ON vector_queue(file);
@@ -630,19 +632,21 @@ public final class IndexStore {
     /// Queues a segment for the second indexing phase. The row references the segment with `ON DELETE CASCADE`:
     /// reindexing or deleting the file before the model gets there removes the stale job too, so a reused SQLite
     /// rowid can never receive a vector embedded for older text.
-    func queueVector(segment: Int64, file: Int64, modality: Modality, prompt: String) throws {
-        try db.run("INSERT INTO vector_queue(segment, file, modality, prompt, queued_at) VALUES(?, ?, ?, ?, ?)",
-                   [.int(segment), .int(file), .text(modality.rawValue), .text(prompt),
-                    .double(Date().timeIntervalSince1970)])
+    func queueVector(segment: Int64, file: Int64, modality: Modality, prompt: String, immediate: Bool) throws {
+        try db.run("""
+            INSERT INTO vector_queue(segment, file, modality, prompt, immediate, queued_at) VALUES(?, ?, ?, ?, ?, ?)
+            """, [.int(segment), .int(file), .text(modality.rawValue), .text(prompt), .int(immediate ? 1 : 0),
+                  .double(Date().timeIntervalSince1970)])
     }
 
     /// Deferred vectors in insertion order. The prompts are kept rather than reconstructed so the vector is exactly
     /// the one the first indexing phase promised (including its document/section context).
-    func vectorJobs(limit: Int) throws -> [VectorJob] {
+    func vectorJobs(limit: Int, immediateOnly: Bool = false) throws -> [VectorJob] {
         var jobs: [VectorJob] = []
         try db.query("""
-            SELECT segment, file, modality, prompt FROM vector_queue ORDER BY segment LIMIT ?
-            """, [.int(Int64(limit))]) { row in
+            SELECT q.segment, q.file, q.modality, q.prompt
+            FROM vector_queue q WHERE ? = 0 OR q.immediate != 0 ORDER BY q.segment LIMIT ?
+            """, [.int(immediateOnly ? 1 : 0), .int(Int64(limit))]) { row in
             jobs.append(VectorJob(segment: row.int(0), file: row.int(1),
                                   modality: Modality(rawValue: row.text(2) ?? "") ?? .text,
                                   prompt: row.text(3) ?? ""))
@@ -661,9 +665,10 @@ public final class IndexStore {
         try db.run("DELETE FROM vector_queue WHERE segment = ?", [.int(segment)])
     }
 
-    public func vectorQueueCount() throws -> Int {
+    public func vectorQueueCount(immediateOnly: Bool = false) throws -> Int {
         var count = 0
-        try db.query("SELECT COUNT(*) FROM vector_queue") { count = Int($0.int(0)) }
+        try db.query("SELECT COUNT(*) FROM vector_queue WHERE ? = 0 OR immediate != 0",
+                     [.int(immediateOnly ? 1 : 0)]) { count = Int($0.int(0)) }
         return count
     }
 

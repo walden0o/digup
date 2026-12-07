@@ -153,7 +153,7 @@ public final class Indexer {
         let queue = try store.pending(limit: limit, only: ids)
         var states: [String: Int] = [:]
         var done = 0
-        try process(Self.batches(queue).map { Job(files: $0) }, shouldStop: shouldStop) { _, job, results, seconds in
+        try process(Self.batches(queue).map { Job(files: $0, immediateVectors: ids != nil) }, shouldStop: shouldStop) { _, job, results, seconds in
             for (offset, file) in job.files.enumerated() {
                 let (state, note) = results[offset]
                 states[state, default: 0] += 1
@@ -301,6 +301,8 @@ public final class Indexer {
     struct Job: Sendable {
         let files: [FileRecord]
         var step: Range<Int>?
+        /// New or changed files a sync put first: their vectors may be embedded even when the backfill is paused.
+        var immediateVectors = false
     }
 
     /// Images and screenshots go to the model 8 at a time; other files one by one.
@@ -357,11 +359,12 @@ public final class Indexer {
     /// the embedder's own sequence packing; each batch is applied as one transaction so stopping or crashing never
     /// loses work that's already in the queue.
     @discardableResult
-    public func finishQueuedVectors(batch: Int = 16, shouldStop: () -> Bool = { false },
+    public func finishQueuedVectors(batch: Int = 16, immediateOnly: Bool = false,
+                                    shouldStop: () -> Bool = { false },
                                     onBatch: (Int, Int) -> Void = { _, _ in }) throws -> Int {
         var done = 0
         while !shouldStop() {
-            let jobs = try store.vectorJobs(limit: batch)
+            let jobs = try store.vectorJobs(limit: batch, immediateOnly: immediateOnly)
             guard !jobs.isEmpty else { break }
             let vectors = try fullWorker().embedTexts(jobs.map(\.prompt))
             guard vectors.count == jobs.count else {
@@ -384,6 +387,7 @@ public final class Indexer {
     struct Prepared: Sendable {
         let batch: [FileRecord]
         let step: Range<Int>?                // a long file's later step (`Job.step`)
+        let immediateVectors: Bool             // `Job.immediateVectors`
         let folder: URL
         var outcomes: [Int: Outcome] = [:]   // files already settled (skipped or failed while reading)
         var payload = Payload.nothing
@@ -476,7 +480,7 @@ public final class Indexer {
 
     static func prepare(_ job: Job, options: IndexOptions, into folder: URL) -> Prepared {
         let batch = job.files
-        var prepared = Prepared(batch: batch, step: job.step, folder: folder)
+        var prepared = Prepared(batch: batch, step: job.step, immediateVectors: job.immediateVectors, folder: folder)
         let url = URL(fileURLWithPath: batch[0].path)
         let watchesWholeFile = batch[0].kind != .image && batch[0].kind != .screenshot
         if watchesWholeFile { startReading(batch[0].path) }
@@ -603,18 +607,20 @@ public final class Indexer {
             case .nothing:
                 break
             case .images(let screenshot, let ready):
-                try images(batch, screenshot: screenshot, ready: ready, preservedOCR: preservedOCR, results: &results)
+                try images(batch, screenshot: screenshot, ready: ready, preservedOCR: preservedOCR,
+                           immediate: prepared.immediateVectors, results: &results)
             case .pdf(let pages, let read, let total, let title):
-                results[0] = try pdf(batch[0], pages: pages, read: read, total: total, title: title, later: later)
+                results[0] = try pdf(batch[0], pages: pages, read: read, total: total, title: title, later: later,
+                                     immediate: prepared.immediateVectors)
             case .doc(let chunks, let sections, let read, let total, let characters):
                 results[0] = try doc(batch[0], chunks: chunks, sections: sections, read: read, total: total,
-                                     characters: characters, later: later)
+                                     characters: characters, later: later, immediate: prepared.immediateVectors)
             case .audio(let pieces, let duration):
                 results[0] = try audio(batch[0], pieces: pieces, duration: duration)
             case .video(let frames, let sound, let duration):
                 results[0] = try video(batch[0], frames: frames, sound: sound, duration: duration)
             case .code(let code):
-                results[0] = try self.code(batch[0], code)
+                results[0] = try self.code(batch[0], code, immediate: prepared.immediateVectors)
             }
             }
         } catch let error as WorkerError {
@@ -643,7 +649,7 @@ public final class Indexer {
     }
 
     private func images(_ batch: [FileRecord], screenshot: Bool, ready: [ReadyImage],
-                        preservedOCR: [Int64: String], results: inout [(String, String?)]) throws {
+                        preservedOCR: [Int64: String], immediate: Bool, results: inout [(String, String?)]) throws {
         guard !ready.isEmpty else { return }
         let worker = try fullWorker()
         let vectors = try worker.embedImages(ready.map(\.image.path),
@@ -681,7 +687,7 @@ public final class Indexer {
                                                        text: ocr, vector: ocrVector[position])
                     if defersVectors, semanticOCRPositions.contains(position) {
                         try store.queueVector(segment: segment, file: file.id, modality: .ocr,
-                                              prompt: ocrPrompt(at: position))
+                                              prompt: ocrPrompt(at: position), immediate: immediate)
                     }
                 }
                 var info = ["width": "\(item.image.width)", "height": "\(item.image.height)"]
@@ -696,7 +702,7 @@ public final class Indexer {
     /// Pages `read` of a PDF (all of a short one, a step of a long one). A long one stays `partial` with `read_to` and
     /// `read_end` (pages, from 0) in its info until its last step.
     private func pdf(_ file: FileRecord, pages: [PDFExtractor.Page], read: Range<Int>, total: Int, title: String?,
-                     later: Bool) throws -> (String, String?) {
+                     later: Bool, immediate: Bool) throws -> (String, String?) {
         let end = min(total, options.maxPages)
         let unread = read.upperBound < end
         guard !pages.isEmpty || later || unread else {
@@ -734,7 +740,7 @@ public final class Indexer {
                                                    vector: defersVectors ? nil : garbledVectors[offset])
                 if defersVectors, let garbled = page.garbled {
                     try store.queueVector(segment: segment, file: file.id, modality: .text,
-                                          prompt: Prompts.document(title: title, text: String(garbled.prefix(4000))))
+                                          prompt: Prompts.document(title: title, text: String(garbled.prefix(4000))), immediate: immediate)
                 }
             }
             for page in textPages {
@@ -743,7 +749,7 @@ public final class Indexer {
                                                    vector: textVectors[page.number])
                 if defersVectors, wordPageNumbers.contains(page.number) {
                     try store.queueVector(segment: segment, file: file.id, modality: .text,
-                                          prompt: Prompts.document(title: title, text: String(page.text.prefix(4000))))
+                                          prompt: Prompts.document(title: title, text: String(page.text.prefix(4000))), immediate: immediate)
                 }
             }
             for (page, embedding) in zip(imagePages, imageVectors) {
@@ -767,7 +773,7 @@ public final class Indexer {
 
     /// Chunks `read` of a document (all of a short one, a step of a long one), the way `pdf` reads pages.
     private func doc(_ file: FileRecord, chunks: [String], sections: [String?], read: Range<Int>, total: Int,
-                     characters: Int, later: Bool) throws -> (String, String?) {
+                     characters: Int, later: Bool, immediate: Bool) throws -> (String, String?) {
         guard total > 0 else {
             try store.finish(file.id, state: "skipped", detail: "no text")
             return ("skipped", "no text")
@@ -793,7 +799,7 @@ public final class Indexer {
                                                    text: chunk, vector: vector[offset])
                 if defersVectors, wordedSet.contains(offset) {
                     try store.queueVector(segment: segment, file: file.id, modality: .text,
-                                          prompt: Prompts.document(title: contexts[offset], text: chunk))
+                                          prompt: Prompts.document(title: contexts[offset], text: chunk), immediate: immediate)
                 }
             }
             var info = ["chunks": "\(end)", "chars": "\(characters)"]
@@ -811,7 +817,7 @@ public final class Indexer {
 
     /// A code file's stretches of lines (a notebook's of cells), each embedded with the file's path in its repo as its
     /// title, and kept with its lines for keyword search and for opening at the place.
-    private func code(_ file: FileRecord, _ code: CodeExtractor.File) throws -> (String, String?) {
+    private func code(_ file: FileRecord, _ code: CodeExtractor.File, immediate: Bool) throws -> (String, String?) {
         guard !code.pieces.isEmpty else {
             try store.finish(file.id, state: "skipped", detail: "no code")
             return ("skipped", "no code")
@@ -831,7 +837,7 @@ public final class Indexer {
                                                    vector: vector[offset])
                 if defersVectors, wordedSet.contains(offset) {
                     try store.queueVector(segment: segment, file: file.id, modality: .text,
-                                          prompt: Prompts.document(title: code.title, text: piece.text))
+                                          prompt: Prompts.document(title: code.title, text: piece.text), immediate: immediate)
                 }
             }
             var info = ["lines": "\(code.lines)"]

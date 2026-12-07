@@ -84,11 +84,37 @@ import Testing
         #expect(try store.counts().vectors == 2)
     }
 
+    @Test func immediateVectorJobsAreSeparateFromBackfill() throws {
+        let first = try document(text: "The first harbor notes mention quokkaone.")
+        let store = try store("immediate-index")
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        _ = try indexer.sync([files])
+        #expect(try indexer.run() == ["done": 1])   // a backfill run: not immediate
+
+        let second = try document("new.txt", text: "The newest harbor notes mention quokkatwo.")
+        let sync = try indexer.sync([files])
+        #expect(sync.queued.count == 1)
+        #expect(try indexer.run(only: Set(sync.queued)) == ["done": 1])
+        #expect(try store.vectorQueueCount() == 2)
+        #expect(try store.vectorQueueCount(immediateOnly: true) == 1)
+
+        #expect(try indexer.finishQueuedVectors(immediateOnly: true) == 1)
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try store.vectorQueueCount(immediateOnly: true) == 0)
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(embedder.texts == 2)
+        #expect(try found(store, "quokkaone") == [first.path])
+        #expect(try found(store, "quokkatwo") == [second.path])
+    }
+
     @Test func deletingQueuedSegmentsDeletesTheirVectorJobs() throws {
         let store = try store("cascade-index")
         let file = try store.insert(Candidate(path: "/notes.txt", kind: .doc, size: 10, mtime: 1, inode: 1, device: 1))
         let segment = try store.addSegment(file: file, kind: .chunk, modality: .text, loc: 1, text: "harbor notes")
-        try store.queueVector(segment: segment, file: file, modality: .text, prompt: "harbor notes")
+        try store.queueVector(segment: segment, file: file, modality: .text, prompt: "harbor notes", immediate: false)
         #expect(try store.vectorQueueCount() == 1)
         try store.deleteSegments(of: file, keepingName: false)
         #expect(try store.vectorQueueCount() == 0)

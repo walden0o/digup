@@ -155,13 +155,13 @@ final class IndexService: @unchecked Sendable {
             if code != nil, lock.withLock({ codeSyncRequested }) { continue }
             // Phase 2 starts only once the first phase has nothing left to extract: every document's words are already
             // searchable, and embedding doesn't keep code indexing or the rest of long files waiting for the model.
-            // It is not gated by backfill: before two-phase indexing that model work was part of the file's first
-            // indexing, so pausing it on battery would be a regression for new files.
-            if (try? main.store.vectorQueueCount()) ?? 0 > 0 {
+            // Rows marked immediate belong to new or changed files, which were embedded right away before two-phase
+            // indexing too; rows left by the backfill wait for the same power/backfill setting as that backfill.
+            if vectorQueueCount(main) > 0 {
                 guard finishVectors(main) else { break }
                 if lock.withLock({ syncRequested || stopRequested }) { continue }
             }
-            if let code, (try? code.store.vectorQueueCount()) ?? 0 > 0 {
+            if let code, vectorQueueCount(code) > 0 {
                 guard finishVectors(code) else { break }
                 if lock.withLock({ syncRequested || codeSyncRequested || stopRequested }) { continue }
             }
@@ -286,14 +286,23 @@ final class IndexService: @unchecked Sendable {
         }
     }
 
+    /// Queued vectors that may be embedded under the current power/backfill setting. New files' vectors are immediate;
+    /// backfill vectors wait with the rest of the backfill.
+    private func vectorQueueCount(_ part: Part) -> Int {
+        let immediateOnly = !lock.withLock { backfillAllowed }
+        return (try? part.store.vectorQueueCount(immediateOnly: immediateOnly)) ?? 0
+    }
+
     /// Embeds queued second-phase vectors, yielding to sync/stop the same way file indexing does.
     private func finishVectors(_ part: Part) -> Bool {
         let started = Date()
         do {
-            let total = max(1, (try? part.store.vectorQueueCount()) ?? 0)
-            let embedded = try part.indexer.finishQueuedVectors(shouldStop: { [self] in
+            let immediateOnly = !lock.withLock { backfillAllowed }
+            let total = max(1, (try? part.store.vectorQueueCount(immediateOnly: immediateOnly)) ?? 0)
+            let embedded = try part.indexer.finishQueuedVectors(immediateOnly: immediateOnly, shouldStop: { [self] in
                 lock.withLock {
-                    stopRequested || Date() >= yieldAt && (syncRequested || part.code && codeSyncRequested)
+                    stopRequested || (!immediateOnly && !backfillAllowed)
+                        || Date() >= yieldAt && (syncRequested || part.code && codeSyncRequested)
                 }
             }, onBatch: { done, _ in
                 emit(["event": "vectors", "done": done, "total": max(total, done), "code": part.code])
@@ -343,7 +352,7 @@ final class IndexService: @unchecked Sendable {
             }
             if stop { return false }
             if sync || codeSync && code != nil { return true }
-            if parts.contains(where: { (try? $0.store.vectorQueueCount()) ?? 0 > 0 }) { return true }
+            if parts.contains(where: { vectorQueueCount($0) > 0 }) { return true }
             if backfill, parts.contains(where: { (try? $0.store.pendingCount()) ?? 0 > 0 })
                 || (try? main.store.unfinishedCount().files) ?? 0 > 0 {
                 return true

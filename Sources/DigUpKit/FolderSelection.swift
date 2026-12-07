@@ -33,17 +33,30 @@ public struct FolderSelection: Equatable, Sendable {
 
     public static func isSearched(_ path: String, folders: [String], skipped: [String]) -> Bool {
         // Search hits carry the crawler's real paths, while folder choices keep the spelling the user picked. A hit
-        // already inside a chosen folder as spelled follows that namespace's skips; only when no spelling matches do we
-        // compare canonical paths, so a folder chosen through a symlink still searches what its walk indexed. That
-        // fallback must not hide a file also reachable through another selected spelling of the same folder.
+        // already inside a chosen folder as spelled follows that namespace's skips; canonical symlink matching is only
+        // a fallback, so a skip inside another selected spelling of the same folder doesn't hide it here. A skip that
+        // belongs to no selected spelling (typed or carried as an alias) is canonicalized though: it names the same
+        // subfolder whichever symlink led the user to it.
         func asSpelled(_ path: String, folders: [String], skipped: [String]) -> Bool {
             folders.contains { folder in
                 (path == folder || reaches(path, from: folder))
                     && !skipped.contains { skip in isInside(skip, folder) && (path == skip || isInside(path, skip)) }
             }
         }
-        if asSpelled(path, folders: folders, skipped: skipped) { return true }
-        return asSpelled(realPath(path), folders: folders.map(realPath), skipped: skipped.map(realPath))
+        let realFile = realPath(path), realFolders = folders.map(realPath)
+        if asSpelled(path, folders: folders, skipped: skipped) {
+            let aliases = skipped.filter { skip in
+                !folders.contains { folder in skip == folder || isInside(skip, folder) }
+            }.map(realPath)
+            guard !aliases.isEmpty else { return true }
+            return realFolders.contains { folder in
+                (realFile == folder || reaches(realFile, from: folder))
+                    && !aliases.contains { skip in
+                        isInside(skip, folder) && (realFile == skip || isInside(realFile, skip))
+                    }
+            }
+        }
+        return asSpelled(realFile, folders: realFolders, skipped: skipped.map(realPath))
     }
 
     /// Whether a walk of `folder` gets to `path`: inside it, with no hidden, `.noindex` or developer folder on the way.

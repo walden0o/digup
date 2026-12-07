@@ -177,6 +177,7 @@ import Testing
         // symlink spelling skips that subfolder.
         let linkSubfolder = link.appendingPathComponent("Sub").path
         #expect(FolderSelection(chosen: [link.path, target.path], skipped: [linkSubfolder]).isSearched(realFile))
+        #expect(!FolderSelection(chosen: [target.path], skipped: [linkSubfolder]).isSearched(realFile))
     }
     #endif
 

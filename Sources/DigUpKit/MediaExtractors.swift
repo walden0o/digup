@@ -23,6 +23,34 @@ struct MediaPiece: Sendable {
     var end: Double
 }
 
+/// Media extraction for the synchronous indexer. AVFoundation is async on macOS; ffmpeg is already synchronous on
+/// Linux/Windows, so don't block a Swift concurrency thread there just to wait for work that never needed to be async.
+func audioWindows(of url: URL, window: Double, hop: Double, to folder: URL) throws
+    -> (pieces: [MediaPiece], duration: Double) {
+    #if canImport(AVFoundation)
+    return try runBlocking { try await AudioExtractor.windows(of: url, window: window, hop: hop, to: folder) }
+    #else
+    return try AudioExtractor.windowsSync(of: url, window: window, hop: hop, to: folder)
+    #endif
+}
+
+func videoKeyframes(of url: URL, every interval: Double, maxPixel: Int, to folder: URL) throws
+    -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
+    #if canImport(AVFoundation)
+    return try runBlocking { try await VideoExtractor.keyframes(of: url, every: interval, maxPixel: maxPixel, to: folder) }
+    #else
+    return try VideoExtractor.keyframesSync(of: url, every: interval, maxPixel: maxPixel, to: folder)
+    #endif
+}
+
+func videoFrame(at seconds: Double, of url: URL, pixels: Int, to out: URL) throws {
+    #if canImport(AVFoundation)
+    try runBlocking { try await VideoExtractor.frame(at: seconds, of: url, pixels: pixels, to: out) }
+    #else
+    try VideoExtractor.frameSync(at: seconds, of: url, pixels: pixels, to: out)
+    #endif
+}
+
 /// Audio for the model: 30 s windows of 16 kHz mono (`windows`: AVFoundation on macOS, ffmpeg elsewhere), written as WAV.
 enum AudioExtractor {
     static let sampleRate = 16_000.0

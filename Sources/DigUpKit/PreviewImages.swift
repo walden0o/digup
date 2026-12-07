@@ -17,7 +17,7 @@ public enum PreviewImages {
             try PDFExtractor.renderPage(Int(loc ?? 1), of: url, pixels: pixels, to: out)
         case .video:
             let seconds = loc ?? 0
-            try runBlocking { try await VideoExtractor.frame(at: seconds, of: url, pixels: pixels, to: out) }
+            try videoFrame(at: seconds, of: url, pixels: pixels, to: out)
         case .image:
             return try ImageExtractor.prepare(url, maxPixel: pixels, minSide: 0, to: folder, png: false).path
         }

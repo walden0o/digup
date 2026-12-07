@@ -576,24 +576,19 @@ public final class Indexer {
             defer { Self.stopReading(job.path) }
             switch job.fileKind {
             case .audio:
-                let (pieces, mediaDuration) = try runBlocking {
-                    try await AudioExtractor.windows(of: URL(fileURLWithPath: job.path), window: mediaOptions.audioWindow,
-                                                     hop: mediaOptions.audioHop, to: folder)
-                }
+                let (pieces, mediaDuration) = try audioWindows(of: URL(fileURLWithPath: job.path),
+                                                               window: mediaOptions.audioWindow,
+                                                               hop: mediaOptions.audioHop, to: folder)
                 sound = pieces
                 duration = mediaDuration
             case .video:
-                let extracted = try runBlocking {
-                    try await VideoExtractor.keyframes(of: URL(fileURLWithPath: job.path), every: mediaOptions.frameInterval,
-                                                       maxPixel: 1024, to: folder)
-                }
+                let extracted = try videoKeyframes(of: URL(fileURLWithPath: job.path), every: mediaOptions.frameInterval,
+                                                   maxPixel: 1024, to: folder)
                 frames = extracted.frames
                 duration = extracted.duration
                 if extracted.hasAudio {
-                    sound = try runBlocking {
-                        try await AudioExtractor.windows(of: URL(fileURLWithPath: job.path), window: mediaOptions.audioWindow,
-                                                         hop: mediaOptions.audioHop, to: folder)
-                    }.pieces
+                    sound = try audioWindows(of: URL(fileURLWithPath: job.path), window: mediaOptions.audioWindow,
+                                             hop: mediaOptions.audioHop, to: folder).pieces
                 }
             default:
                 throw ExtractError.unreadable("queued media job is \(job.fileKind.rawValue), not audio or video")
@@ -889,9 +884,7 @@ public final class Indexer {
                     prepared.payload = .audioDeferred(tags: MusicTags.of(url), duration: MediaInfo.duration(of: url))
                 } else {
                     let (window, hop) = (options.audioWindow, options.audioHop)
-                    let (pieces, duration) = try runBlocking {
-                        try await AudioExtractor.windows(of: url, window: window, hop: hop, to: folder)
-                    }
+                    let (pieces, duration) = try audioWindows(of: url, window: window, hop: hop, to: folder)
                     prepared.payload = .audio(pieces: pieces, duration: duration)
                 }
             case .video:
@@ -899,12 +892,10 @@ public final class Indexer {
                     prepared.payload = .videoDeferred(duration: MediaInfo.duration(of: url))
                 } else {
                     let (interval, window, hop) = (options.frameInterval, options.audioWindow, options.audioHop)
-                    let (frames, duration, hasAudio) = try runBlocking {
-                        try await VideoExtractor.keyframes(of: url, every: interval, maxPixel: 1024, to: folder)
-                    }
+                    let (frames, duration, hasAudio) = try videoKeyframes(of: url, every: interval, maxPixel: 1024,
+                                                                          to: folder)
                     let sound = hasAudio
-                        ? try runBlocking { try await AudioExtractor.windows(of: url, window: window, hop: hop, to: folder) }
-                            .pieces
+                        ? try audioWindows(of: url, window: window, hop: hop, to: folder).pieces
                         : []
                     prepared.payload = .video(frames: frames, sound: sound, duration: duration)
                 }

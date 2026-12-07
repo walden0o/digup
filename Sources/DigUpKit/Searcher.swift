@@ -24,6 +24,16 @@ public struct SearchHit: Sendable {
     public var focus: Double? = nil
 }
 
+#if !canImport(Accelerate)
+/// Raw pointers for one row-partitioned vector scan. `@unchecked` is sound here because `concurrentPerform` returns
+/// before the enclosing `withUnsafeBufferPointer` scopes end, and each worker writes a disjoint range of scores.
+private struct VectorScoringContext: @unchecked Sendable {
+    let matrix: UnsafeMutablePointer<Float16>
+    let query: UnsafePointer<Float>
+    let scores: UnsafeMutablePointer<Float>
+}
+#endif
+
 /// Hybrid search: meaning (EmbeddingGemma's vectors) + words (FTS5).
 ///
 /// Meaning is the model's cosine similarity, put on one scale per query (`meaning`): every vector is scored anyway, so
@@ -436,6 +446,7 @@ public final class Searcher {
         guard let matrix, rows > 0 else { return scores }
         query.withUnsafeBufferPointer { query in
             scores.withUnsafeMutableBufferPointer { scores in
+                #if canImport(Accelerate)
                 var row = 0
                 while row < rows {
                     let count = min(VectorStorage.blockRows, rows - row)
@@ -446,6 +457,26 @@ public final class Searcher {
                                    into: scores.baseAddress! + row)
                     row += count
                 }
+                #else
+                let context = VectorScoringContext(matrix: matrix.halves, query: query.baseAddress!,
+                                                   scores: scores.baseAddress!)
+                @Sendable func scoreRows(_ first: Int, _ end: Int) {
+                    guard end > first else { return }
+                    Vectors.scores(ofHalf: context.matrix + first * Vectors.dimension, count: end - first,
+                                   query: context.query, into: context.scores + first)
+                }
+
+                // Large scans split cleanly by row: every worker reads its own contiguous slice and writes disjoint
+                // scores. Below a few thousand rows the thread-pool round trip costs more than it saves.
+                let workers = min(8, ProcessInfo.processInfo.activeProcessorCount, max(1, rows / 2048))
+                if workers == 1 {
+                    scoreRows(0, rows)
+                } else {
+                    DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                        scoreRows(rows * worker / workers, rows * (worker + 1) / workers)
+                    }
+                }
+                #endif
             }
         }
         return scores

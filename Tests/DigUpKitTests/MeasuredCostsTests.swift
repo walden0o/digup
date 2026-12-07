@@ -63,20 +63,20 @@ import Testing
         #expect(measured.tallies["image"] == MeasuredCosts.Tally(seconds: 152, units: 170))
     }
 
-    @Test func secondsOnlyMeasurementsJoinCountedUnits() throws {
+    @Test func phasedCostsCombineFirstAndSecondRates() throws {
         let place = folder.appendingPathComponent("phased-costs")
-        var extraction = MeasuredCosts()
-        extraction.add("docChunk", units: 2, seconds: 1)
-        MeasuredCosts.merge(extraction, into: place)
-        var embedding = MeasuredCosts()
-        embedding.addSeconds("docChunk", seconds: 3)
-        MeasuredCosts.merge(embedding, into: place)
-        #expect(MeasuredCosts.load(from: place).tallies["docChunk"] == MeasuredCosts.Tally(seconds: 4, units: 2))
+        var first = MeasuredCosts()
+        first.add("docChunk.first", units: 30, seconds: 3)   // 0.1 s a chunk before the model
+        MeasuredCosts.merge(first, into: place)
+        var second = MeasuredCosts()
+        second.add("docChunk.second", units: 30, seconds: 12)   // 0.4 s a chunk in the model
+        MeasuredCosts.merge(second, into: place)
+        #expect(MeasuredCosts.load(from: place).costs.docChunk == 0.5)
 
-        // Without the first phase's units there is no cost per chunk to join, so crash orphans are ignored.
-        let orphanPlace = folder.appendingPathComponent("orphan-costs")
-        MeasuredCosts.merge(embedding, into: orphanPlace)
-        #expect(MeasuredCosts.load(from: orphanPlace).tallies["docChunk"] == nil)
+        // A complete inline measurement from before two-phase indexing still works on its own.
+        var inline = MeasuredCosts()
+        inline.add("docChunk", units: 30, seconds: 15)
+        #expect(inline.costs.docChunk == 0.5)
     }
 
     @Test func indexingKeepsWhatItCostsBesideTheIndex() throws {

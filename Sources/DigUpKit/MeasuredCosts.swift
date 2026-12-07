@@ -55,21 +55,13 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
     public mutating func add(_ name: String, units: Double, seconds: Double) {
         guard units > 0, seconds > 0 else { return }
         var tally = tallies[name, default: Tally()]
-        if tally.units > 10 * (Self.enough[name] ?? 20) {
+        let base = Self.baseCostName(name)
+        if tally.units > 10 * (Self.enough[base] ?? 20) {
             tally.seconds /= 2
             tally.units /= 2
         }
         tally.seconds += seconds
         tally.units += units
-        tallies[name] = tally
-    }
-
-    /// Seconds for units already counted in another indexing phase. Two-phase indexing measures extraction and
-    /// embedding apart; counting the same chunk or page as a unit in both phases would halve its measured cost.
-    mutating func addSeconds(_ name: String, seconds: Double) {
-        guard seconds > 0 else { return }
-        var tally = tallies[name, default: Tally()]
-        tally.seconds += seconds
         tallies[name] = tally
     }
 
@@ -79,14 +71,41 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
          ("audioSecond", \.audioSecond), ("videoSecond", \.videoSecond), ("codeStretch", \.codeStretch)]
     }
 
+    /// `docChunk` and its kindred keys are complete measurements from before two-phase indexing (or from the CLI's
+    /// inline embedding). `.first` and `.second` are the two phases of one kind, aged independently: discounting old
+    /// extraction units must never discount newer embedding seconds differently.
+    static func baseCostName(_ name: String) -> String {
+        for suffix in [".first", ".second"] where name.hasSuffix(suffix) {
+            return String(name.dropLast(suffix.count))
+        }
+        return name
+    }
+
+    private func enoughUnits(for name: String) -> Double {
+        Self.enough[Self.baseCostName(name)] ?? 20
+    }
+
+    private func measurement(for name: String) -> (rate: Double, seconds: Double)? {
+        guard let tally = tallies[name], tally.units >= enoughUnits(for: name), tally.units > 0, tally.seconds > 0
+        else { return nil }
+        return (tally.seconds / tally.units, tally.seconds)
+    }
+
+    private func measuredCost(for name: String) -> (rate: Double, seconds: Double)? {
+        if let first = measurement(for: name + ".first"), let second = measurement(for: name + ".second") {
+            return (first.rate + second.rate, first.seconds + second.seconds)
+        }
+        return measurement(for: name)
+    }
+
     /// The costs to estimate with: measured ones where there are enough; else the fixed ones as fast as `speed` says, at
     /// the `pace` indexing has kept here on the kinds it has measured.
     public var costs: Costs {
         var costs = expected
         let pace = min(50, max(0.02, self.pace ?? 1))
         for field in Self.fields {
-            if let tally = tallies[field.name], tally.units >= Self.enough[field.name] ?? .infinity {
-                costs[keyPath: field.cost] = tally.seconds / tally.units
+            if let measured = measuredCost(for: field.name) {
+                costs[keyPath: field.cost] = measured.rate
             } else {
                 costs[keyPath: field.cost] *= pace
             }
@@ -102,10 +121,10 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
         let expected = expected
         var sum = 0.0, weights = 0.0
         for field in Self.fields {
-            guard let tally = tallies[field.name], tally.units >= Self.enough[field.name] ?? .infinity,
-                  tally.seconds > 0, expected[keyPath: field.cost] > 0 else { continue }
-            sum += tally.seconds * log(tally.seconds / tally.units / expected[keyPath: field.cost])
-            weights += tally.seconds
+            guard let measured = measuredCost(for: field.name), measured.seconds > 0,
+                  expected[keyPath: field.cost] > 0 else { continue }
+            sum += measured.seconds * log(measured.rate / expected[keyPath: field.cost])
+            weights += measured.seconds
         }
         return weights > 0 ? exp(sum / weights) : nil
     }
@@ -165,14 +184,7 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
     static func merge(_ new: MeasuredCosts, into folder: URL) {
         lock.withLock {
             var saved = load(from: folder)
-            for (name, tally) in new.tallies {
-                if tally.units == 0 {
-                    // Seconds-only measurements are a later phase of units already counted and saved.
-                    if saved.tallies[name] != nil { saved.addSeconds(name, seconds: tally.seconds) }
-                } else {
-                    saved.add(name, units: tally.units, seconds: tally.seconds)
-                }
-            }
+            for (name, tally) in new.tallies { saved.add(name, units: tally.units, seconds: tally.seconds) }
             saved.save(to: folder)
         }
     }

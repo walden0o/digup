@@ -280,20 +280,30 @@ public final class Indexer {
         }
     }
 
+    /// Inline indexing measures extraction and embedding together under the cost's long-standing name. Only kinds
+    /// with deferred text vectors split into `.first`/`.second`; pictures, audio and video still embed in phase one.
+    private func costName(_ name: String) -> String {
+        guard defersVectors else { return name }
+        switch name {
+        case "screenshot", "pdfPage", "docChunk", "codeStretch": return name + ".first"
+        default: return name
+        }
+    }
+
     /// What a job read and how long it took (its reading and its model's work, which overlap), for `MeasuredCosts`.
     private func measure(_ prepared: Prepared, seconds: Double) {
         switch prepared.payload {
         case .images(let screenshot, let ready):
-            measured.add(screenshot ? "screenshot" : "image", units: Double(ready.count), seconds: seconds)
-        case .pdf(let pages, _, _, _): measured.add("pdfPage", units: Double(pages.count), seconds: seconds)
+            measured.add(costName(screenshot ? "screenshot" : "image"), units: Double(ready.count), seconds: seconds)
+        case .pdf(let pages, _, _, _): measured.add(costName("pdfPage"), units: Double(pages.count), seconds: seconds)
         case .doc(let chunks, _, _, _, _):
             // Chunks with a vector: a data dump's go to keyword search only and take next to nothing, which isn't
             // what a chunk of prose costs (the estimate can't tell them apart from a file's size).
             let worded = chunks.filter(SearchText.hasProse).count
-            if worded > 0 { measured.add("docChunk", units: Double(worded), seconds: seconds) }
-        case .audio(_, let duration): measured.add("audioSecond", units: duration, seconds: seconds)
-        case .video(_, _, let duration): measured.add("videoSecond", units: duration, seconds: seconds)
-        case .code(let file): measured.add("codeStretch", units: Double(file.pieces.count), seconds: seconds)
+            if worded > 0 { measured.add(costName("docChunk"), units: Double(worded), seconds: seconds) }
+        case .audio(_, let duration): measured.add(costName("audioSecond"), units: duration, seconds: seconds)
+        case .video(_, _, let duration): measured.add(costName("videoSecond"), units: duration, seconds: seconds)
+        case .code(let file): measured.add(costName("codeStretch"), units: Double(file.pieces.count), seconds: seconds)
         case .nothing: break
         }
     }
@@ -374,9 +384,10 @@ public final class Indexer {
         while !shouldStop() {
             let jobs = try store.vectorJobs(limit: batch, immediateOnly: immediateOnly)
             guard !jobs.isEmpty else { break }
-            let modelWasRunning = worker != nil
+            // Startup is one fixed cost, not a per-chunk cost; time only the embedding itself.
+            let worker = try fullWorker()
             let started = Date()
-            let vectors = try fullWorker().embedTexts(jobs.map(\.prompt))
+            let vectors = try worker.embedTexts(jobs.map(\.prompt))
             let seconds = Date().timeIntervalSince(started)
             guard vectors.count == jobs.count else {
                 throw WorkerError.failed("embedded \(vectors.count) vectors for \(jobs.count) prompts")
@@ -386,14 +397,14 @@ public final class Indexer {
                     try store.applyVector(segment: job.segment, token: job.token, vector: vector, modality: job.modality)
                 }
             }
-            if modelWasRunning { measureVectorJobs(jobs, seconds: seconds) }   // else it's seconds of the model starting
+            measureVectorJobs(jobs, seconds: seconds)
             done += jobs.count
             onBatch(done, jobs.count)
         }
         return done
     }
 
-    /// Adds a second-phase batch's model seconds to the same kind costs the first phase measures. Each queued row is
+    /// Adds a second-phase batch's model time beside the first phase's cost for its kind. Each queued row is
     /// one chunk/page/stretch/OCR text; mixed batches share the batch's seconds by count, which averages out over a run.
     private func measureVectorJobs(_ jobs: [VectorJob], seconds: Double) {
         var units: [String: Double] = [:]
@@ -409,7 +420,7 @@ public final class Indexer {
             if let name { units[name, default: 0] += 1 }
         }
         for (name, count) in units {
-            measured.addSeconds(name, seconds: seconds * count / Double(jobs.count))
+            measured.add(name + ".second", units: count, seconds: seconds * count / Double(jobs.count))
         }
     }
 

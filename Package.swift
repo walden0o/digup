@@ -29,7 +29,7 @@ let runpath = ["-Xlinker", "-rpath", "-Xlinker", "$ORIGIN",
 let llamaModule = "Sources/CLlamaShared"
 #endif
 let llamaLink: [LinkerSetting] = [.unsafeFlags(["-L\(vendor)/llama/lib"] + runpath)]
-let engineDependencies: [Target.Dependency] = ["CSQLite", "CStb", "CMiniz", "CPDFium"]
+let engineDependencies: [Target.Dependency] = ["CSQLite", "CStb", "CMiniz", "CPDFium", "CSimdMath"]
 let testDependencies: [Target.Dependency] = ["CMiniz"]   // the portable readers' tests write zips with it
 let engineLink: [LinkerSetting] = [.unsafeFlags(["-L\(vendor)/pdfium/lib"] + runpath)]
 let portableTargets: [Target] = [
@@ -48,6 +48,8 @@ let portableTargets: [Target] = [
     .target(name: "CMiniz", path: "Vendor/miniz", cSettings: [.unsafeFlags(["-w"])]),
     // PDF text and page rendering (Chromium's PDFium, prebuilt).
     .systemLibrary(name: "CPDFium", path: "Sources/CPDFium"),
+    // Small vector kernels with runtime CPU dispatch; Swift falls back to its portable SIMD when they don't apply.
+    .target(name: "CSimdMath"),
 ]
 #endif
 

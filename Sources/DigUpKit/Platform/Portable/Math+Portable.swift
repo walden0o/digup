@@ -2,6 +2,8 @@
 // on x86-64 and arm64 here (it's only missing on Intel Macs), but converting whole vectors lane by lane is slow; the
 // common all-normal case expands their exponent/mantissa bits with integer SIMD instead.
 #if !canImport(Accelerate)
+import CSimdMath
+
 extension Vectors {
     /// Converts `count` float16s into float32s.
     static func floats(fromHalf source: UnsafePointer<Float16>, count: Int, to destination: UnsafeMutablePointer<Float>) {
@@ -29,6 +31,10 @@ extension Vectors {
     /// Scoring straight from the stored halves avoids a full conversion pass over the matrix and its extra memory traffic.
     static func scores(ofHalf rows: UnsafePointer<Float16>, count: Int, query: UnsafePointer<Float>,
                        into scores: UnsafeMutablePointer<Float>) {
+        let kernelDidRun = rows.withMemoryRebound(to: UInt16.self, capacity: count * Vectors.dimension) { raw in
+            digup_scores_half(raw, count, query, scores, Vectors.dimension) != 0
+        }
+        if kernelDidRun { return }
         #if _endian(little)
         let groups = dimension / 8   // one SIMD4<UInt32> holds the bits of eight float16s
         var evenQuery: [SIMD4<Float>] = [], oddQuery: [SIMD4<Float>] = []

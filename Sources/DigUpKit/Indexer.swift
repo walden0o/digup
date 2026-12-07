@@ -50,8 +50,11 @@ public final class Indexer {
     /// Two-phase indexing: document text is committed to keyword search first and its vectors go into the persistent
     /// `vector_queue` for `finishQueuedVectors`. Off in direct tests/CLI uses that expect a run to finish semantic indexing.
     public var defersVectors = false
-    /// Queued media the last `finishQueuedVectors` pass left alone because their files weren't there (a drive can be away).
-    public private(set) var missingVectorJobs = 0
+    /// Queued media this helper has already found missing. These rows stay in the persistent queue; they're skipped
+    /// only until the next sync or helper, so they don't block vectors for files that can be read now.
+    public func missingVectorJobs(immediateOnly: Bool = false) throws -> Int {
+        try store.missingVectorJobCount(immediateOnly: immediateOnly)
+    }
     /// The index folder, where what indexing costs on this Mac is kept (`MeasuredCosts`) for estimates. Unset: nothing
     /// is kept.
     public var costsFolder: URL?
@@ -93,6 +96,7 @@ public final class Indexer {
     /// Crawls `roots` and reconciles the index: new files are queued, changed ones re-queued, moved ones re-pathed
     /// (no re-embedding), and files that are gone or newly excluded are removed.
     public func sync(_ roots: [URL], progress: ((CrawlProgress) -> Void)? = nil) throws -> SyncSummary {
+        try store.clearMissingVectorJobs()
         let crawl = Crawler.crawl(roots, options: options, progress: progress)
         let existing = try store.files(under: roots.map { $0.standardizedFileURL.path })
         var byPath: [String: FileRecord] = [:]
@@ -399,7 +403,6 @@ public final class Indexer {
                                     shouldStop: () -> Bool = { false },
                                     onBatch: (Int, Int) -> Void = { _, _ in }) throws -> Int {
         var done = 0
-        missingVectorJobs = 0
         defer {
             if let costsFolder, measured.hasMeasurements {
                 MeasuredCosts.merge(measured, into: costsFolder)
@@ -444,6 +447,7 @@ public final class Indexer {
                         // A removable drive can be away while its files stay indexed. Keep that job for the next helper
                         // instead of losing the picture's meaning vector forever; a corrupt file still fails as before.
                         if !FileManager.default.fileExists(atPath: job.path) {
+                            try store.markVectorJobMissing(segment: job.segment, token: job.token)
                             missingImages += 1
                         } else {
                             try store.failVectorJob(job, detail: "\(error)")
@@ -479,12 +483,6 @@ public final class Indexer {
             let processed = jobs.count - missingImages
             done += processed
             onBatch(done, processed)
-            // Missing pictures stay queued. Stop this pass here rather than spinning on the same first queue row; the
-            // next sync/helper tries them again when the drive is back.
-            if missingImages > 0 {
-                missingVectorJobs += missingImages
-                break
-            }
         }
         return done
     }

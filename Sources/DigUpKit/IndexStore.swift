@@ -93,6 +93,9 @@ public final class IndexStore {
         self.directory = directory
         file = directory.appendingPathComponent(name)
         db = try Database(path: file.path)
+        // Missing removable-drive files are skipped only by this open helper: a new connection (or the next sync)
+        // retries them, while they don't block the rest of this helper's vector queue.
+        try db.execute("CREATE TEMP TABLE IF NOT EXISTS missing_vector_jobs(segment INTEGER PRIMARY KEY, token TEXT NOT NULL)")
         try migrate()
     }
 
@@ -672,7 +675,10 @@ public final class IndexStore {
         try db.query("""
             SELECT q.segment, q.file, q.modality, q.prompt, q.token, s.kind, f.kind, q.input, f.path
             FROM vector_queue q JOIN segments s ON s.id = q.segment JOIN files f ON f.id = q.file
-            WHERE ? = 0 OR q.immediate != 0 ORDER BY q.segment LIMIT ?
+            WHERE (? = 0 OR q.immediate != 0)
+              AND NOT EXISTS(SELECT 1 FROM temp.missing_vector_jobs m
+                             WHERE m.segment = q.segment AND m.token = q.token)
+            ORDER BY q.segment LIMIT ?
             """, [.int(immediateOnly ? 1 : 0), .int(Int64(limit))]) { row in
             jobs.append(VectorJob(segment: row.int(0), file: row.int(1),
                                   modality: Modality(rawValue: row.text(2) ?? "") ?? .text,
@@ -711,6 +717,30 @@ public final class IndexStore {
                 WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
                 """, [.int(job.segment), .int(job.segment), .text(job.token)])
         }
+    }
+
+    /// This queue row's file wasn't there when this helper tried it. The mark is temporary (per connection): it keeps
+    /// the row from blocking later jobs in this helper, but a restart or sync retries it.
+    func markVectorJobMissing(segment: Int64, token: String) throws {
+        try db.run("INSERT OR REPLACE INTO temp.missing_vector_jobs(segment, token) VALUES(?, ?)",
+                   [.int(segment), .text(token)])
+    }
+
+    /// Retry previously missing vector jobs after a sync: the drive may be back, and one failed attempt per sync is
+    /// cheap compared with losing meaning search for everything behind them.
+    func clearMissingVectorJobs() throws {
+        try db.execute("DELETE FROM temp.missing_vector_jobs")
+    }
+
+    /// How many currently queued jobs this helper has already found missing.
+    func missingVectorJobCount(immediateOnly: Bool = false) throws -> Int {
+        var count = 0
+        try db.query("""
+            SELECT COUNT(*) FROM vector_queue q
+            JOIN temp.missing_vector_jobs m ON m.segment = q.segment AND m.token = q.token
+            WHERE ? = 0 OR q.immediate != 0
+            """, [.int(immediateOnly ? 1 : 0)]) { count = Int($0.int(0)) }
+        return count
     }
 
     public func vectorQueueCount(immediateOnly: Bool = false) throws -> Int {

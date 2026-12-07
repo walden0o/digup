@@ -117,6 +117,9 @@ import Testing
         try store.queueVector(segment: segment, file: file, modality: .text, prompt: "old harbor", immediate: false)
         let oldJob = try #require(store.vectorJobs(limit: 1).first)
 
+        // A missing-file skip is tied to this exact queue token too, not just to the reusable rowid.
+        try store.markVectorJobMissing(segment: oldJob.segment, token: oldJob.token)
+
         // A concurrent reindex can delete the queued row and SQLite can reuse the same rowid for the replacement.
         try store.deleteSegments(of: file, keepingName: true)
         let replacement = try store.addSegment(file: file, kind: .chunk, modality: .text, loc: 1, text: "new harbor")
@@ -126,6 +129,7 @@ import Testing
         try store.applyVector(segment: oldJob.segment, token: oldJob.token, vector: [1], modality: oldJob.modality)
         #expect(try store.counts().vectors == 0)   // the replacement did not take the old vector
         #expect(try store.vectorQueueCount() == 1)   // and its own job is still there
+        #expect(try store.vectorJobs(limit: 1).count == 1)   // the old missing-file skip does not hide it
 
         let newJob = try #require(store.vectorJobs(limit: 1).first)
         try store.applyVector(segment: newJob.segment, token: newJob.token, vector: [1], modality: newJob.modality)
@@ -181,18 +185,29 @@ import Testing
         #expect(try indexer.sync([files]).added == 1)
         #expect(try indexer.run() == ["done": 1])
         #expect(try store.vectorQueueCount() == 1)
+        _ = try document(text: "The harbor ledger mentions quokkaafter.")
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 2)
 
-        try FileManager.default.removeItem(at: picture)
-        #expect(try indexer.finishQueuedVectors() == 0)
+        // Move it aside and back: the same unchanged file stands in for a removable drive going away and returning.
+        let aside = files.appendingPathComponent("blank-300-aside.png")
+        try FileManager.default.moveItem(at: picture, to: aside)
+        // Even with one-job batches, the missing picture is skipped inside this helper and the document behind it is embedded.
+        #expect(try indexer.finishQueuedVectors(batch: 1) == 1)
         #expect(try store.vectorQueueCount() == 1)
+        #expect(try indexer.missingVectorJobs() == 1)
+        #expect(try store.counts().vectors == 1)
+        #expect(try indexer.finishQueuedVectors(batch: 1) == 0)   // no spin on the row still missing here
         var state: String?
-        try store.db.query("SELECT state FROM files") { state = $0.text(0) }
+        try store.db.query("SELECT state FROM files WHERE path LIKE '%blank-300.png'") { state = $0.text(0) }
         #expect(state == "done")
 
-        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("blank-300.png"), to: picture)
-        #expect(try indexer.finishQueuedVectors() == 1)
+        try FileManager.default.moveItem(at: aside, to: picture)
+        _ = try indexer.sync([files])   // a sync is the helper's signal that missing files may be back
+        #expect(try indexer.finishQueuedVectors(batch: 1) == 1)
         #expect(try store.vectorQueueCount() == 0)
-        #expect(try store.counts().vectors == 1)
+        #expect(try store.counts().vectors == 2)
     }
 
     @Test func aFailedDeferredImageDoesNotBlockTheRestOfTheVectorQueue() throws {

@@ -832,6 +832,12 @@ func evaluate(_ args: Arguments) throws {
     guard let file = args.positional.first else { throw CLIError("which eval file?") }
     let eval = try JSONDecoder().decode(EvalFile.self, from: Data(contentsOf: URL(fileURLWithPath: (file as NSString).expandingTildeInPath)))
     var base = (eval.base as NSString).expandingTildeInPath
+    // Small fixtures committed with the source can use $REPO for the checkout root (this file is Sources/digup/main.swift).
+    if base.hasPrefix("$REPO") {
+        let sourceRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().path
+        base = sourceRoot + base.dropFirst("$REPO".count)
+    }
     // The testbed kept elsewhere (another drive on Windows, wherever CI puts it): DIGUP_TESTBED stands for
     // ~/DigUpTestbed in the eval's base.
     if let testbed = ProcessInfo.processInfo.environment["DIGUP_TESTBED"], eval.base.hasPrefix("~/DigUpTestbed") {

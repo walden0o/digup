@@ -1,0 +1,166 @@
+{
+ "base": "$REPO/evals/chinese-corpus",
+ "queries": [
+  {
+   "q": "青岚站备用电池的校准电压是多少？",
+   "expect": [
+    "青岚站维护记录.md"
+   ],
+   "tag": "exact"
+  },
+  {
+   "q": "47.6 伏",
+   "expect": [
+    "青岚站维护记录.md"
+   ],
+   "tag": "mixed"
+  },
+  {
+   "q": "退租要提前多久通知房东？",
+   "expect": [
+    "租赁合同.txt"
+   ],
+   "tag": "semantic"
+  },
+  {
+   "q": "押金什么时候退还",
+   "expect": [
+    "租赁合同.txt"
+   ],
+   "tag": "exact"
+  },
+  {
+   "q": "红烧肉需要多少冰糖？",
+   "expect": [
+    "红烧肉食谱.md"
+   ],
+   "tag": "exact"
+  },
+  {
+   "q": "高筋面粉500克",
+   "expect": [
+    "面包配方.txt"
+   ],
+   "tag": "mixed"
+  },
+  {
+   "q": "深圳出差住哪家酒店？",
+   "expect": [
+    "深圳出差行程.md"
+   ],
+   "tag": "semantic"
+  },
+  {
+   "q": "发票号码 INV-2025-0418",
+   "expect": [
+    "发票与保修.txt"
+   ],
+   "tag": "mixed"
+  },
+  {
+   "q": "payment-gateway ERROR 1024 是什么原因",
+   "expect": [
+    "服务器告警.md"
+   ],
+   "tag": "mixed"
+  },
+  {
+   "q": "夜间模式什么时候上线",
+   "expect": [
+    "会议纪要-夜间模式.md"
+   ],
+   "tag": "semantic"
+  },
+  {
+   "q": "门诊发票超过2000元还要什么材料",
+   "expect": [
+    "医保报销.txt"
+   ],
+   "tag": "mixed"
+  },
+  {
+   "q": "不足24小时退票手续费是多少",
+   "expect": [
+    "高铁退票.txt"
+   ],
+   "tag": "exact"
+  },
+  {
+   "q": "图书馆晚上几点关门",
+   "expect": [
+    "繁體圖書館筆記.txt"
+   ],
+   "tag": "traditional"
+  },
+  {
+   "q": "考试季自习室要不要预约",
+   "expect": [
+    "繁體圖書館筆記.txt"
+   ],
+   "tag": "traditional"
+  },
+  {
+   "q": "32个崩溃日志",
+   "expect": [
+    "项目周报.txt"
+   ],
+   "tag": "exact"
+  },
+  {
+   "q": "青岚站电源维护参数是什么",
+   "expect": [
+    "青岚站维护记录.md"
+   ],
+   "tag": "semantic"
+  },
+  {
+   "q": "滨江花园退租需要提前几个月",
+   "expect": [
+    "租赁合同.txt"
+   ],
+   "tag": "exact"
+  },
+  {
+   "q": "做红烧肉冰糖用量",
+   "expect": [
+    "红烧肉食谱.md"
+   ],
+   "tag": "semantic"
+  },
+  {
+   "q": "软欧包用什么面粉",
+   "expect": [
+    "面包配方.txt"
+   ],
+   "tag": "semantic"
+  },
+  {
+   "q": "去深圳腾讯滨海大厦开会住哪里",
+   "expect": [
+    "深圳出差行程.md"
+   ],
+   "tag": "semantic"
+  },
+  {
+   "q": "凌晨支付通道超时怎么处理过",
+   "expect": [
+    "服务器告警.md"
+   ],
+   "tag": "semantic"
+  },
+  {
+   "q": "0.8版本加入什么显示功能",
+   "expect": [
+    "会议纪要-夜间模式.md"
+   ],
+   "tag": "semantic"
+  },
+  {
+   "q": "北门还书箱在哪里",
+   "expect": [
+    "繁體圖書館筆記.txt"
+   ],
+   "tag": "traditional"
+  }
+ ]
+}

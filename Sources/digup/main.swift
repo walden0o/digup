@@ -712,20 +712,21 @@ func bench(_ args: Arguments) throws {
     result["db_write"] = ["seconds": writeSeconds, "vectors": vectorCount,
                           "vectors_per_second": writeSeconds > 0 ? Double(vectorCount) / writeSeconds : 0]
 
-    let coldSearcher = try Searcher(store: store, loadVectors: false)
-    let coldLoad = try timed { try coldSearcher.reload() }
-    let hotLoad = try timed {
-        coldSearcher.releaseVectors()
-        try coldSearcher.reload()
+    let searcher = try Searcher(store: store, loadVectors: false)
+    let firstLoad = try timed { try searcher.reload() }
+    let reload = try timed {
+        searcher.releaseVectors()
+        try searcher.reload()
     }
-    result["vector_load"] = ["cold_seconds": coldLoad, "hot_seconds": hotLoad]
+    // A new connection in this process is cold in-process, but the OS may still hold the file's pages.
+    result["vector_load"] = ["first_seconds": firstLoad, "reload_seconds": reload, "os_cache": "may be warm"]
 
     var vectorTimes: [Double] = [], hybridTimes: [Double] = []
     for index in 0..<repeats {
         let query = bases[index % bases.count]
-        vectorTimes.append(try timed { _ = try coldSearcher.search(" ", queryVector: query, limit: 20) })
+        vectorTimes.append(try timed { _ = try searcher.search(" ", queryVector: query, limit: 20) })
         hybridTimes.append(try timed {
-            _ = try coldSearcher.search("benchmark alpha searchable", queryVector: query, limit: 20)
+            _ = try searcher.search("benchmark alpha searchable", queryVector: query, limit: 20)
         })
     }
     func timings(_ values: [Double]) -> [String: Any] {
@@ -776,8 +777,8 @@ func bench(_ args: Arguments) throws {
                      write["vectors_per_second"] as? Double ?? 0))
     }
     if let load = result["vector_load"] as? [String: Any] {
-        print(String(format: "vector load: cold %.3f s, hot %.3f s", load["cold_seconds"] as? Double ?? 0,
-                     load["hot_seconds"] as? Double ?? 0))
+        print(String(format: "vector load: first %.3f s, reload %.3f s (OS cache may be warm)",
+                     load["first_seconds"] as? Double ?? 0, load["reload_seconds"] as? Double ?? 0))
     }
     for (name, key) in [("vector search", "vector_search"), ("hybrid search", "hybrid_search")] {
         if let times = result[key] as? [String: Any] {

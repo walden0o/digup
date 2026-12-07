@@ -240,7 +240,7 @@ public final class Searcher {
                 SELECT s.file, s.id, snippet(fts, 1, '«', '»', '…', 12), fts.original, s.kind, fts.body,
                        bm25(fts, 3.0, 1.0) FROM fts
                 JOIN segments s ON s.id = fts.rowid
-                WHERE fts MATCH ? ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1000
+                WHERE fts MATCH ? ORDER BY 7 LIMIT 1000
                 """, [.text(patterns.joined(separator: " OR "))]) { row in
                 let file = row.int(0)
                 guard allowed(file) else { return }
@@ -283,8 +283,16 @@ public final class Searcher {
                 // SQLite caps compound SELECTs, so very long queries go in batches; a normal question is one statement.
                 for batchStart in stride(from: 0, to: patternsFlat.count, by: 100) {
                     let batch = Array(patternsFlat[batchStart..<min(batchStart + 100, patternsFlat.count)])
+                    // Vector-only segments have no FTS row and can never match. Filtering them inside the rowid
+                    // candidate set keeps broad questions from probing every frame/window of the first hundred files.
                     let matches = batch.enumerated().map { index, _ in
-                        "SELECT \(batchStart + index) AS pattern, rowid AS segment FROM fts WHERE fts MATCH ?"
+                        """
+                        SELECT \(batchStart + index) AS pattern, rowid AS segment FROM fts
+                        WHERE fts MATCH ? AND rowid IN (
+                            SELECT segments.id FROM segments JOIN fts ON fts.rowid = segments.id
+                            WHERE segments.file IN (\(files))
+                        )
+                        """
                     }.joined(separator: " UNION ALL ")
                     try store.db.query("""
                         SELECT DISTINCT matches.pattern, s.file, s.id, s.kind FROM (\(matches)) matches

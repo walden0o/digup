@@ -160,9 +160,10 @@ node --test shell/tests/*.test.cjs
 digup eval evals/synthetic.json --index /path/to/test-index
 digup eval evals/multilingual.json --index /path/to/test-index
 digup eval evals/code.json --index /path/to/test-index
+digup eval evals/chinese.json --index /path/to/test-index
 ```
 
-当前 eval 集主要覆盖合成文件、孟加拉语/阿拉伯语跨语种样例和代码搜索；它能够防止回归，但还不能替代真实用户整机验收。中文真实语料、长 PDF、扫描件、中英混排和数字单位仍是后续重点。
+`evals/chinese.json` 使用仓库内的小中文 fixture（`evals/chinese-corpus`），覆盖中文事实问答、中英/数字混排、繁简转换和近义干扰项；`$EVAL` 会展开为 eval 文件所在目录。当前 eval 集能够防止回归，但还不能替代真实用户整机验收。长 PDF、扫描件/OCR 和真实中文语料仍是后续重点。
 
 ## 架构
 

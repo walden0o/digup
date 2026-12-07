@@ -281,14 +281,15 @@ public final class IndexStore {
         try db.execute("PRAGMA user_version = 10;")
     }
 
-
     /// Schema 10 → 11: screenshots' OCR text gets a semantic vector in its own modality. The screenshot is read and
     /// embedded again when it is next reached; until then its old image vector and OCR keyword text stay searchable.
     private func migrateOCRModality() throws {
         var files: [Int64] = []
         try db.query("""
-            SELECT DISTINCT f.id FROM files f JOIN segments s ON s.file = f.id
-            WHERE f.kind = 'screenshot' AND f.state = 'done' AND s.kind = 'ocr' AND length(coalesce(s.excerpt, '')) >= 12
+            SELECT DISTINCT f.id FROM files f
+            JOIN segments s ON s.file = f.id JOIN fts ON fts.rowid = s.id
+            WHERE f.kind = 'screenshot' AND f.state = 'done' AND s.kind = 'ocr'
+              AND length(coalesce(fts.original, fts.body, s.excerpt, '')) >= 12
             """) { files.append($0.int(0)) }
         for file in files { try requeueWhenRead(file) }
         try db.execute("PRAGMA user_version = 11;")

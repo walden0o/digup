@@ -412,12 +412,18 @@ public final class Indexer {
         while !shouldStop() {
             let jobs = try store.vectorJobs(limit: batch, immediateOnly: immediateOnly)
             guard !jobs.isEmpty else { break }
-            // Startup is one fixed cost, not a per-chunk cost; time only the embedding itself.
-            let worker = try fullWorker()
+            // Startup is one fixed cost, not a per-chunk cost; start it only when a readable job really needs it.
+            var worker: (any Embedder)?
+            func embeddingWorker() throws -> any Embedder {
+                if let worker { return worker }
+                let started = try fullWorker()
+                worker = started
+                return started
+            }
             let textJobs = jobs.filter { $0.input == .text }
             if !textJobs.isEmpty {
                 let started = Date()
-                let vectors = try worker.embedTexts(textJobs.map(\.prompt))
+                let vectors = try embeddingWorker().embedTexts(textJobs.map(\.prompt))
                 let seconds = Date().timeIntervalSince(started)
                 guard vectors.count == textJobs.count else {
                     throw WorkerError.failed("embedded \(vectors.count) vectors for \(textJobs.count) prompts")
@@ -461,7 +467,7 @@ public final class Indexer {
                         continue
                     }
                     do {
-                        let embedding = try worker.embedImages([image.path],
+                        let embedding = try embeddingWorker().embedImages([image.path],
                                                                budget: screenshot ? options.screenshotBudget : options.photoBudget)
                         guard let vector = embedding.first?.vector else {
                             throw WorkerError.failed(embedding.first?.error ?? "embedded no vector for \(job.path)")

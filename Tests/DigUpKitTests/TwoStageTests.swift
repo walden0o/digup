@@ -210,6 +210,29 @@ import Testing
         #expect(try store.counts().vectors == 2)
     }
 
+    @Test func aPassWithOnlyMissingImagesDoesNotStartTheModel() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let picture = files.appendingPathComponent("blank-300.png")
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Pictures")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("blank-300.png"), to: picture)
+        let store = try store("missing-only-index")
+        let embedder = FakeEmbedder()
+        var starts = 0
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: {
+            starts += 1
+            return embedder
+        })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(starts == 0)
+
+        try FileManager.default.removeItem(at: picture)
+        #expect(try indexer.finishQueuedVectors() == 0)
+        #expect(starts == 0)
+        #expect(try store.vectorQueueCount() == 1)
+    }
+
     @Test func aFailedDeferredImageDoesNotBlockTheRestOfTheVectorQueue() throws {
         try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
         let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Pictures")

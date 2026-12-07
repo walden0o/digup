@@ -227,11 +227,21 @@ public final class Indexer {
                          skip: (Job) -> Bool = { _ in false }) throws {
         // Extraction is disk and codec work, which one preparer leaves idle whenever a codec or OCR waits. Keep a few
         // batches decoding at once, but commit them strictly in indexing order: the model and SQLite stay serial.
-        let depth = min(4, max(2, ProcessInfo.processInfo.activeProcessorCount / 2))
+        // Media and PDF batches can hold many rendered pages or WAV windows in scratch, so they cost two slots: at
+        // most two of them are in flight, as before this pipeline was widened, while cheap text/image work can go four deep.
+        let scratchBudget = 4
+        func cost(of job: Job) -> Int {
+            switch job.files[0].kind {
+            case .pdf, .audio, .video: 2
+            default: 1
+            }
+        }
         var ahead: [Int: PendingBatch] = [:]
         var next = 0
-        func prepareAhead(upTo index: Int) {
-            while next < jobs.count, next < index + depth {
+        func prepareAhead(upTo index: Int, held: Int = 0) {
+            while next < jobs.count {
+                let used = held + ahead.keys.reduce(0) { $0 + cost(of: jobs[$1]) }
+                guard used + cost(of: jobs[next]) <= scratchBudget || next == index else { break }
                 ahead[next] = prepare(jobs[next])
                 next += 1
             }
@@ -252,7 +262,7 @@ public final class Indexer {
             guard let pending = ahead.removeValue(forKey: index) else { continue }
             let started = Date()
             let prepared = pending.wait()
-            prepareAhead(upTo: index + 1)
+            prepareAhead(upTo: index + 1, held: cost(of: job))
             defer { try? FileManager.default.removeItem(at: prepared.folder) }
             guard !skip(job) else { continue }
             // The helper's and the CLI's main thread has no run loop to drain what Foundation autoreleases while a job

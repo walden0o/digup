@@ -303,6 +303,22 @@ import Testing
         #expect(state == "done")
     }
 
+    @Test func aMissingDeferredMediaFileKeepsItsVectorJob() throws {
+        let tone = try wav("missing-tone.wav", loud: true)
+        let store = try store("missing-media-index")
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { FakeEmbedder() })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 1)
+
+        try FileManager.default.removeItem(at: tone)
+        #expect(try indexer.finishQueuedVectors() == 0)
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try indexer.missingVectorJobs() == 1)
+        #expect(try store.counts().vectors == 0)
+    }
+
     @Test func modelStartupFailureKeepsTheMediaVectorJob() throws {
         _ = try wav("startup-tone.wav", loud: true)
         let store = try store("media-startup-failure-index")

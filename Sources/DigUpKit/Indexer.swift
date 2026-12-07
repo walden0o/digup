@@ -605,6 +605,13 @@ public final class Indexer {
             return .done
         }
 
+        // Portable ffprobe/probing can return "no streams" without throwing when a removable drive went away after
+        // the first existence check. Don't mistake that for an empty but healthy media file and drop the job forever.
+        if !FileManager.default.fileExists(atPath: job.path) {
+            try store.markVectorJobMissing(segment: job.segment, token: job.token)
+            return .missing
+        }
+
         var frameVectors: [Embedding] = []
         var soundVectors: [Embedding] = []
         // Startup is a batch-level failure: keep the queued media job instead of mistaking it for a corrupt file.

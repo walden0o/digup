@@ -17,11 +17,22 @@ extension OCR {
     /// The text in the image at `url`, for keyword search. Callers pass the PNG/JPEG they already rendered or scaled
     /// for indexing; the helper decodes only those two formats. A failure means no OCR words, not a failed file.
     static func text(ofImageAt url: URL) -> String {
-        guard let installation else { return "" }
-        let arguments = ["--models-dir", installation.models, "--threads", "2", url.path]
-        guard let text = try? output(installation.executable, arguments) else { return "" }
-        return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        texts(ofImagesAt: [url]).first ?? ""
+    }
+
+    /// OCR text for a batch of images. One resident helper reads them all, so a scan does not pay the model's startup
+    /// cost per page; inside the helper a small fixed pool recognizes batch members in parallel.
+    static func texts(ofImagesAt urls: [URL]) -> [String] {
+        guard let installation, !urls.isEmpty else { return urls.map { _ in "" } }
+        let paths = urls.map(\.path)
+        if let read = Daemon.shared?.texts(at: paths, installation: installation) { return read }
+        // An older helper has no daemon mode: keep the one-shot command as the compatibility fallback.
+        return paths.map { path in
+            let arguments = ["--models-dir", installation.models, "--threads", "2", path]
+            guard let text = try? output(installation.executable, arguments) else { return "" }
+            return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
     }
 
     private static var program: String {
@@ -113,4 +124,109 @@ extension OCR {
         }
         return String(decoding: data, as: UTF8.self)
     }
+
+    /// The resident OCR helper behind `texts(ofImagesAt:)`. Requests are serialized through one process; the helper
+    /// parallelizes the images inside each batch. If it dies or replies badly it is restarted once, then the caller
+    /// falls back to the one-shot command.
+    private final class Daemon: @unchecked Sendable {
+        struct Item: Decodable {
+            let text: String?
+            let error: String?
+        }
+        struct Reply: Decodable {
+            let id: Int?
+            let results: [Item]?
+            let error: String?
+        }
+
+        static let shared: Daemon? = OCR.installation.map { _ in Daemon() }
+
+        private let lock = NSLock()
+        private var process: Process?
+        private var input: Pipe?
+        private var output: Pipe?
+        private var buffer = Data()
+        private var nextID = 1
+
+        func texts(at paths: [String], installation: Installation) -> [String]? {
+            lock.lock()
+            defer { lock.unlock() }
+            for _ in 0..<2 {
+                do {
+                    return try ask(paths, installation: installation)
+                } catch {
+                    close()
+                }
+            }
+            return nil
+        }
+
+        private func ask(_ paths: [String], installation: Installation) throws -> [String] {
+            try start(installation: installation)
+            let id = nextID
+            nextID += 1
+            let request: [String: Any] = ["id": id, "paths": paths]
+            var line = try JSONSerialization.data(withJSONObject: request)
+            line.append(0x0A)
+            guard let input, let output else { throw ExtractError.unreadable("digup-ocr didn't start") }
+            do {
+                try input.fileHandleForWriting.write(contentsOf: line)
+            } catch {
+                throw ExtractError.unreadable("can't write to digup-ocr")
+            }
+            let data = try readLine(from: output)
+            let reply = try JSONDecoder().decode(Reply.self, from: data)
+            guard reply.id == id, reply.error == nil, let results = reply.results, results.count == paths.count else {
+                throw ExtractError.unreadable(reply.error ?? "bad digup-ocr reply")
+            }
+            return results.map {
+                ($0.text ?? "").replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        private func start(installation: Installation) throws {
+            if process?.isRunning == true { return }
+            close()
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: installation.executable)
+            let cores = ProcessInfo.processInfo.activeProcessorCount
+            let workers = max(1, min(4, cores / 2))
+            // `--threads` is the helper's total CPU capacity in daemon mode. One core per batch worker keeps OCR
+            // parallel without taking every core away from extraction and embedding.
+            process.arguments = ["--daemon", "--models-dir", installation.models, "--threads", "\(workers)",
+                                 "--workers", "\(workers)"]
+            let input = Pipe(), output = Pipe()
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            (self.process, self.input, self.output) = (process, input, output)
+        }
+
+        private func readLine(from output: Pipe) throws -> Data {
+            while true {
+                if let newline = buffer.firstIndex(of: 0x0A) {
+                    let line = buffer[buffer.startIndex..<newline]
+                    buffer.removeSubrange(buffer.startIndex...newline)
+                    return Data(line)
+                }
+                let chunk = output.fileHandleForReading.availableData
+                guard !chunk.isEmpty else { throw ExtractError.unreadable("digup-ocr exited") }
+                buffer.append(chunk)
+            }
+        }
+
+        private func close() {
+            if let input { try? input.fileHandleForWriting.close() }
+            if let process, process.isRunning {
+                let deadline = Date().addingTimeInterval(1)
+                while process.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+                if process.isRunning { process.terminate() }
+            }
+            (process, input, output) = (nil, nil, nil)
+            buffer.removeAll(keepingCapacity: true)
+        }
+    }
+
 }

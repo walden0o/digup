@@ -37,7 +37,7 @@ enum OCR {}
 enum PDFExtractor {
     struct Page: Sendable {
         let number: Int        // 1-based
-        let text: String       // may be empty for scans
+        var text: String     // may be empty for scans; OCR can replace it
         let imagePath: String? // set when the page had too little text and was rendered for the vision encoder
         var ocr = false        // the text came from OCR rather than the page's usable text layer
         /// Text read in glyph order (`PageTextProblem.glyphOrder`): too garbled to show or match words against, but

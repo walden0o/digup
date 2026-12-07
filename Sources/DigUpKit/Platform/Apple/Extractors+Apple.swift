@@ -113,15 +113,18 @@ extension PDFExtractor {
             guard let image = render(page, pixels: renderPixels) else { continue }
             let out = folder.appendingPathComponent(UUID().uuidString + ".png")
             try ImageExtractor.write(image, to: out, png: true)
-            // A scan, or a page that's mostly a picture: its words come from OCR, for keyword search only (an invoice
-            // number on a scan, as on a screenshot), and its meaning stays the picture's vector. Not for a text layer
-            // that came out in glyph order (Bengali), which OCR can't read either.
-            var ocr = false
-            if garbled == nil, OCR.isAvailable {
-                let read = OCR.text(ofImageAt: out)
-                if read.count > text.count { (text, ocr) = (read, true) }
+            // A scan, or a page that's mostly a picture: its words come from OCR after every page is rendered, for
+            // keyword search only (an invoice number on a scan, as on a screenshot), and its meaning stays the picture's
+            // vector. Not for a text layer that came out in glyph order (Bengali), which OCR can't read either.
+            pages.append(Page(number: index + 1, text: text, imagePath: out.path, garbled: garbled))
+        }
+        if OCR.isAvailable {
+            let targets = pages.indices.filter { pages[$0].imagePath != nil && pages[$0].garbled == nil }
+            let reads = OCR.texts(ofImagesAt: targets.map { URL(fileURLWithPath: pages[$0].imagePath!) })
+            for (target, read) in zip(targets, reads) where read.count > pages[target].text.count {
+                pages[target].text = read
+                pages[target].ocr = true
             }
-            pages.append(Page(number: index + 1, text: text, imagePath: out.path, ocr: ocr, garbled: garbled))
         }
         let title = title(of: url)
         return (pages, document.pageCount, title)

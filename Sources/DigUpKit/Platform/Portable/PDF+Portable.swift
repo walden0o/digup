@@ -62,12 +62,16 @@ enum PDFium {
         let stride = Int(FPDFBitmap_GetStride(bitmap))
         let bytes = buffer.assumingMemoryBound(to: UInt8.self)   // BGRx
         var rgb = [UInt8](repeating: 0, count: w * h * 3)
-        for y in 0..<h {
-            for x in 0..<w {
-                let s = y * stride + x * 4, d = (y * w + x) * 3
-                rgb[d] = bytes[s + 2]
-                rgb[d + 1] = bytes[s + 1]
-                rgb[d + 2] = bytes[s]
+        rgb.withUnsafeMutableBufferPointer { target in
+            guard let output = target.baseAddress else { return }
+            for y in 0..<h {
+                let source = bytes + y * stride
+                let destination = output + y * w * 3
+                for x in 0..<w {
+                    destination[x * 3] = source[x * 4 + 2]
+                    destination[x * 3 + 1] = source[x * 4 + 1]
+                    destination[x * 3 + 2] = source[x * 4]
+                }
             }
         }
         return RGBImage(width: w, height: h, pixels: rgb)
@@ -89,7 +93,7 @@ extension PDFExtractor {
     /// text layer came out in glyph order are rendered.
     static func pages(of url: URL, range: (Int) -> Range<Int>, minText: Int, renderPixels: Int, to folder: URL)
         throws -> (pages: [Page], total: Int, title: String?) {
-        try PDFium.withDocument(url) { document in
+        var result: (pages: [Page], total: Int, title: String?) = try PDFium.withDocument(url) { document in
             let total = Int(FPDF_GetPageCount(document))
             var pages: [Page] = []
             for index in range(total).clamped(to: 0..<total) {
@@ -109,18 +113,24 @@ extension PDFExtractor {
                 guard let image = PDFium.render(page, pixels: renderPixels) else { continue }
                 let out = folder.appendingPathComponent(UUID().uuidString + ".png")
                 try image.write(to: out, png: true)
-                // A scan, or a page that's mostly a picture: exact words come from OCR when the optional recognizer is
-                // installed, while meaning still comes from the rendered page's image vector. Glyph-order text is left
+                // A scan, or a page that's mostly a picture: exact words come from OCR after the PDFium lock is
+                // released, while meaning still comes from the rendered page's image vector. Glyph-order text is left
                 // alone because OCR can't repair that script order either.
-                var ocr = false
-                if garbled == nil, OCR.isAvailable {
-                    let read = OCR.text(ofImageAt: out)
-                    if read.count > text.count { (text, ocr) = (read, true) }
-                }
-                pages.append(Page(number: index + 1, text: text, imagePath: out.path, ocr: ocr, garbled: garbled))
+                pages.append(Page(number: index + 1, text: text, imagePath: out.path, garbled: garbled))
             }
             return (pages, total, PDFium.meta(document, "Title"))
         }
+        if OCR.isAvailable {
+            let targets = result.pages.indices.filter {
+                result.pages[$0].imagePath != nil && result.pages[$0].garbled == nil
+            }
+            let reads = OCR.texts(ofImagesAt: targets.map { URL(fileURLWithPath: result.pages[$0].imagePath!) })
+            for (target, read) in zip(targets, reads) where read.count > result.pages[target].text.count {
+                result.pages[target].text = read
+                result.pages[target].ocr = true
+            }
+        }
+        return result
     }
 }
 

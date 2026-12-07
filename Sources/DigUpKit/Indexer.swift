@@ -414,16 +414,18 @@ public final class Indexer {
             guard !jobs.isEmpty else { break }
             // Startup is one fixed cost, not a per-chunk cost; start it only when a readable job really needs it.
             var worker: (any Embedder)?
-            func embeddingWorker() throws -> any Embedder {
-                if let worker { return worker }
-                let started = try fullWorker()
-                worker = started
-                return started
+            func embeddingWorker() throws -> (worker: any Embedder, startup: Double) {
+                if let worker { return (worker, 0) }
+                let startupStarted = Date()
+                let made = try fullWorker()
+                worker = made
+                return (made, Date().timeIntervalSince(startupStarted))
             }
             let textJobs = jobs.filter { $0.input == .text }
             if !textJobs.isEmpty {
+                let textWorker = try embeddingWorker().worker
                 let started = Date()
-                let vectors = try embeddingWorker().embedTexts(textJobs.map(\.prompt))
+                let vectors = try textWorker.embedTexts(textJobs.map(\.prompt))
                 let seconds = Date().timeIntervalSince(started)
                 guard vectors.count == textJobs.count else {
                     throw WorkerError.failed("embedded \(vectors.count) vectors for \(textJobs.count) prompts")
@@ -439,6 +441,7 @@ public final class Indexer {
             var missingImages = 0
             if !imageJobs.isEmpty {
                 let started = Date()
+                var startupSeconds = 0.0
                 var embedded: [(VectorJob, [Float])] = []
                 let folder = scratch.appendingPathComponent("vectors-\(UUID().uuidString)")
                 defer { try? FileManager.default.removeItem(at: folder) }
@@ -466,8 +469,12 @@ public final class Indexer {
                         }
                         continue
                     }
+                    // Model startup is a batch-level failure: don't mistake it for this picture being corrupt,
+                    // and don't count its one-off cost as per-vector work.
+                    let startedWorker = try embeddingWorker()
+                    startupSeconds += startedWorker.startup
                     do {
-                        let embedding = try embeddingWorker().embedImages([image.path],
+                        let embedding = try startedWorker.worker.embedImages([image.path],
                                                                budget: screenshot ? options.screenshotBudget : options.photoBudget)
                         guard let vector = embedding.first?.vector else {
                             throw WorkerError.failed(embedding.first?.error ?? "embedded no vector for \(job.path)")
@@ -484,7 +491,7 @@ public final class Indexer {
                         try store.failVectorJob(job, detail: "\(error)")
                     }
                 }
-                let seconds = Date().timeIntervalSince(started)
+                let seconds = Date().timeIntervalSince(started) - startupSeconds
                 try store.db.transaction {
                     for (job, vector) in embedded {
                         try store.applyVector(segment: job.segment, token: job.token, vector: vector, modality: job.modality)

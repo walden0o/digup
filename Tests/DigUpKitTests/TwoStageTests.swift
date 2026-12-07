@@ -233,6 +233,27 @@ import Testing
         #expect(try store.vectorQueueCount() == 1)
     }
 
+    @Test func modelStartupFailureKeepsTheImageVectorJob() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let picture = files.appendingPathComponent("blank-300.png")
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Pictures")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("blank-300.png"), to: picture)
+        let store = try store("startup-failure-index")
+        var attempts = 0
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: {
+            attempts += 1
+            throw WorkerError.failed("missing model")
+        })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+
+        #expect(throws: WorkerError.self) { try indexer.finishQueuedVectors() }
+        #expect(attempts == 1)
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try store.counts().vectors == 0)
+    }
+
     @Test func aFailedDeferredImageDoesNotBlockTheRestOfTheVectorQueue() throws {
         try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
         let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Pictures")

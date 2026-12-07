@@ -8,6 +8,8 @@ nonisolated struct EngineStatus: Sendable, Equatable {
         case idle
         case syncing
         case indexing(done: Int, total: Int)
+        /// Phase 2: document text is searchable already; these are queued chunk vectors catching up.
+        case embedding(done: Int, total: Int)
         /// The rest of long PDFs and documents (`Indexer.finishLongFiles`): `done` of the `total` pages and chunks this
         /// pass set out to read, `files` long files still unfinished.
         case finishing(done: Int, total: Int, files: Int)
@@ -29,6 +31,8 @@ nonisolated struct EngineStatus: Sendable, Equatable {
     var pending = 0      // waiting to be embedded
     var unfinished = 0   // long files with pages or chunks still to read (the backfill's rules hold them up too)
     var vectors = 0
+    /// Text rows whose meaning vectors are still queued for phase 2.
+    var vectorQueue = 0
     var paused = false
     var waitingFor: String?   // why the backfill waits ("on battery"), if it does
     /// Outside the set hours ("Index only at set hours"): when indexing may run again (`IndexSchedule`).
@@ -619,7 +623,18 @@ nonisolated final class Engine: @unchecked Sendable {
         case "rest":
             update { $0.activity = .finishing(done: int("done"), total: int("total"), files: int("files")) }
             refreshSearcher(force: false)
+        case "vectors":
+            update {
+                $0.activity = .embedding(done: int("done"), total: int("total"))
+                $0.vectorQueue = max(0, int("total") - int("done"))
+            }
+            refreshSearcher(force: false)
         case "summary":
+            if let vectors = event["vectors"] as? Int {
+                log("index: embedded \(vectors) vectors in \(int("ms")) ms")
+                refreshSearcher(force: false)
+                break
+            }
             let states = (event["states"] as? [String: Int] ?? [:]).sorted { $0.key < $1.key }
                 .map { "\($0.value) \($0.key)" }.joined(separator: " · ")
             let what = event["rest"] as? Bool == true ? "the rest of long files"
@@ -677,7 +692,14 @@ nonisolated final class Engine: @unchecked Sendable {
         case "file":
             update { $0.code.indexing = .init(done: int("done"), total: int("total")) }
             refreshCodeSearcher(force: false)
+        case "vectors":
+            refreshCodeSearcher(force: false)
         case "summary":
+            if let vectors = event["vectors"] as? Int {
+                log("index: code: embedded \(vectors) vectors in \(int("ms")) ms")
+                refreshCodeSearcher(force: false)
+                break
+            }
             let states = (event["states"] as? [String: Int] ?? [:]).sorted { $0.key < $1.key }
                 .map { "\($0.value) \($0.key)" }.joined(separator: " · ")
             log("index: code: \(states) in \(int("ms")) ms")
@@ -713,6 +735,7 @@ nonisolated final class Engine: @unchecked Sendable {
                 $0.searchable = event["searchable"] as? Int ?? 0
                 $0.pending = event["pending"] as? Int ?? 0
                 $0.vectors = event["vectors"] as? Int ?? 0
+                $0.vectorQueue = event["vector_queue"] as? Int ?? 0
                 $0.unfinished = event["unfinished"] as? Int ?? 0
             }
         }
@@ -733,6 +756,7 @@ nonisolated final class Engine: @unchecked Sendable {
         update {
             if case .indexing = $0.activity { $0.activity = .idle }
             if case .finishing = $0.activity { $0.activity = .idle }
+            if case .embedding = $0.activity { $0.activity = .idle }
             if case .starting = $0.activity { $0.activity = .idle }
             if case .syncing = $0.activity { $0.activity = .idle }
             $0.code.indexing = nil

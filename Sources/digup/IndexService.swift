@@ -153,6 +153,18 @@ final class IndexService: @unchecked Sendable {
                 if lock.withLock({ syncRequested || codeSyncRequested }) { continue }
             }
             if code != nil, lock.withLock({ codeSyncRequested }) { continue }
+            // Phase 2 starts only once the first phase has nothing left to extract: every document's words are already
+            // searchable, and embedding doesn't keep code indexing or the rest of long files waiting for the model.
+            // It is not gated by backfill: before two-phase indexing that model work was part of the file's first
+            // indexing, so pausing it on battery would be a regression for new files.
+            if (try? main.store.vectorQueueCount()) ?? 0 > 0 {
+                guard finishVectors(main) else { break }
+                if lock.withLock({ syncRequested || stopRequested }) { continue }
+            }
+            if let code, (try? code.store.vectorQueueCount()) ?? 0 > 0 {
+                guard finishVectors(code) else { break }
+                if lock.withLock({ syncRequested || codeSyncRequested || stopRequested }) { continue }
+            }
             pass = [:]   // the pass is over: the next one counts from zero
             emitCounts("idle")
             // Nothing warm to keep around: leave now. Else wait a little for more work.
@@ -274,6 +286,29 @@ final class IndexService: @unchecked Sendable {
         }
     }
 
+    /// Embeds queued second-phase vectors, yielding to sync/stop the same way file indexing does.
+    private func finishVectors(_ part: Part) -> Bool {
+        let started = Date()
+        do {
+            let total = max(1, (try? part.store.vectorQueueCount()) ?? 0)
+            let embedded = try part.indexer.finishQueuedVectors(shouldStop: { [self] in
+                lock.withLock {
+                    stopRequested || Date() >= yieldAt && (syncRequested || part.code && codeSyncRequested)
+                }
+            }, onBatch: { done, _ in
+                emit(["event": "vectors", "done": done, "total": max(total, done), "code": part.code])
+            })
+            if embedded > 0 {
+                emit(["event": "summary", "vectors": embedded, "code": part.code,
+                      "ms": Int(Date().timeIntervalSince(started) * 1000)])
+            }
+            return true
+        } catch {
+            emit(["event": "error", "message": "\(error)", "fatal": true, "code": part.code])
+            return false
+        }
+    }
+
     /// The rest of long files (`Indexer.finishLongFiles`), yielding as the backfill does. False when indexing has to
     /// stop.
     private func finishLongFiles() -> Bool {
@@ -308,6 +343,7 @@ final class IndexService: @unchecked Sendable {
             }
             if stop { return false }
             if sync || codeSync && code != nil { return true }
+            if parts.contains(where: { (try? $0.store.vectorQueueCount()) ?? 0 > 0 }) { return true }
             if backfill, parts.contains(where: { (try? $0.store.pendingCount()) ?? 0 > 0 })
                 || (try? main.store.unfinishedCount().files) ?? 0 > 0 {
                 return true
@@ -353,6 +389,7 @@ final class IndexService: @unchecked Sendable {
             fields[prefix + "searchable"] = searchable
             fields[prefix + "pending"] = pending
             fields[prefix + "vectors"] = counts.vectors
+            fields[prefix + "vector_queue"] = (try? part.store.vectorQueueCount()) ?? 0
             if !part.code { fields["unfinished"] = counts.unfinished }   // long files with pages or chunks left to read
         }
         emit(fields)

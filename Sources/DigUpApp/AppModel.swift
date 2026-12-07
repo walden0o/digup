@@ -31,6 +31,9 @@ final class AppModel {
         case .indexing(let done, let total):
             let percent = total > 0 ? Int((Double(done) / Double(total) * 100).rounded(.down)) : 0
             return "Indexing \(percent)% · \(done.formatted()) of \(total.formatted())"
+        case .embedding(let done, let total):
+            let percent = total > 0 ? Int((Double(done) / Double(total) * 100).rounded(.down)) : 0
+            return "Embedding meaning \(percent)% · \(done.formatted()) of \(total.formatted()) chunks"
         case .finishing(let done, let total, let files):
             let percent = total > 0 ? Int((Double(done) / Double(total) * 100).rounded(.down)) : 0
             let which = files > 0 ? "\(files.formatted()) long \(files == 1 ? "file" : "files")" : "long files"
@@ -78,6 +81,7 @@ final class AppModel {
         if download.isActive { return download.fraction }
         switch status.activity {
         case .indexing(let done, let total) where total > 0: return Double(done) / Double(total)
+        case .embedding(let done, let total) where total > 0: return Double(done) / Double(total)
         case .finishing(let done, let total, _) where total > 0: return Double(done) / Double(total)
         case .idle:
             guard let code = status.code.indexing, code.total > 0 else { return nil }
@@ -116,6 +120,9 @@ final class AppModel {
         if case .indexing(let done, let total) = status.activity, total > 0 {
             return "Indexing \(Int(Double(done) / Double(total) * 100))%"
         }
+        if case .embedding(let done, let total) = status.activity, total > 0 {
+            return "Embedding meaning \(Int(Double(done) / Double(total) * 100))%"
+        }
         if status.paused, status.pending > 0 { return "Indexing paused" }
         return nil
     }
@@ -134,6 +141,13 @@ final class AppModel {
         if let meaningUnavailable { return meaningUnavailable }
         if case .indexing(let done, let total) = status.activity, total > 0 {
             return "Still indexing (\(Int(Double(done) / Double(total) * 100))%): some files aren't in yet"
+        }
+        if case .embedding(let done, let total) = status.activity, total > 0 {
+            return "Still embedding meaning (\(Int(Double(done) / Double(total) * 100))%): some meaning matches aren't in yet"
+        }
+        if status.vectorQueue > 0 {
+            return "Meaning search is catching up: \(status.vectorQueue.formatted()) "
+                + "\(status.vectorQueue == 1 ? "chunk is" : "chunks are") waiting"
         }
         if status.pending > 0 {
             return "\(status.pending.formatted()) \(status.pending == 1 ? "file isn't" : "files aren't") indexed yet"

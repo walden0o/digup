@@ -47,6 +47,9 @@ public final class Indexer {
     /// The vector source of the embedders `makeEmbedder` makes, when it's known without starting one (llama.cpp's is):
     /// then `checkModel()` can notice a new model before anything needs embedding.
     public var embedderSource: String?
+    /// Two-phase indexing: document text is committed to keyword search first and its vectors go into the persistent
+    /// `vector_queue` for `finishQueuedVectors`. Off in direct tests/CLI uses that expect a run to finish semantic indexing.
+    public var defersVectors = false
     /// The index folder, where what indexing costs on this Mac is kept (`MeasuredCosts`) for estimates. Unset: nothing
     /// is kept.
     public var costsFolder: URL?
@@ -350,6 +353,31 @@ public final class Indexer {
         return started
     }
 
+    /// The second indexing phase: embed segments whose text is already searchable. Batches stay small enough for
+    /// the embedder's own sequence packing; each batch is applied as one transaction so stopping or crashing never
+    /// loses work that's already in the queue.
+    @discardableResult
+    public func finishQueuedVectors(batch: Int = 16, shouldStop: () -> Bool = { false },
+                                    onBatch: (Int, Int) -> Void = { _, _ in }) throws -> Int {
+        var done = 0
+        while !shouldStop() {
+            let jobs = try store.vectorJobs(limit: batch)
+            guard !jobs.isEmpty else { break }
+            let vectors = try fullWorker().embedTexts(jobs.map(\.prompt))
+            guard vectors.count == jobs.count else {
+                throw WorkerError.failed("embedded \(vectors.count) vectors for \(jobs.count) prompts")
+            }
+            try store.db.transaction {
+                for (job, vector) in zip(jobs, vectors) {
+                    try store.applyVector(segment: job.segment, vector: vector, modality: job.modality)
+                }
+            }
+            done += jobs.count
+            onBatch(done, jobs.count)
+        }
+        return done
+    }
+
     // MARK: Prepare (any thread: files only, no database, no model)
 
     /// A job read from disk and decoded, ready for the model. Its scratch files live in `folder`.
@@ -630,12 +658,14 @@ public final class Indexer {
             return item.ocr.isEmpty ? preservedOCR[batch[item.slot].id] ?? "" : item.ocr
         }
         let semanticOCR = ready.indices.filter { ocrText(at: $0).count >= 12 }
-        let ocrVectors = semanticOCR.isEmpty ? [] : try worker.embedTexts(semanticOCR.map { position in
+        func ocrPrompt(at position: Int) -> String {
             let file = batch[ready[position].slot]
             let title = URL(fileURLWithPath: file.path).deletingPathExtension().lastPathComponent
             return Prompts.document(title: title, text: String(ocrText(at: position).prefix(4000)))
-        })
+        }
+        let ocrVectors = defersVectors || semanticOCR.isEmpty ? [] : try worker.embedTexts(semanticOCR.map(ocrPrompt))
         let ocrVector = Dictionary(uniqueKeysWithValues: zip(semanticOCR, ocrVectors))
+        let semanticOCRPositions = Set(semanticOCR)
         try store.db.transaction {
             for (position, item) in ready.enumerated() {
                 let file = batch[item.slot]
@@ -647,8 +677,12 @@ public final class Indexer {
                 try store.addSegment(file: file.id, kind: .image, modality: .image, vector: vector)
                 let ocr = ocrText(at: position)
                 if !ocr.isEmpty {
-                    try store.addSegment(file: file.id, kind: .ocr, modality: .ocr, excerpt: excerpt(ocr),
-                                         text: ocr, vector: ocrVector[position])
+                    let segment = try store.addSegment(file: file.id, kind: .ocr, modality: .ocr, excerpt: excerpt(ocr),
+                                                       text: ocr, vector: ocrVector[position])
+                    if defersVectors, semanticOCRPositions.contains(position) {
+                        try store.queueVector(segment: segment, file: file.id, modality: .ocr,
+                                              prompt: ocrPrompt(at: position))
+                    }
                 }
                 var info = ["width": "\(item.image.width)", "height": "\(item.image.height)"]
                 if let taken = item.image.taken { info["taken"] = taken }
@@ -678,25 +712,39 @@ public final class Indexer {
         var textVectors: [Int: [Float]] = [:]   // by page number
         var imageVectors: [Embedding] = []
         var garbledVectors: [[Float]] = []
-        if !wordPages.isEmpty || !imagePages.isEmpty {
+        if (!wordPages.isEmpty || !garbledPages.isEmpty) && !defersVectors || !imagePages.isEmpty {
             let worker = try fullWorker()
-            let vectors = try worker.embedTexts(wordPages.map {
-                Prompts.document(title: title, text: String($0.text.prefix(4000)))
-            })
-            textVectors = Dictionary(uniqueKeysWithValues: zip(wordPages.map(\.number), vectors))
+            if !defersVectors {
+                let vectors = try worker.embedTexts(wordPages.map {
+                    Prompts.document(title: title, text: String($0.text.prefix(4000)))
+                })
+                textVectors = Dictionary(uniqueKeysWithValues: zip(wordPages.map(\.number), vectors))
+                garbledVectors = try worker.embedTexts(garbledPages.map {
+                    Prompts.document(title: title, text: String($0.garbled!.prefix(4000)))
+                })
+            }
             imageVectors = try worker.embedImages(imagePages.compactMap(\.imagePath), budget: options.pageBudget)
-            garbledVectors = try worker.embedTexts(garbledPages.map {
-                Prompts.document(title: title, text: String($0.garbled!.prefix(4000)))
-            })
         }
+        let wordPageNumbers = Set(wordPages.map(\.number))
         try store.db.transaction {
             // Meaning only: the garbled words are never shown or matched against what you type.
-            for (page, vector) in zip(garbledPages, garbledVectors) {
-                try store.addSegment(file: file.id, kind: .page, modality: .text, loc: Double(page.number), vector: vector)
+            for (offset, page) in garbledPages.enumerated() {
+                let segment = try store.addSegment(file: file.id, kind: .page, modality: .text,
+                                                   loc: Double(page.number),
+                                                   vector: defersVectors ? nil : garbledVectors[offset])
+                if defersVectors, let garbled = page.garbled {
+                    try store.queueVector(segment: segment, file: file.id, modality: .text,
+                                          prompt: Prompts.document(title: title, text: String(garbled.prefix(4000))))
+                }
             }
             for page in textPages {
-                try store.addSegment(file: file.id, kind: .page, modality: .text, loc: Double(page.number),
-                                     excerpt: excerpt(page.text), text: page.text, vector: textVectors[page.number])
+                let segment = try store.addSegment(file: file.id, kind: .page, modality: .text, loc: Double(page.number),
+                                                   excerpt: excerpt(page.text), text: page.text,
+                                                   vector: textVectors[page.number])
+                if defersVectors, wordPageNumbers.contains(page.number) {
+                    try store.queueVector(segment: segment, file: file.id, modality: .text,
+                                          prompt: Prompts.document(title: title, text: String(page.text.prefix(4000))))
+                }
             }
             for (page, embedding) in zip(imagePages, imageVectors) {
                 try store.addSegment(file: file.id, kind: .pageImage, modality: .image, loc: Double(page.number),
@@ -731,17 +779,22 @@ public final class Indexer {
         }
         // Text that's mostly digits (a data dump saved as .txt) gets keyword search only.
         let worded = chunks.indices.filter { SearchText.hasProse(chunks[$0]) }
-        let vectors = worded.isEmpty ? [] : try fullWorker().embedTexts(worded.map {
+        let vectors = defersVectors || worded.isEmpty ? [] : try fullWorker().embedTexts(worded.map {
             Prompts.document(title: contexts[$0], text: chunks[$0])
         })
         let vector = Dictionary(uniqueKeysWithValues: zip(worded, vectors))
+        let wordedSet = Set(worded)
         let end = min(total, options.maxChunks)
         let unread = read.upperBound < end
         try store.db.transaction {
             for (offset, chunk) in chunks.enumerated() {
-                try store.addSegment(file: file.id, kind: .chunk, modality: .text,
-                                     loc: Double(read.lowerBound + offset + 1), excerpt: excerpt(chunk), text: chunk,
-                                     vector: vector[offset])
+                let segment = try store.addSegment(file: file.id, kind: .chunk, modality: .text,
+                                                   loc: Double(read.lowerBound + offset + 1), excerpt: excerpt(chunk),
+                                                   text: chunk, vector: vector[offset])
+                if defersVectors, wordedSet.contains(offset) {
+                    try store.queueVector(segment: segment, file: file.id, modality: .text,
+                                          prompt: Prompts.document(title: contexts[offset], text: chunk))
+                }
             }
             var info = ["chunks": "\(end)", "chars": "\(characters)"]
             info["read_to"] = unread ? "\(read.upperBound)" : nil
@@ -765,15 +818,21 @@ public final class Indexer {
         }
         // Lines that are mostly numbers and symbols (a table of constants) get keyword search only.
         let worded = code.pieces.indices.filter { SearchText.hasWords(code.pieces[$0].text) }
-        let vectors = worded.isEmpty ? [] : try fullWorker().embedTexts(worded.map {
+        let vectors = defersVectors || worded.isEmpty ? [] : try fullWorker().embedTexts(worded.map {
             Prompts.document(title: code.title, text: code.pieces[$0].text)
         })
         let vector = Dictionary(uniqueKeysWithValues: zip(worded, vectors))
+        let wordedSet = Set(worded)
         try store.db.transaction {
             for (offset, piece) in code.pieces.enumerated() {
-                try store.addSegment(file: file.id, kind: code.cells == nil ? .lines : .cells, modality: .text,
-                                     loc: Double(piece.first), locEnd: Double(piece.last),
-                                     excerpt: CodeExtractor.summary(piece.text), text: piece.text, vector: vector[offset])
+                let segment = try store.addSegment(file: file.id, kind: code.cells == nil ? .lines : .cells,
+                                                   modality: .text, loc: Double(piece.first), locEnd: Double(piece.last),
+                                                   excerpt: CodeExtractor.summary(piece.text), text: piece.text,
+                                                   vector: vector[offset])
+                if defersVectors, wordedSet.contains(offset) {
+                    try store.queueVector(segment: segment, file: file.id, modality: .text,
+                                          prompt: Prompts.document(title: code.title, text: piece.text))
+                }
             }
             var info = ["lines": "\(code.lines)"]
             info["cells"] = code.cells.map(String.init)

@@ -15,6 +15,8 @@ pub enum Activity {
     Indexing { done: u64, total: u64 },
     /// The rest of long PDFs and documents: `done` of the `total` pages and chunks this pass reads, `files` unfinished.
     Finishing { done: u64, total: u64, files: u64 },
+    /// Text is searchable already; queued meaning vectors are catching up.
+    Embedding { done: u64, total: u64 },
     Failed(String),
 }
 
@@ -29,6 +31,8 @@ pub struct Status {
     pub pending: u64,
     /// Long files with pages or chunks still to read.
     pub unfinished: u64,
+    /// Text rows whose meaning vectors are still queued for phase 2.
+    pub vector_queue: u64,
     /// Chosen folders that aren't there now (an unplugged drive), and ones DigUp can't read: skipped, files kept.
     pub missing: Vec<String>,
     /// What the last sync left out under each chosen folder, by reason (the helper's `left_out`), for Settings.
@@ -54,6 +58,7 @@ impl Status {
             self.searchable = count("searchable");
             self.pending = count("pending");
             self.unfinished = count("unfinished");
+            self.vector_queue = count("vector_queue");
         }
         match event["event"].as_str().unwrap_or_default() {
             "scanning" if !matches!(self.activity, Activity::Failed(_)) => self.activity = Activity::Scanning,
@@ -75,6 +80,10 @@ impl Status {
             "rest" => {
                 self.activity = Activity::Finishing { done: count("done"), total: count("total"), files: count("files") }
             }
+            "vectors" => {
+                self.activity = Activity::Embedding { done: count("done"), total: count("total") };
+                self.vector_queue = count("total").saturating_sub(count("done"));
+            }
             "idle" | "waiting" => self.activity = Activity::Idle,
             "missing" => {
                 let paths = |key: &str| -> Vec<String> {
@@ -86,7 +95,7 @@ impl Status {
             "error" if event["fatal"] == true => self.activity = Activity::Failed("Indexing stopped".into()),
             // The helper is gone: whatever it was doing is over.
             "exit" | "ended" => {
-                if matches!(self.activity, Activity::Starting | Activity::Scanning | Activity::Indexing { .. } | Activity::Finishing { .. }) {
+                if matches!(self.activity, Activity::Starting | Activity::Scanning | Activity::Indexing { .. } | Activity::Finishing { .. } | Activity::Embedding { .. }) {
                     self.activity = Activity::Idle;
                 }
             }
@@ -114,6 +123,7 @@ impl Status {
             Activity::Starting if !self.paused && self.held_until.is_none() => "Starting…".into(),
             Activity::Scanning => "Checking folders…".into(),
             Activity::Indexing { done, total } => format!("Indexing {}% · {} of {}", percent(done, total), number(done), number(total)),
+            Activity::Embedding { done, total } => format!("Embedding meaning {}% · {} of {} chunks", percent(done, total), number(done), number(total)),
             Activity::Finishing { done, total, files } => {
                 let which = if files > 0 { format!("{} long {}", number(files), plural(files, "file", "files")) } else { "long files".into() };
                 format!("Reading the rest of {which} · {}%", percent(done, total))
@@ -147,6 +157,7 @@ impl Status {
         }
         match self.activity {
             Activity::Indexing { done, total } if total > 0 => Some(format!("Indexing {}%", percent(done, total))),
+            Activity::Embedding { done, total } if total > 0 => Some(format!("Embedding meaning {}%", percent(done, total))),
             _ => None,
         }
     }
@@ -154,7 +165,7 @@ impl Status {
     /// Something is under way or can't start: Index Now has nothing to add.
     pub fn busy(&self, model: &Value) -> bool {
         model["state"] != "ready" || self.measuring || self.paused || self.held_until.is_some()
-            || matches!(self.activity, Activity::Indexing { .. } | Activity::Finishing { .. })
+            || matches!(self.activity, Activity::Indexing { .. } | Activity::Finishing { .. } | Activity::Embedding { .. })
     }
 
     /// 0…1 while something is under way (the download, then an indexing pass or the rest of long files).
@@ -163,7 +174,7 @@ impl Status {
             return Some(fraction(model));
         }
         match self.activity {
-            Activity::Indexing { done, total } | Activity::Finishing { done, total, .. } if total > 0 => {
+            Activity::Indexing { done, total } | Activity::Finishing { done, total, .. } | Activity::Embedding { done, total } if total > 0 => {
                 Some(done as f64 / total as f64)
             }
             _ => None,
@@ -184,6 +195,14 @@ impl Status {
                 return Some(format!("Still indexing ({}%): some files aren't in yet", percent(done, total)));
             }
         }
+        if let Activity::Embedding { done, total } = self.activity {
+            if total > 0 {
+                return Some(format!("Still embedding meaning ({}%): some meaning matches aren't in yet", percent(done, total)));
+            }
+        }
+        if self.vector_queue > 0 {
+            return Some(format!("Meaning search is catching up: {} {} waiting", number(self.vector_queue), plural(self.vector_queue, "chunk is", "chunks are")));
+        }
         (self.pending > 0).then(|| {
             format!("{} {} indexed yet", number(self.pending), plural(self.pending, "file isn't", "files aren't"))
         })
@@ -195,15 +214,21 @@ impl Status {
             Activity::Indexing { done, total } => json!({"done": done, "total": total}),
             _ => Value::Null,
         };
+        let embedding = match self.activity {
+            Activity::Embedding { done, total } => json!({"done": done, "total": total}),
+            _ => Value::Null,
+        };
         json!({
             "line": self.line(has_folders, model),
             "progress": self.progress(model),
             "caveat": self.caveat(model),
             "indexing": indexing,
+            "embedding": embedding,
             "files": self.files,
             "searchable": self.searchable,
             "pending": self.pending,
             "unfinished": self.unfinished,
+            "vectorQueue": self.vector_queue,
             "measuring": self.measuring,
             "paused": self.paused,
             "heldUntil": self.held_until,
@@ -215,6 +240,7 @@ impl Status {
                 Activity::Scanning => "syncing",
                 Activity::Idle => "idle",
                 Activity::Indexing { .. } => "indexing",
+                Activity::Embedding { .. } => "embedding",
                 Activity::Finishing { .. } => "finishing",
                 Activity::Failed(_) => "failed",
             },
@@ -283,6 +309,11 @@ mod tests {
         assert_eq!(status.line(true, &ready), "Indexing 42% · 129 of 306");
         status.apply(&json!({"event": "rest", "done": 40, "total": 100, "files": 3}));
         assert_eq!(status.line(true, &ready), "Reading the rest of 3 long files · 40%");
+        status.apply(&json!({"event": "vectors", "done": 42, "total": 100}));
+        assert_eq!(status.line(true, &ready), "Embedding meaning 42% · 42 of 100 chunks");
+        assert_eq!(status.progress(&ready), Some(0.42));
+        assert_eq!(status.caveat(&ready).as_deref(),
+                   Some("Still embedding meaning (42%): some meaning matches aren't in yet"));
         status.apply(&json!({"event": "idle", "files": 1306, "searchable": 1306, "pending": 0, "unfinished": 0}));
         assert_eq!(status.line(true, &ready), "1,306 files indexed");
         assert_eq!(status.progress(&ready), None);

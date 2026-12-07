@@ -1,5 +1,5 @@
 {
- "base": "$REPO/evals/chinese-corpus",
+ "base": "$EVAL/chinese-corpus",
  "queries": [
   {
    "q": "青岚站备用电池的校准电压是多少？",

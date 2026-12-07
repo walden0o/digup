@@ -163,7 +163,7 @@ digup eval evals/code.json --index /path/to/test-index
 digup eval evals/chinese.json --index /path/to/test-index
 ```
 
-`evals/chinese.json` 使用仓库内的小中文 fixture（`evals/chinese-corpus`），覆盖中文事实问答、中英/数字混排、繁简转换和近义干扰项；`$REPO` 会展开为源码 checkout 根目录。当前 eval 集能够防止回归，但还不能替代真实用户整机验收。长 PDF、扫描件/OCR 和真实中文语料仍是后续重点。
+`evals/chinese.json` 使用仓库内的小中文 fixture（`evals/chinese-corpus`），覆盖中文事实问答、中英/数字混排、繁简转换和近义干扰项；`$EVAL` 会展开为 eval 文件所在目录。当前 eval 集能够防止回归，但还不能替代真实用户整机验收。长 PDF、扫描件/OCR 和真实中文语料仍是后续重点。
 
 ## 架构
 

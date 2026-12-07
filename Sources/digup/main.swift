@@ -830,13 +830,13 @@ struct EvalFile: Decodable {
 
 func evaluate(_ args: Arguments) throws {
     guard let file = args.positional.first else { throw CLIError("which eval file?") }
-    let eval = try JSONDecoder().decode(EvalFile.self, from: Data(contentsOf: URL(fileURLWithPath: (file as NSString).expandingTildeInPath)))
+    let evalURL = URL(fileURLWithPath: (file as NSString).expandingTildeInPath)
+    let eval = try JSONDecoder().decode(EvalFile.self, from: Data(contentsOf: evalURL))
     var base = (eval.base as NSString).expandingTildeInPath
-    // Small fixtures committed with the source can use $REPO for the checkout root (this file is Sources/digup/main.swift).
-    if base.hasPrefix("$REPO") {
-        let sourceRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().path
-        base = sourceRoot + base.dropFirst("$REPO".count)
+    // Small fixtures committed beside an eval can use $EVAL for that eval file's folder; the binary may be run from
+    // or built somewhere else entirely.
+    if base.hasPrefix("$EVAL") {
+        base = evalURL.deletingLastPathComponent().path + base.dropFirst("$EVAL".count)
     }
     // The testbed kept elsewhere (another drive on Windows, wherever CI puts it): DIGUP_TESTBED stands for
     // ~/DigUpTestbed in the eval's base.

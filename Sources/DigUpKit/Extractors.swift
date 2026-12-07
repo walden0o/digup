@@ -165,6 +165,9 @@ enum DocExtractor {
     /// repeated at the start of the next one, in whole sentences when the text has them.
     static func chunks(_ text: String, tokens: Int = 480, overlapTokens: Int = 72, limit: Int) -> [String] {
         let clean = text
+            // Windows documents use CRLF. Boundary detection works in LF positions; the chunks already normalize
+            // repeating whitespace, so the stored text doesn't need to keep the carriage returns.
+            .replacingOccurrences(of: "\r\n?", with: "\n", options: .regularExpression)
             // A plain string, so Swift puts the real tab and no-break space in the class: ICU doesn't read \u{…}, and
             // an invalid pattern leaves the text as it is on macOS but empties it on Linux (found by the port).
             .replacingOccurrences(of: "[ \t\u{00A0}]+", with: " ", options: .regularExpression)

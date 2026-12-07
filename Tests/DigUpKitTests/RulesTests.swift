@@ -106,6 +106,15 @@ import Testing
 
 
 
+
+    @Test func crlfDocumentsUseTheSameBoundariesAsLF() {
+        let lf = "# 第一节\n" + String(repeating: "第一节说明电池校准步骤。", count: 30)
+            + "\n\n# 第二节\n" + String(repeating: "第二节说明安全注意事项。", count: 30)
+        let crlf = lf.replacingOccurrences(of: "\n", with: "\r\n")
+        #expect(DocExtractor.chunks(crlf, tokens: 100, overlapTokens: 15, limit: 100)
+            == DocExtractor.chunks(lf, tokens: 100, overlapTokens: 15, limit: 100))
+    }
+
     @Test func decimalFractionsDoNotStartSentenceOverlap() {
         let text = (1...100).map { "第\($0)次测量结果是2.1米。" }.joined()
         let chunks = DocExtractor.chunks(text, tokens: 100, overlapTokens: 15, limit: 100)

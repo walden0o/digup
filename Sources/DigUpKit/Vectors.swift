@@ -3,6 +3,11 @@ import Foundation
 import WinSDK
 #endif
 
+/// Public facts the developer CLI's synthetic-vector benchmark needs, without exposing the storage internals.
+public enum VectorFormat {
+    public static let dimension = Vectors.dimension
+}
+
 /// Vectors are stored as 768 × float16 (1.5 KB each), kept that way in memory too, and scored as float32.
 enum Vectors {
     static let dimension = 768

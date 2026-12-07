@@ -18,6 +18,9 @@ let usage = """
                                               "code: <words>" searches the code index
       digup similar <path> [-n 10] [--json]     files like this one, by meaning alone
       digup status                            what's in the index
+      digup bench [folder] [--vectors N] [--repeats N] [--skip-model] [--json]
+                                              reproducible performance baseline: optional crawl, OCR, model, DB writes,
+                                              vector load, hybrid search and synthetic vector retrieval
       digup speed [--model [--if-needed] [--when-quiet S] [--tries N]] [--json]
                                               this machine's speed next to the M4 Pro behind the estimates, and
                                               what indexing has measured here (costs.json in the index folder);
@@ -74,7 +77,7 @@ struct Arguments {
     var flags: Set<String> = []
     static let valued: Set<String> = ["--index", "--limit", "--kind", "-n", "--zgate", "--word-weight", "--new-limit",
                                       "--linger", "--shot-tokens", "--code-stretch", "--encoder-idle", "--to",
-                                      "--memory-limit", "--time-limit", "--tries", "--when-quiet", "--max-tokens"]
+                                      "--memory-limit", "--time-limit", "--tries", "--when-quiet", "--max-tokens", "--vectors", "--repeats"]
     static let repeated: Set<String> = ["--exclude", "--exclude-ext", "--code-root", "--code-exclude"]
 
     init(_ raw: ArraySlice<String>) throws {
@@ -636,6 +639,164 @@ func modelSpeed(_ args: Arguments) throws {
         .map { String(format: "%@ ×%.1f", $0.key, $0.value) }.joined(separator: " · "))
 }
 
+
+// MARK: Bench
+
+func percentile(_ values: [Double], _ fraction: Double) -> Double {
+    guard !values.isEmpty else { return 0 }
+    let sorted = values.sorted()
+    let index = min(sorted.count - 1, max(0, Int((Double(sorted.count - 1) * fraction).rounded())))
+    return sorted[index]
+}
+
+func benchmarkVector(_ seed: Int) -> [Float] {
+    var vector = (0..<VectorFormat.dimension).map { index -> Float in
+        sin(Float(index + 1) * Float(seed % 97 + 3) * 0.017) + cos(Float(index + 5) * Float(seed % 31 + 2) * 0.011)
+    }
+    let norm = sqrt(vector.reduce(0) { $0 + $1 * $1 })
+    guard norm > 0 else { return vector }
+    for index in vector.indices { vector[index] /= norm }
+    return vector
+}
+
+func timed(_ work: () throws -> Void) rethrows -> Double {
+    let started = Date()
+    try work()
+    return Date().timeIntervalSince(started)
+}
+
+/// `digup bench`: a reproducible local baseline for the optimization work. The synthetic index uses ten vectors per
+/// document; `--vectors 100000` is the large-store case from the optimization plan, while smaller values are useful
+/// for smoke runs. Nothing is sent anywhere; the benchmark index is temporary and deleted afterwards.
+func bench(_ args: Arguments) throws {
+    let vectorCount = max(10, args.values["--vectors"].flatMap(Int.init) ?? 100_000)
+    let repeats = max(1, args.values["--repeats"].flatMap(Int.init) ?? 20)
+    var result: [String: Any] = ["event": "bench", "vectors": vectorCount, "repeats": repeats]
+
+    if let folder = args.positional.first {
+        let url = Arguments.folderURL(folder)
+        guard Arguments.isFolder(url), Arguments.isReadable(url) else { throw CLIError("can't read folder: \(folder)") }
+        var candidates = 0
+        let seconds = timed {
+            candidates = Crawler.crawl([url], options: args.options).candidates.count
+        }
+        result["crawl"] = ["folder": url.path, "seconds": seconds, "candidates": candidates,
+                           "candidates_per_second": seconds > 0 ? Double(candidates) / seconds : 0]
+    }
+
+    let benchFolder = FileManager.default.temporaryDirectory.appendingPathComponent("digup-bench-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: benchFolder) }
+    try FileManager.default.createDirectory(at: benchFolder, withIntermediateDirectories: true)
+    let files = max(1, (vectorCount + 9) / 10)
+    let bases = (0..<16).map(benchmarkVector)
+    let writeSeconds = try timed {
+        do {
+            let writing = try IndexStore(directory: benchFolder)
+            try writing.db.transaction {
+                for fileIndex in 0..<files {
+                    try writing.db.run("INSERT INTO files(path, kind, size, mtime, inode, device, state) VALUES(?, 'doc', 1024, ?, ?, 1, 'done')",
+                                       [.text(benchFolder.appendingPathComponent("bench-\(fileIndex).txt").path),
+                                        .double(1_700_000_000), .int(Int64(fileIndex + 1))])
+                    let id = writing.db.lastInsertID
+                    let segments = min(10, vectorCount - fileIndex * 10)
+                    for segment in 0..<segments {
+                        let text = segment == 0 ? "benchmark alpha searchable hybrid text \(fileIndex)" : nil
+                        try writing.addSegment(file: id, kind: .chunk, modality: .text, loc: Double(segment), excerpt: text,
+                                               text: text, vector: bases[(fileIndex + segment) % bases.count])
+                    }
+                }
+            }
+        }   // closed before the cold load below
+    }
+    let store = try IndexStore(directory: benchFolder)
+    result["db_write"] = ["seconds": writeSeconds, "vectors": vectorCount,
+                          "vectors_per_second": writeSeconds > 0 ? Double(vectorCount) / writeSeconds : 0]
+
+    let coldSearcher = try Searcher(store: store, loadVectors: false)
+    let coldLoad = try timed { try coldSearcher.reload() }
+    let hotLoad = try timed {
+        coldSearcher.releaseVectors()
+        try coldSearcher.reload()
+    }
+    result["vector_load"] = ["cold_seconds": coldLoad, "hot_seconds": hotLoad]
+
+    var vectorTimes: [Double] = [], hybridTimes: [Double] = []
+    for index in 0..<repeats {
+        let query = bases[index % bases.count]
+        vectorTimes.append(try timed { _ = try coldSearcher.search(" ", queryVector: query, limit: 20) })
+        hybridTimes.append(try timed {
+            _ = try coldSearcher.search("benchmark alpha searchable", queryVector: query, limit: 20)
+        })
+    }
+    func timings(_ values: [Double]) -> [String: Any] {
+        ["p50_ms": percentile(values, 0.50) * 1000, "p99_ms": percentile(values, 0.99) * 1000,
+         "min_ms": (values.min() ?? 0) * 1000, "repeats": values.count]
+    }
+    result["vector_search"] = timings(vectorTimes)
+    result["hybrid_search"] = timings(hybridTimes)
+
+    let sourceRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    let sample = sourceRoot.appendingPathComponent("Tests/DigUpKitTests/Pictures/ocr-sample.png")
+    if FileManager.default.fileExists(atPath: sample.path), let measured = OCRBenchmark.measure(url: sample) {
+        result["ocr"] = ["batch_seconds": measured.seconds, "images": measured.images,
+                         "images_per_second": measured.seconds > 0 ? Double(measured.images) / measured.seconds : 0,
+                         "characters": measured.characters]
+    } else {
+        result["ocr"] = ["skipped": OCRBenchmark.isAvailable ? "benchmark sample not found" : "OCR helper not available"]
+    }
+
+    if args.flags.contains("--skip-model") {
+        result["embedding"] = ["skipped": "--skip-model"]
+    } else {
+        do {
+            let model = try makeEmbedder(textOnly: false, log: benchFolder.appendingPathComponent("bench-worker.log"))
+            let measured = try ModelSpeed.measure(model, tries: args.values["--tries"].flatMap(Int.init) ?? 2)
+            model.close()
+            result["embedding"] = measured.times.fields.mapValues { $0 }
+        } catch {
+            result["embedding"] = ["skipped": "model unavailable or failed: \(error)"]
+        }
+    }
+
+    if args.flags.contains("--json") {
+        emit(result)
+        return
+    }
+    if let crawl = result["crawl"] as? [String: Any] {
+        print(String(format: "crawl: %.3f s, %@ candidates", crawl["seconds"] as? Double ?? 0,
+                     number(crawl["candidates"] as? Int ?? 0)))
+    }
+    if let write = result["db_write"] as? [String: Any] {
+        print(String(format: "db write: %.3f s, %.0f vectors/s", write["seconds"] as? Double ?? 0,
+                     write["vectors_per_second"] as? Double ?? 0))
+    }
+    if let load = result["vector_load"] as? [String: Any] {
+        print(String(format: "vector load: cold %.3f s, hot %.3f s", load["cold_seconds"] as? Double ?? 0,
+                     load["hot_seconds"] as? Double ?? 0))
+    }
+    for (name, key) in [("vector search", "vector_search"), ("hybrid search", "hybrid_search")] {
+        if let times = result[key] as? [String: Any] {
+            print(String(format: "%@: P50 %.2f ms, P99 %.2f ms", name,
+                         times["p50_ms"] as? Double ?? 0, times["p99_ms"] as? Double ?? 0))
+        }
+    }
+    if let ocr = result["ocr"] as? [String: Any] {
+        if let seconds = ocr["batch_seconds"] as? Double {
+            print(String(format: "ocr: %.3f s for %d images (%.1f images/s)", seconds,
+                         ocr["images"] as? Int ?? 0, ocr["images_per_second"] as? Double ?? 0))
+        } else if let skipped = ocr["skipped"] as? String { print("ocr: skipped (\(skipped))") }
+    }
+    if let embedding = result["embedding"] as? [String: Any] {
+        if let skipped = embedding["skipped"] as? String {
+            print("embedding: skipped (\(skipped))")
+        } else {
+            print("embedding: " + embedding.sorted { $0.key < $1.key }
+                .map { String(format: "%@ %.3f s", $0.key, $0.value as? Double ?? 0) }.joined(separator: " · "))
+        }
+    }
+}
+
 // MARK: Eval
 
 struct EvalFile: Decodable {
@@ -762,6 +923,7 @@ do {
     case "search": try search(args)
     case "similar": try similar(args)
     case "status": try status(args)
+    case "bench": try bench(args)
     case "speed": try speed(args)
     case "eval": try evaluate(args)
     case "ask": try ask(args)

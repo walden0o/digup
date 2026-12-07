@@ -5,6 +5,26 @@
 // the model folder.
 import Foundation
 
+/// The developer benchmark's narrow view of OCR, keeping the engine itself internal to DigUpKit.
+public enum OCRBenchmark {
+    public static var isAvailable: Bool { OCR.isAvailable }
+
+    /// Best seconds for one batch after a warm-up batch, and how many images/characters that batch read.
+    public static func measure(url: URL, batch: Int = 8, tries: Int = 2) -> (seconds: Double, images: Int, characters: Int)? {
+        guard OCR.isAvailable, batch > 0, tries > 0 else { return nil }
+        let urls = Array(repeating: url, count: batch)
+        _ = OCR.texts(ofImagesAt: urls)   // resident helper startup and model load don't count
+        var best = Double.infinity, characters = 0
+        for _ in 0..<tries {
+            let started = Date()
+            let texts = OCR.texts(ofImagesAt: urls)
+            best = min(best, Date().timeIntervalSince(started))
+            characters = texts.reduce(0) { $0 + $1.count }
+        }
+        return (best, batch, characters)
+    }
+}
+
 extension OCR {
     struct Installation {
         let executable: String

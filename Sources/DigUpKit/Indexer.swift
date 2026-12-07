@@ -15,7 +15,7 @@ public enum IndexerError: Error, CustomStringConvertible {
 /// Keeps the index in step with the chosen folders, then extracts and embeds whatever is pending.
 ///
 /// Model work goes to an `Embedder` (made on first use, freed by `closeWorker`). Extraction (ImageIO, OCR, PDFKit,
-/// AVFoundation) runs on a second thread one batch ahead, so reading files and embedding them overlap (see `run`).
+/// AVFoundation) runs a few batches ahead on worker threads, so reading files and embedding them overlap (see `run`).
 public final class Indexer {
     public struct SyncSummary: Sendable {
         public var added = 0, changed = 0, moved = 0, removed = 0, unchanged = 0
@@ -220,15 +220,27 @@ public final class Indexer {
     /// Runs `jobs` in order until `shouldStop` (asked between jobs), passing each one's results to `committed` (with
     /// its place in `jobs`). Jobs that `skip` turns down when their turn comes are left out.
     ///
-    /// Two stages overlap: while the model embeds one job, the next one is read and decoded on another thread
+    /// Two stages overlap: while the model embeds one job, the next few are read and decoded on worker threads
     /// (images scaled, screenshots OCR'd, PDF pages rendered, audio and video decoded). OCR alone is a few tenths of a second per screenshot in its helper process, about as long as embedding it.
     private func process(_ jobs: [Job], shouldStop: () -> Bool,
                          committed: (Int, Job, [(String, String?)], Double) -> Void,
                          skip: (Job) -> Bool = { _ in false }) throws {
-        var ahead: PendingBatch?
+        // Extraction is disk and codec work, which one preparer leaves idle whenever a codec or OCR waits. Keep a few
+        // batches decoding at once, but commit them strictly in indexing order: the model and SQLite stay serial.
+        let depth = min(4, max(2, ProcessInfo.processInfo.activeProcessorCount / 2))
+        var ahead: [Int: PendingBatch] = [:]
+        var next = 0
+        func prepareAhead(upTo index: Int) {
+            while next < jobs.count, next < index + depth {
+                ahead[next] = prepare(jobs[next])
+                next += 1
+            }
+        }
         defer {
-            // A job prepared for a run that stopped early: throw its files away.
-            if let ahead { try? FileManager.default.removeItem(at: ahead.wait().folder) }
+            // Jobs prepared for a run that stopped early: throw their files away.
+            for pending in ahead.values {
+                try? FileManager.default.removeItem(at: pending.wait().folder)
+            }
             if let costsFolder, !measured.tallies.isEmpty {
                 MeasuredCosts.merge(measured, into: costsFolder)
                 measured = MeasuredCosts()
@@ -236,9 +248,11 @@ public final class Indexer {
         }
         for (index, job) in jobs.enumerated() {
             guard !shouldStop() else { break }
+            prepareAhead(upTo: index)
+            guard let pending = ahead.removeValue(forKey: index) else { continue }
             let started = Date()
-            let prepared = (ahead ?? prepare(job)).wait()
-            ahead = index + 1 < jobs.count ? prepare(jobs[index + 1]) : nil
+            let prepared = pending.wait()
+            prepareAhead(upTo: index + 1)
             defer { try? FileManager.default.removeItem(at: prepared.folder) }
             guard !skip(job) else { continue }
             // The helper's and the CLI's main thread has no run loop to drain what Foundation autoreleases while a job
@@ -377,19 +391,25 @@ public final class Indexer {
         }
     }
 
-    private let preparing = DispatchQueue(label: "DigUp.prepare", qos: .utility)
+    private let preparing = DispatchQueue(label: "DigUp.prepare", qos: .utility, attributes: .concurrent)
     private var jobsPrepared = 0   // names the scratch folders
 
     /// The file being read (extracted) right now, and since when: for a watchdog. Apple's frameworks have run away on
     /// some files (PDF text extraction growing by gigabytes a minute, never returning), and nothing stops them from
-    /// outside but ending the process, so it has to know which file that was. One value for the whole process, since
-    /// files are read one at a time.
-    public static var nowReading: (path: String, since: Date)? { readingLock.withLock { reading } }
-    nonisolated(unsafe) private static var reading: (path: String, since: Date)?
+    /// outside but ending the process, so it has to know which file that was. Several files can be in flight now;
+    /// the watchdog watches the oldest one, so a finished read can't reset a runaway file's clock.
+    public static var nowReading: (path: String, since: Date)? {
+        readingLock.withLock { reading.min { $0.value < $1.value }.map { (path: $0.key, since: $0.value) } }
+    }
+    nonisolated(unsafe) private static var reading: [String: Date] = [:]
     private static let readingLock = NSLock()
 
     private static func startReading(_ path: String) {
-        readingLock.withLock { reading = (path, Date()) }
+        readingLock.withLock { reading[path] = Date() }
+    }
+
+    private static func stopReading(_ path: String) {
+        readingLock.withLock { reading[path] = nil }
     }
 
     private func prepare(_ job: Job) -> PendingBatch {
@@ -406,8 +426,9 @@ public final class Indexer {
         let batch = job.files
         var prepared = Prepared(batch: batch, step: job.step, folder: folder)
         let url = URL(fileURLWithPath: batch[0].path)
-        startReading(batch[0].path)
-        defer { readingLock.withLock { reading = nil } }
+        let watchesWholeFile = batch[0].kind != .image && batch[0].kind != .screenshot
+        if watchesWholeFile { startReading(batch[0].path) }
+        defer { if watchesWholeFile { stopReading(batch[0].path) } }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             switch batch[0].kind {
@@ -417,6 +438,7 @@ public final class Indexer {
                 for (slot, file) in batch.enumerated() {
                     let url = URL(fileURLWithPath: file.path)
                     startReading(file.path)
+                    defer { stopReading(file.path) }
                     do {
                         let image = try ImageExtractor.prepare(url, maxPixel: screenshot ? 1536 : 1024,
                                                                minSide: options.minImageSide, to: folder,
@@ -434,8 +456,10 @@ public final class Indexer {
                     // One request per screenshot through the same resident helper. The batch files differ, unlike PDF
                     // pages: the watchdog has to keep attributing a runaway read to the screenshot being recognized.
                     for index in ready.indices {
-                        startReading(batch[ready[index].slot].path)
+                        let path = batch[ready[index].slot].path
+                        startReading(path)
                         let read = OCR.texts(ofImagesAt: [URL(fileURLWithPath: ready[index].image.path)])
+                        stopReading(path)
                         ready[index].ocr = read.first ?? ""
                     }
                 }

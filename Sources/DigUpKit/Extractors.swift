@@ -30,7 +30,8 @@ enum ImageExtractor {
     }
 }
 
-/// Text recognition in screenshots and scan pages, for keyword search only: local RapidOCR/PP-OCRv6 on every platform.
+/// Text recognition in screenshots and scan pages: local RapidOCR/PP-OCRv6 on every platform. Screenshot text can
+/// also carry a semantic vector in its own OCR modality (`Indexer`); scan pages keep their picture/text-layer meaning.
 enum OCR {}
 
 /// PDF pages as text, or as pictures when they have little text (scans, slides): PDFKit on macOS, PDFium elsewhere.

@@ -570,6 +570,16 @@ public final class Indexer {
         let worker = try fullWorker()
         let vectors = try worker.embedImages(ready.map(\.image.path),
                                              budget: screenshot ? options.screenshotBudget : options.photoBudget)
+        // OCR of a few words is noise; at a sentence or more it becomes useful semantic evidence of what was on
+        // screen. It is embedded as text but stored in the separate OCR modality, so its scores are calibrated away
+        // from ordinary documents instead of inheriting their scale.
+        let semanticOCR = ready.indices.filter { ready[$0].ocr.count >= 12 }
+        let ocrVectors = semanticOCR.isEmpty ? [] : try worker.embedTexts(semanticOCR.map { position in
+            let file = batch[ready[position].slot]
+            let title = URL(fileURLWithPath: file.path).deletingPathExtension().lastPathComponent
+            return Prompts.document(title: title, text: String(ready[position].ocr.prefix(4000)))
+        })
+        let ocrVector = Dictionary(uniqueKeysWithValues: zip(semanticOCR, ocrVectors))
         try store.db.transaction {
             for (position, item) in ready.enumerated() {
                 let file = batch[item.slot]
@@ -579,11 +589,9 @@ public final class Indexer {
                     continue
                 }
                 try store.addSegment(file: file.id, kind: .image, modality: .image, vector: vector)
-                // The words on screen are for keyword search: codes, names and errors typed exactly. Meaning comes from
-                // the picture alone; a vector of the words made screenshots outrank better matches (2026-10-08).
                 if !item.ocr.isEmpty {
-                    try store.addSegment(file: file.id, kind: .ocr, modality: .text, excerpt: excerpt(item.ocr),
-                                         text: item.ocr)
+                    try store.addSegment(file: file.id, kind: .ocr, modality: .ocr, excerpt: excerpt(item.ocr),
+                                         text: item.ocr, vector: ocrVector[position])
                 }
                 var info = ["width": "\(item.image.width)", "height": "\(item.image.height)"]
                 if let taken = item.image.taken { info["taken"] = taken }

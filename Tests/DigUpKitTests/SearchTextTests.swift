@@ -379,8 +379,9 @@ import Testing
         #expect(try searcher.search("المكتبة", queryVector: nil).map(\.path) == ["/d/notes.txt"])
         // rent.pdf is read again as a picture (schema 2); cjk.txt is read again for its vector (schema 6: its prose
         // never counted before, written as it is without spaces between words). Schema 10 rechunks documents, so
-        // notes.txt is pending too; its old chunks stay searchable until that pass commits.
-        #expect(Set(try store.pending(limit: nil).map(\.path)) == ["/d/rent.pdf", "/d/cjk.txt", "/d/notes.txt"])
+        // notes.txt is pending too; schema 11 re-embeds the screenshot's OCR as its own modality. Their old rows
+        // stay searchable until those passes commit.
+        #expect(Set(try store.pending(limit: nil).map(\.path)) == ["/d/rent.pdf", "/d/cjk.txt", "/d/notes.txt", "/d/shot.png"])
         // Schema 3: the screenshot's words are for keyword search only.
         var vectors = -1
         try store.db.query("SELECT COUNT(vec) FROM segments WHERE kind = 'ocr'") { vectors = Int($0.int(0)) }

@@ -59,6 +59,39 @@ import ImageIO
         })
     }
 
+
+    @Test func screenshotOCRGetsSemanticVectorInItsOwnModality() throws {
+        guard OCR.isAvailable else {
+            #expect(ProcessInfo.processInfo.environment["CI"] == nil)
+            return
+        }
+        let shots = folder.appendingPathComponent("shots")
+        try FileManager.default.createDirectory(at: shots, withIntermediateDirectories: true)
+        let shot = shots.appendingPathComponent("Screenshot 2026-01-01 at 1.00.00.png")
+        try FileManager.default.copyItem(at: Self.pictures.appendingPathComponent("ocr-sample.png"), to: shot)
+        let store = try IndexStore(directory: folder.appendingPathComponent("index"))
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        _ = try indexer.sync([shots])
+        #expect(try indexer.run()["done"] == 1)
+
+        var rows: [(kind: String, modality: String, vector: Bool)] = []
+        try store.db.query("SELECT kind, modality, vec IS NOT NULL FROM segments WHERE kind != 'name' ORDER BY id") {
+            rows.append(($0.text(0) ?? "", $0.text(1) ?? "", $0.int(2) != 0))
+        }
+        #expect(rows.count == 2)
+        #expect(rows.contains { $0.kind == "image" && $0.modality == "image" && $0.vector })
+        #expect(rows.contains { $0.kind == "ocr" && $0.modality == "ocr" && $0.vector })
+        #expect(embedder.embeddedTexts.count == 1)
+        #expect(embedder.embeddedTexts[0].hasPrefix("title: Screenshot 2026-01-01 at 1.00.00 | text:"))
+
+        let searcher = try Searcher(store: store)
+        let query = FakeEmbedder.vector(for: embedder.embeddedTexts[0])
+        let hits = try searcher.search("invoice error", queryVector: query, limit: 1)
+        #expect(hits.first?.path == shot.path)
+        #expect(hits.first?.segment == .ocr)   // late fusion: the better calibrated OCR vector represents the screenshot
+    }
+
     @Test(arguments: ["pattern-o6.jpg", "pattern-o6.heic", "pattern-o6.webp"])
     func smallPicturesAreSkipped(_ name: String) {
         #expect(throws: ExtractError.self) {

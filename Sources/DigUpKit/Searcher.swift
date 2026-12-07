@@ -176,7 +176,9 @@ public final class Searcher {
         let fileKind = self.fileKind
         let allowed = { (file: Int64) -> Bool in kinds == nil || fileKind[file].map { kinds!.contains($0) } ?? false }
 
-        // Meaning: score every vector on this query's scale (`meaning`), keep each file's best segment.
+        // Meaning: score every vector on this query's scale (`meaning`), keep each file's best segment. For a
+        // screenshot this is also the late fusion of its picture and OCR vectors: calibrated separately by modality,
+        // then the better one represents the file.
         var best: [Int64: (z: Double, cosine: Double, row: Int)] = [:]
         if let query = queryVector, query.count == Vectors.dimension, !rowFile.isEmpty {
             let scores = score(query)

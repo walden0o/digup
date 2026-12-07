@@ -69,9 +69,14 @@ import Testing
         first.add("docChunk.first", units: 30, seconds: 3)   // 0.1 s a chunk before the model
         MeasuredCosts.merge(first, into: place)
         var second = MeasuredCosts()
-        second.add("docChunk.second", units: 30, seconds: 12)   // 0.4 s a chunk in the model
+        second.add("docChunk.second", units: 15, seconds: 6)   // half the chunks need phase two, 0.4 s each
         MeasuredCosts.merge(second, into: place)
-        #expect(MeasuredCosts.load(from: place).costs.docChunk == 0.5)
+        #expect(abs(MeasuredCosts.load(from: place).costs.docChunk - 0.3) < 1e-12)
+
+        // If nothing needed phase two, the measured first-phase cost still counts on its own.
+        var firstOnly = MeasuredCosts()
+        firstOnly.add("docChunk.first", units: 30, seconds: 3)
+        #expect(firstOnly.costs.docChunk == 0.1)
 
         // A complete inline measurement from before two-phase indexing still works on its own.
         var inline = MeasuredCosts()

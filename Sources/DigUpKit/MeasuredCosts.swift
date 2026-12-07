@@ -56,7 +56,9 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
         guard units > 0, seconds > 0 else { return }
         var tally = tallies[name, default: Tally()]
         let base = Self.baseCostName(name)
-        if tally.units > 10 * (Self.enough[base] ?? 20) {
+        // Phase pairs are cumulative: aging one side without the other would distort the share of units that need
+        // phase two. Device/model moves clear all tallies (`setSpeed`), so they don't need the same recency discount.
+        if base == name, tally.units > 10 * (Self.enough[base] ?? 20) {
             tally.seconds /= 2
             tally.units /= 2
         }
@@ -85,15 +87,24 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
         Self.enough[Self.baseCostName(name)] ?? 20
     }
 
-    private func measurement(for name: String) -> (rate: Double, seconds: Double)? {
+    private func measurement(for name: String) -> (rate: Double, seconds: Double, units: Double)? {
         guard let tally = tallies[name], tally.units >= enoughUnits(for: name), tally.units > 0, tally.seconds > 0
         else { return nil }
-        return (tally.seconds / tally.units, tally.seconds)
+        return (tally.seconds / tally.units, tally.seconds, tally.units)
     }
 
-    private func measuredCost(for name: String) -> (rate: Double, seconds: Double)? {
-        if let first = measurement(for: name + ".first"), let second = measurement(for: name + ".second") {
-            return (first.rate + second.rate, first.seconds + second.seconds)
+    private func measuredCost(for name: String) -> (rate: Double, seconds: Double, units: Double)? {
+        if let first = measurement(for: name + ".first") {
+            // Phase one is measured over every page/stretch/screenshot; phase two only over the rows that needed a
+            // deferred vector. Scale its per-vector rate by that share: a scan-only PDF page or a screenshot with no
+            // OCR text must not be charged a text vector it never gets. With no second-phase rows at all, phase one
+            // is still the best measured cost rather than nothing.
+            guard let second = tallies[name + ".second"], second.units > 0, second.seconds > 0 else {
+                return (first.rate, first.seconds, first.units)
+            }
+            let share = min(1, second.units / first.units)
+            let secondRate = second.seconds / second.units * share
+            return (first.rate + secondRate, first.seconds + second.seconds, first.units)
         }
         return measurement(for: name)
     }

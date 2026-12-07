@@ -146,7 +146,7 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
                   let vectorShare = vectorShares[name], vectorShare.units > 0 else {
                 return (first.rate, first.seconds, first.units)
             }
-            let share = min(1, vectorShare.vectors / vectorShare.units)
+            let share = vectorShare.vectors / vectorShare.units
             let secondRate = second.seconds / second.units * share
             return (first.rate + secondRate, first.seconds + second.seconds, first.units)
         }

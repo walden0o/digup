@@ -117,6 +117,9 @@ import Testing
         try store.queueVector(segment: segment, file: file, modality: .text, prompt: "old harbor", immediate: false)
         let oldJob = try #require(store.vectorJobs(limit: 1).first)
 
+        // A missing-file skip is tied to this exact queue token too, not just to the reusable rowid.
+        try store.markVectorJobMissing(segment: oldJob.segment, token: oldJob.token)
+
         // A concurrent reindex can delete the queued row and SQLite can reuse the same rowid for the replacement.
         try store.deleteSegments(of: file, keepingName: true)
         let replacement = try store.addSegment(file: file, kind: .chunk, modality: .text, loc: 1, text: "new harbor")
@@ -126,6 +129,7 @@ import Testing
         try store.applyVector(segment: oldJob.segment, token: oldJob.token, vector: [1], modality: oldJob.modality)
         #expect(try store.counts().vectors == 0)   // the replacement did not take the old vector
         #expect(try store.vectorQueueCount() == 1)   // and its own job is still there
+        #expect(try store.vectorJobs(limit: 1).count == 1)   // the old missing-file skip does not hide it
 
         let newJob = try #require(store.vectorJobs(limit: 1).first)
         try store.applyVector(segment: newJob.segment, token: newJob.token, vector: [1], modality: newJob.modality)
@@ -143,6 +147,176 @@ import Testing
         #expect(try store.vectorQueueCount() == 0)
     }
 
+    @Test func deferredImageVectorsCatchUpFromTheOriginalFile() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let picture = files.appendingPathComponent("blank-300.png")
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Pictures")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("blank-300.png"), to: picture)
+        let store = try store("image-index")
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try store.counts().vectors == 0)
+        #expect(embedder.texts == 0)
+
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 1)
+        var row: (kind: String, modality: String)?
+        try store.db.query("SELECT kind, modality FROM segments WHERE kind != 'name'") {
+            row = ($0.text(0) ?? "", $0.text(1) ?? "")
+        }
+        #expect(row?.kind == "image")
+        #expect(row?.modality == "image")
+    }
+
+    @Test func aMissingDeferredImageKeepsItsVectorJobForTheNextHelper() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let picture = files.appendingPathComponent("blank-300.png")
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Pictures")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("blank-300.png"), to: picture)
+        let store = try store("missing-image-index")
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 1)
+        _ = try document(text: "The harbor ledger mentions quokkaafter.")
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 2)
+
+        // Move it aside and back: the same unchanged file stands in for a removable drive going away and returning.
+        let aside = files.appendingPathComponent("blank-300-aside.png")
+        try FileManager.default.moveItem(at: picture, to: aside)
+        // Even with one-job batches, the missing picture is skipped inside this helper and the document behind it is embedded.
+        #expect(try indexer.finishQueuedVectors(batch: 1) == 1)
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try indexer.missingVectorJobs() == 1)
+        #expect(try store.counts().vectors == 1)
+        #expect(try indexer.finishQueuedVectors(batch: 1) == 0)   // no spin on the row still missing here
+        var state: String?
+        try store.db.query("SELECT state FROM files WHERE path LIKE '%blank-300.png'") { state = $0.text(0) }
+        #expect(state == "done")
+
+        try FileManager.default.moveItem(at: aside, to: picture)
+        _ = try indexer.sync([files])   // a sync is the helper's signal that missing files may be back
+        #expect(try indexer.finishQueuedVectors(batch: 1) == 1)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 2)
+    }
+
+    @Test func aPassWithOnlyMissingImagesDoesNotStartTheModel() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let picture = files.appendingPathComponent("blank-300.png")
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Pictures")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("blank-300.png"), to: picture)
+        let store = try store("missing-only-index")
+        let embedder = FakeEmbedder()
+        var starts = 0
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: {
+            starts += 1
+            return embedder
+        })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(starts == 0)
+
+        try FileManager.default.removeItem(at: picture)
+        #expect(try indexer.finishQueuedVectors() == 0)
+        #expect(starts == 0)
+        #expect(try store.vectorQueueCount() == 1)
+    }
+
+    @Test func modelStartupFailureKeepsTheImageVectorJob() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let picture = files.appendingPathComponent("blank-300.png")
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Pictures")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("blank-300.png"), to: picture)
+        let store = try store("startup-failure-index")
+        var attempts = 0
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: {
+            attempts += 1
+            throw WorkerError.failed("missing model")
+        })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+
+        #expect(throws: WorkerError.self) { try indexer.finishQueuedVectors() }
+        #expect(attempts == 1)
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try store.counts().vectors == 0)
+    }
+
+    @Test func aFailedDeferredImageDoesNotBlockTheRestOfTheVectorQueue() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Pictures")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("blank-300.png"),
+                                         to: files.appendingPathComponent("blank-300.png"))
+        _ = try document(text: "The harbor ledger mentions quokkafollower.")
+        let store = try store("image-failure-index")
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 2)
+        #expect(try indexer.run() == ["done": 2])
+        #expect(try store.vectorQueueCount() == 2)
+
+        embedder.imageError = "the encoder failed: test image failure"
+        #expect(try indexer.finishQueuedVectors() == 2)
+        #expect(try store.vectorQueueCount() == 0)
+        // The document behind the failed picture still received its text vector.
+        #expect(try store.counts().vectors == 1)
+        var states: [String: String] = [:]
+        try store.db.query("SELECT path, state FROM files") { states[$0.text(0) ?? ""] = $0.text(1) ?? "" }
+        #expect(states[files.appendingPathComponent("blank-300.png").path] == "failed")
+        #expect(states[files.appendingPathComponent("notes.txt").path] == "done")
+        var detail: String?
+        try store.db.query("SELECT detail FROM files WHERE state = 'failed'") { detail = $0.text(0) }
+        #expect(detail == "the encoder failed: test image failure")
+        var imageRows = 0
+        try store.db.query("SELECT COUNT(*) FROM segments WHERE kind = 'image'") { imageRows = Int($0.int(0)) }
+        #expect(imageRows == 0)
+    }
+
+    @Test func schemaTwelveTextJobsKeepTheirMeaning() throws {
+        let directory = folder.appendingPathComponent("migration-twelve-index")
+        var store: IndexStore? = try IndexStore(directory: directory)
+        let file = try store!.insert(Candidate(path: "/notes.txt", kind: .doc, size: 10, mtime: 1, inode: 1, device: 1))
+        let segment = try store!.addSegment(file: file, kind: .chunk, modality: .text, loc: 1, text: "harbor notes")
+        try store!.db.execute("""
+            DROP TABLE vector_queue;
+            CREATE TABLE vector_queue(
+                segment INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+                file INTEGER NOT NULL,
+                modality TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                token TEXT NOT NULL,
+                immediate INTEGER NOT NULL,
+                queued_at REAL NOT NULL
+            );
+            CREATE INDEX vector_queue_file ON vector_queue(file);
+            INSERT INTO vector_queue(segment, file, modality, prompt, token, immediate, queued_at)
+            VALUES(\(segment), \(file), 'text', 'harbor notes', 'old-token', 0, 1);
+            PRAGMA user_version = 12;
+            """)
+        store = nil
+
+        let migrated = try IndexStore(directory: directory)
+        let job = try #require(migrated.vectorJobs(limit: 1).first)
+        #expect(job.input == .text)
+        #expect(job.prompt == "harbor notes")
+        var version: Int64 = 0
+        try migrated.db.query("PRAGMA user_version") { version = $0.int(0) }
+        #expect(version == 13)
+    }
+
     @Test func schemaElevenGainsTheVectorQueueWithoutReindexing() throws {
         let directory = folder.appendingPathComponent("migration-index")
         var store: IndexStore? = try IndexStore(directory: directory)
@@ -154,7 +328,7 @@ import Testing
         let migrated = try IndexStore(directory: directory)
         var version: Int64 = 0
         try migrated.db.query("PRAGMA user_version") { version = $0.int(0) }
-        #expect(version == 12)
+        #expect(version == 13)
         #expect(try migrated.vectorQueueCount() == 0)
         var state: String?
         try migrated.db.query("SELECT state FROM files WHERE id = ?", [.int(file)]) { state = $0.text(0) }

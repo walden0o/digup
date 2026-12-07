@@ -84,6 +84,16 @@ import Testing
         shareOnly.addVectorShare("screenshot", units: 8, vectors: 0)
         #expect(shareOnly.hasMeasurements)
 
+        // A screenshot can leave two phase-two jobs (its picture and its OCR text), so shares are not capped at one.
+        var twoVectors = MeasuredCosts()
+        twoVectors.add("screenshot.first", units: 20, seconds: 2)
+        twoVectors.addVectorShare("screenshot", units: 20, vectors: 40)
+        MeasuredCosts.merge(twoVectors, into: place)
+        var secondPass = MeasuredCosts()
+        secondPass.add("screenshot.second", units: 40, seconds: 16)
+        MeasuredCosts.merge(secondPass, into: place)
+        #expect(abs(MeasuredCosts.load(from: place).costs.screenshot - 0.9) < 1e-12)
+
         // A complete inline measurement from before two-phase indexing still works on its own.
         var inline = MeasuredCosts()
         inline.add("docChunk", units: 30, seconds: 15)

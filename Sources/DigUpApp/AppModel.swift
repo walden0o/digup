@@ -147,7 +147,7 @@ final class AppModel {
         }
         if status.vectorQueue > 0 {
             return "Meaning search is catching up: \(status.vectorQueue.formatted()) "
-                + "\(status.vectorQueue == 1 ? "chunk is" : "chunks are") waiting"
+                + "\(status.vectorQueue == 1 ? "vector is" : "vectors are") waiting"
         }
         if status.pending > 0 {
             return "\(status.pending.formatted()) \(status.pending == 1 ? "file isn't" : "files aren't") indexed yet"

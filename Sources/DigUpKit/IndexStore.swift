@@ -14,7 +14,13 @@ public struct FileRecord: Sendable {
     public let detail: String?
 }
 
-/// A segment whose text is already searchable but whose meaning vector still has to be embedded.
+/// What the second indexing phase has to embed for a queued segment.
+public enum VectorJobInput: String, Sendable {
+    case text
+    case image
+}
+
+/// A segment whose content is already indexed but whose meaning vector still has to be embedded.
 public struct VectorJob: Sendable {
     public let segment: Int64
     public let file: Int64
@@ -23,6 +29,8 @@ public struct VectorJob: Sendable {
     public let token: String
     public let kind: SegmentKind
     public let fileKind: FileKind
+    public let input: VectorJobInput
+    public let path: String
 }
 
 /// The on-disk index: one SQLite file with files, their segments (with fp16 vectors), and an FTS5 table.
@@ -33,7 +41,7 @@ public struct VectorJob: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 12
+    static let schemaVersion: Int64 = 13
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -85,6 +93,9 @@ public final class IndexStore {
         self.directory = directory
         file = directory.appendingPathComponent(name)
         db = try Database(path: file.path)
+        // Missing removable-drive files are skipped only by this open helper: a new connection (or the next sync)
+        // retries them, while they don't block the rest of this helper's vector queue.
+        try db.execute("CREATE TEMP TABLE IF NOT EXISTS missing_vector_jobs(segment INTEGER PRIMARY KEY, token TEXT NOT NULL)")
         try migrate()
     }
 
@@ -130,6 +141,7 @@ public final class IndexStore {
             if (1...9).contains(version) { try migrateSentenceChunks() }
             if (1...10).contains(version) { try migrateOCRModality() }
             if (1...11).contains(version) { try migrateVectorQueue() }
+            if (1...12).contains(version) { try migrateVectorJobInputs() }
         }
     }
 
@@ -173,6 +185,7 @@ public final class IndexStore {
                 modality TEXT NOT NULL,
                 prompt TEXT NOT NULL,
                 token TEXT NOT NULL,
+                input TEXT NOT NULL DEFAULT 'text',
                 immediate INTEGER NOT NULL,
                 queued_at REAL NOT NULL
             );
@@ -345,6 +358,19 @@ public final class IndexStore {
             CREATE INDEX IF NOT EXISTS vector_queue_file ON vector_queue(file);
             PRAGMA user_version = 12;
             """)
+    }
+
+    /// Schema 12 → 13: text prompts and rendered media need different second-phase inputs. Rows already queued are
+    /// all text, so the default is exactly their existing meaning.
+    private func migrateVectorJobInputs() throws {
+        var hasInput = false
+        try db.query("PRAGMA table_info(vector_queue)") { row in
+            if row.text(1) == "input" { hasInput = true }
+        }
+        if !hasInput {
+            try db.execute("ALTER TABLE vector_queue ADD COLUMN input TEXT NOT NULL DEFAULT 'text'")
+        }
+        try db.execute("PRAGMA user_version = 13")
     }
 
     // MARK: Meta
@@ -637,12 +663,13 @@ public final class IndexStore {
     /// Queues a segment for the second indexing phase. The row references the segment with `ON DELETE CASCADE`:
     /// reindexing or deleting the file before the model gets there removes the stale job too, so a reused SQLite
     /// rowid can never receive a vector embedded for older text.
-    func queueVector(segment: Int64, file: Int64, modality: Modality, prompt: String, immediate: Bool) throws {
+    func queueVector(segment: Int64, file: Int64, modality: Modality, prompt: String, immediate: Bool,
+                     input: VectorJobInput = .text) throws {
         try db.run("""
-            INSERT INTO vector_queue(segment, file, modality, prompt, token, immediate, queued_at)
-            VALUES(?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO vector_queue(segment, file, modality, prompt, token, input, immediate, queued_at)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?)
             """, [.int(segment), .int(file), .text(modality.rawValue), .text(prompt), .text(UUID().uuidString),
-                  .int(immediate ? 1 : 0), .double(Date().timeIntervalSince1970)])
+                  .text(input.rawValue), .int(immediate ? 1 : 0), .double(Date().timeIntervalSince1970)])
     }
 
     /// Deferred vectors in insertion order. The prompts are kept rather than reconstructed so the vector is exactly
@@ -650,15 +677,20 @@ public final class IndexStore {
     func vectorJobs(limit: Int, immediateOnly: Bool = false) throws -> [VectorJob] {
         var jobs: [VectorJob] = []
         try db.query("""
-            SELECT q.segment, q.file, q.modality, q.prompt, q.token, s.kind, f.kind
+            SELECT q.segment, q.file, q.modality, q.prompt, q.token, s.kind, f.kind, q.input, f.path
             FROM vector_queue q JOIN segments s ON s.id = q.segment JOIN files f ON f.id = q.file
-            WHERE ? = 0 OR q.immediate != 0 ORDER BY q.segment LIMIT ?
+            WHERE (? = 0 OR q.immediate != 0)
+              AND NOT EXISTS(SELECT 1 FROM temp.missing_vector_jobs m
+                             WHERE m.segment = q.segment AND m.token = q.token)
+            ORDER BY q.segment LIMIT ?
             """, [.int(immediateOnly ? 1 : 0), .int(Int64(limit))]) { row in
             jobs.append(VectorJob(segment: row.int(0), file: row.int(1),
                                   modality: Modality(rawValue: row.text(2) ?? "") ?? .text,
                                   prompt: row.text(3) ?? "", token: row.text(4) ?? "",
                                   kind: SegmentKind(rawValue: row.text(5) ?? "") ?? .chunk,
-                                  fileKind: FileKind(rawValue: row.text(6) ?? "") ?? .doc))
+                                  fileKind: FileKind(rawValue: row.text(6) ?? "") ?? .doc,
+                                  input: VectorJobInput(rawValue: row.text(7) ?? "") ?? .text,
+                                  path: row.text(8) ?? ""))
         }
         return jobs
     }
@@ -672,6 +704,47 @@ public final class IndexStore {
             WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
             """, [.blob(Vectors.half(vector)), .text(modality.rawValue), .int(segment), .int(segment), .text(token)])
         try db.run("DELETE FROM vector_queue WHERE segment = ? AND token = ?", [.int(segment), .text(token)])
+    }
+
+    /// A deferred media vector that can't be embedded: the queue must not retry it forever. The file becomes failed
+    /// (its name/OCR/keyword rows stay searchable), matching what inline embedding did when its encoder failed.
+    func failVectorJob(_ job: VectorJob, detail: String) throws {
+        try db.transaction {
+            // A stale job (the file was reindexed or deleted while the model worked) must not fail its replacement.
+            try db.run("""
+                UPDATE files SET state = 'failed', detail = ?, indexed_at = ?
+                WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
+                """, [.text(detail), .double(Date().timeIntervalSince1970), .int(job.file), .int(job.segment),
+                      .text(job.token)])
+            try db.run("""
+                DELETE FROM segments
+                WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
+                """, [.int(job.segment), .int(job.segment), .text(job.token)])
+        }
+    }
+
+    /// This queue row's file wasn't there when this helper tried it. The mark is temporary (per connection): it keeps
+    /// the row from blocking later jobs in this helper, but a restart or sync retries it.
+    func markVectorJobMissing(segment: Int64, token: String) throws {
+        try db.run("INSERT OR REPLACE INTO temp.missing_vector_jobs(segment, token) VALUES(?, ?)",
+                   [.int(segment), .text(token)])
+    }
+
+    /// Retry previously missing vector jobs after a sync: the drive may be back, and one failed attempt per sync is
+    /// cheap compared with losing meaning search for everything behind them.
+    func clearMissingVectorJobs() throws {
+        try db.execute("DELETE FROM temp.missing_vector_jobs")
+    }
+
+    /// How many currently queued jobs this helper has already found missing.
+    func missingVectorJobCount(immediateOnly: Bool = false) throws -> Int {
+        var count = 0
+        try db.query("""
+            SELECT COUNT(*) FROM vector_queue q
+            JOIN temp.missing_vector_jobs m ON m.segment = q.segment AND m.token = q.token
+            WHERE ? = 0 OR q.immediate != 0
+            """, [.int(immediateOnly ? 1 : 0)]) { count = Int($0.int(0)) }
+        return count
     }
 
     public func vectorQueueCount(immediateOnly: Bool = false) throws -> Int {

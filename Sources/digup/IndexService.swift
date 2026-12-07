@@ -290,7 +290,9 @@ final class IndexService: @unchecked Sendable {
     /// backfill vectors wait with the rest of the backfill.
     private func vectorQueueCount(_ part: Part) -> Int {
         let immediateOnly = !lock.withLock { backfillAllowed }
-        return (try? part.store.vectorQueueCount(immediateOnly: immediateOnly)) ?? 0
+        let queued = (try? part.store.vectorQueueCount(immediateOnly: immediateOnly)) ?? 0
+        let missing = (try? part.indexer.missingVectorJobs(immediateOnly: immediateOnly)) ?? 0
+        return max(0, queued - missing)
     }
 
     /// Embeds queued second-phase vectors, yielding to sync/stop the same way file indexing does.
@@ -298,7 +300,7 @@ final class IndexService: @unchecked Sendable {
         let started = Date()
         do {
             let immediateOnly = !lock.withLock { backfillAllowed }
-            let total = max(1, (try? part.store.vectorQueueCount(immediateOnly: immediateOnly)) ?? 0)
+            let total = max(1, vectorQueueCount(part))
             let embedded = try part.indexer.finishQueuedVectors(immediateOnly: immediateOnly, shouldStop: { [self] in
                 lock.withLock {
                     stopRequested || (!immediateOnly && !backfillAllowed)

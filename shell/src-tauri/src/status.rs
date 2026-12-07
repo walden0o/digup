@@ -201,7 +201,7 @@ impl Status {
             }
         }
         if self.vector_queue > 0 {
-            return Some(format!("Meaning search is catching up: {} {} waiting", number(self.vector_queue), plural(self.vector_queue, "chunk is", "chunks are")));
+            return Some(format!("Meaning search is catching up: {} {} waiting", number(self.vector_queue), plural(self.vector_queue, "vector is", "vectors are")));
         }
         (self.pending > 0).then(|| {
             format!("{} {} indexed yet", number(self.pending), plural(self.pending, "file isn't", "files aren't"))

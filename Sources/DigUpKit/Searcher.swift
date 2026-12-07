@@ -106,6 +106,52 @@ public final class Searcher {
         vectorSource = try store.meta("vector_source")
     }
 
+    private struct FileDetails {
+        var path = "", kind = FileKind.doc, modified = 0.0, size: Int64 = 0, info: [String: String] = [:]
+    }
+
+    private struct SegmentDetails {
+        var kind = SegmentKind.name
+        var loc: Double?
+        var locEnd: Double?
+        var excerpt: String?
+    }
+
+    /// File rows for one result page in one query. IDs are SQLite rowids already in the index, never query text.
+    private func fileDetails(_ ids: [Int64]) throws -> [Int64: FileDetails] {
+        guard !ids.isEmpty else { return [:] }
+        var out: [Int64: FileDetails] = [:]
+        let list = ids.map(String.init).joined(separator: ",")
+        try store.db.query("SELECT id, path, kind, mtime, size, info FROM files WHERE id IN (\(list))") { row in
+            var details = FileDetails()
+            details.path = row.text(1) ?? ""
+            details.kind = FileKind(rawValue: row.text(2) ?? "") ?? .doc
+            details.modified = row.double(3)
+            details.size = row.int(4)
+            if let json = row.text(5)?.data(using: .utf8) {
+                details.info = (try? JSONSerialization.jsonObject(with: json) as? [String: String]) ?? [:]
+            }
+            out[row.int(0)] = details
+        }
+        return out
+    }
+
+    /// Segment rows for one result page in one query, including keyword segments a hit may borrow its quote from.
+    private func segmentDetails(_ ids: [Int64]) throws -> [Int64: SegmentDetails] {
+        guard !ids.isEmpty else { return [:] }
+        var out: [Int64: SegmentDetails] = [:]
+        let list = ids.map(String.init).joined(separator: ",")
+        try store.db.query("SELECT id, kind, loc, loc_end, excerpt FROM segments WHERE id IN (\(list))") { row in
+            var details = SegmentDetails()
+            details.kind = SegmentKind(rawValue: row.text(1) ?? "") ?? .name
+            details.loc = row.isNull(2) ? nil : row.double(2)
+            details.locEnd = row.isNull(3) ? nil : row.double(3)
+            details.excerpt = row.text(4)
+            out[row.int(0)] = details
+        }
+        return out
+    }
+
     /// How much finding the query's words counts against meaning (`search`). Code's words count for less: they're
     /// everywhere in code ("app", "running", "location"), and a stretch that shares a few of them beat the one that
     /// does what the query says (2026-10-09, the real-code eval of 27 queries over DigUp, Sparkle and llama.cpp: 18 → 20
@@ -177,18 +223,29 @@ public final class Searcher {
             if !words.isEmpty {
                 let files = words.map { String($0.file) }.joined(separator: ",")
                 // Counted, then divided once: adding 1/12 six times comes to just under the half a file needs.
-                var found: [Int64: [Int]] = [:]   // file → patterns of each group it has
-                for (index, group) in groups.enumerated() {
-                    for pattern in group {
-                        try store.db.query("""
-                            SELECT DISTINCT s.file FROM fts JOIN segments s ON s.id = fts.rowid
-                            WHERE fts MATCH ? AND s.file IN (\(files))
-                            """, [.text(pattern)]) {
-                            found[$0.int(0), default: Array(repeating: 0, count: groups.count)][index] += 1
-                        }
+                // All patterns go in one compound statement: a long Chinese question otherwise costs one FTS query
+                // for every pair of characters, before a single result can be assembled.
+                var patternsFlat: [(group: Int, pattern: String)] = []
+                for (group, alternatives) in groups.enumerated() {
+                    for pattern in alternatives { patternsFlat.append((group, pattern)) }
+                }
+                var matched: [Int64: Set<Int>] = [:]   // file → flat patterns it has
+                // SQLite caps compound SELECTs, so very long queries go in batches; a normal question is one statement.
+                for batchStart in stride(from: 0, to: patternsFlat.count, by: 100) {
+                    let batch = Array(patternsFlat[batchStart..<min(batchStart + 100, patternsFlat.count)])
+                    let matches = batch.enumerated().map { index, _ in
+                        "SELECT \(batchStart + index) AS pattern, rowid AS segment FROM fts WHERE fts MATCH ?"
+                    }.joined(separator: " UNION ALL ")
+                    try store.db.query("""
+                        SELECT DISTINCT matches.pattern, s.file FROM (\(matches)) matches
+                        JOIN segments s ON s.id = matches.segment WHERE s.file IN (\(files))
+                        """, batch.map { .text($0.pattern) }) {
+                        matched[$0.int(1), default: []].insert(Int($0.int(0)))
                     }
                 }
-                for (file, counts) in found {
+                for (file, flat) in matched {
+                    var counts = Array(repeating: 0, count: groups.count)
+                    for index in flat { counts[patternsFlat[index].group] += 1 }
                     coverage[file] = zip(counts, groups).map { Double($0) / Double($1.count) }.reduce(0, +)
                         / Double(groups.count)
                 }
@@ -219,10 +276,13 @@ public final class Searcher {
 
         let wordRank = Dictionary(words.enumerated().map { ($0.element.file, ($0.offset + 1, $0.element)) },
                                   uniquingKeysWith: { first, _ in first })
-        var hits: [SearchHit] = []
+        var selected: [(file: Int64, score: Double,
+                        semantic: (z: Double, cosine: Double, row: Int)?,
+                        keyword: (Int, (file: Int64, segment: Int64, snippet: String?))?,
+                        segmentID: Int64, focus: Double?)] = []
         for (file, score) in scored.sorted(by: { $0.value > $1.value || ($0.value == $1.value && $0.key < $1.key) })
             .prefix(limit) {
-            let rank = hits.count
+            let rank = selected.count
             let semantic = best[file]
             let keyword = wordRank[file]
             // Point at the best meaning segment if it stands out; else at the segment the words matched.
@@ -237,42 +297,34 @@ public final class Searcher {
                                                    identifier: rank < 10 ? identifier : nil, query: text, terms: terms,
                                                    wordsHere: keyword?.1.segment == segmentID || identifier != nil)
             }
-            var path = "", kind = FileKind.doc, modified = 0.0, size: Int64 = 0, info: [String: String] = [:]
-            try store.db.query("SELECT path, kind, mtime, size, info FROM files WHERE id = ?", [.int(file)]) {
-                path = $0.text(0) ?? ""
-                kind = FileKind(rawValue: $0.text(1) ?? "") ?? .doc
-                modified = $0.double(2)
-                size = $0.int(3)
-                if let json = $0.text(4)?.data(using: .utf8) {
-                    info = (try? JSONSerialization.jsonObject(with: json) as? [String: String]) ?? [:]
-                }
-            }
-            var segment = SegmentKind.name, loc: Double?, locEnd: Double?, storedExcerpt: String?
-            try store.db.query("SELECT kind, loc, loc_end, excerpt FROM segments WHERE id = ?", [.int(segmentID)]) {
-                segment = SegmentKind(rawValue: $0.text(0) ?? "") ?? .name
-                loc = $0.isNull(1) ? nil : $0.double(1)
-                locEnd = $0.isNull(2) ? nil : $0.double(2)
-                storedExcerpt = $0.text(3)
-            }
+            selected.append((file, score, semantic, keyword, segmentID, focus))
+        }
+
+        // Assemble the page with one files query and one segments query, not two or three per hit.
+        let files = try fileDetails(selected.map(\.file))
+        var segmentIDs = Set(selected.map(\.segmentID))
+        segmentIDs.formUnion(selected.compactMap { $0.keyword?.1.segment })
+        let segments = try segmentDetails(Array(segmentIDs))
+        var hits: [SearchHit] = []
+        for item in selected {
+            let file = files[item.file] ?? FileDetails()
+            let segment = segments[item.segmentID] ?? SegmentDetails()
             // Quote the matched words only when they come from the segment we point at, so a PDF hit on page 5
             // never shows page 2's words. A segment with no place and no text of its own (a screenshot's image
             // vector) can borrow them from its file's OCR text, which describes the same picture.
-            var snippet = keyword.flatMap { $0.1.segment == segmentID ? $0.1.snippet : nil }
+            var snippet = item.keyword.flatMap { $0.1.segment == item.segmentID ? $0.1.snippet : nil }
                 .flatMap { $0.contains("«") ? excerpt($0, limit: 400) : nil }
-            if snippet == nil, storedExcerpt == nil, loc == nil, let match = keyword?.1,
+            if snippet == nil, segment.excerpt == nil, segment.loc == nil, let match = item.keyword?.1,
                let text = match.snippet, text.contains("«") {
-                var matchedKind: String?
-                try store.db.query("SELECT kind FROM segments WHERE id = ?", [.int(match.segment)]) {
-                    matchedKind = $0.text(0)
-                }
-                if matchedKind != SegmentKind.name.rawValue { snippet = excerpt(text, limit: 400) }
+                let matchedKind = segments[match.segment]?.kind
+                if matchedKind != SegmentKind.name { snippet = excerpt(text, limit: 400) }
             }
-            hits.append(SearchHit(path: path, kind: kind, score: score, z: semantic?.z, gate: gate,
-                                  cosine: semantic?.cosine,
-                                  keywordRank: keyword?.0, segment: segment, segmentID: segmentID, loc: loc,
-                                  locEnd: locEnd,
-                                  excerpt: snippet ?? storedExcerpt, modified: modified, size: size, info: info,
-                                  focus: focus))
+            hits.append(SearchHit(path: file.path, kind: file.kind, score: item.score, z: item.semantic?.z, gate: gate,
+                                  cosine: item.semantic?.cosine,
+                                  keywordRank: item.keyword?.0, segment: segment.kind, segmentID: item.segmentID,
+                                  loc: segment.loc, locEnd: segment.locEnd,
+                                  excerpt: snippet ?? segment.excerpt, modified: file.modified, size: file.size,
+                                  info: file.info, focus: item.focus))
         }
         return hits
     }
@@ -307,32 +359,21 @@ public final class Searcher {
         // The z gate of search, scaled by the index the same way: in a small index nothing can stand out as far.
         let zBound = (Double(rowFile.count - sources.count) - 1) / Double(max(rowFile.count - sources.count, 1)).squareRoot()
         let gate = min(zGate, 0.8 * max(zBound, 0))
-        var hits: [SearchHit] = []
         let ordered = best.filter { $0.value.z >= gate }
             .sorted { $0.value.z > $1.value.z || ($0.value.z == $1.value.z && $0.key < $1.key) }
-        for (other, semantic) in ordered.prefix(limit) {
-            var path = "", kind = FileKind.doc, modified = 0.0, size: Int64 = 0, info: [String: String] = [:]
-            try store.db.query("SELECT path, kind, mtime, size, info FROM files WHERE id = ?", [.int(other)]) {
-                path = $0.text(0) ?? ""
-                kind = FileKind(rawValue: $0.text(1) ?? "") ?? .doc
-                modified = $0.double(2)
-                size = $0.int(3)
-                if let json = $0.text(4)?.data(using: .utf8) {
-                    info = (try? JSONSerialization.jsonObject(with: json) as? [String: String]) ?? [:]
-                }
-            }
-            let segmentID = rowSegment[semantic.row]
-            var segment = SegmentKind.name, loc: Double?, locEnd: Double?, storedExcerpt: String?
-            try store.db.query("SELECT kind, loc, loc_end, excerpt FROM segments WHERE id = ?", [.int(segmentID)]) {
-                segment = SegmentKind(rawValue: $0.text(0) ?? "") ?? .name
-                loc = $0.isNull(1) ? nil : $0.double(1)
-                locEnd = $0.isNull(2) ? nil : $0.double(2)
-                storedExcerpt = $0.text(3)
-            }
-            hits.append(SearchHit(path: path, kind: kind, score: semantic.z, z: semantic.z, gate: gate,
-                                  cosine: semantic.cosine, keywordRank: nil, segment: segment, segmentID: segmentID,
-                                  loc: loc, locEnd: locEnd, excerpt: storedExcerpt, modified: modified, size: size,
-                                  info: info, focus: nil))
+        let selected = ordered.prefix(limit).map { (file: $0.key, semantic: $0.value) }
+        let files = try fileDetails(selected.map(\.file))
+        let segments = try segmentDetails(selected.map { rowSegment[$0.semantic.row] })
+        var hits: [SearchHit] = []
+        for item in selected {
+            let file = files[item.file] ?? FileDetails()
+            let segmentID = rowSegment[item.semantic.row]
+            let segment = segments[segmentID] ?? SegmentDetails()
+            hits.append(SearchHit(path: file.path, kind: file.kind, score: item.semantic.z, z: item.semantic.z,
+                                  gate: gate, cosine: item.semantic.cosine, keywordRank: nil, segment: segment.kind,
+                                  segmentID: segmentID, loc: segment.loc, locEnd: segment.locEnd,
+                                  excerpt: segment.excerpt, modified: file.modified, size: file.size,
+                                  info: file.info, focus: nil))
         }
         return hits
     }
@@ -521,21 +562,25 @@ public final class Searcher {
     /// short of the gate) points at the file's text instead, which an answer can quote: the segment with the most
     /// of the query's words, else the one closest in meaning, else the first. Other hits are kept as they are.
     public func answerHits(_ hits: [SearchHit], query: String, queryVector: [Float]?) throws -> [SearchHit] {
-        try hits.map { hit in
+        var chosen: [(hit: SearchHit, segmentID: Int64, snippet: String?)?] = []
+        for hit in hits {
             guard hit.segment == .name, let file = try fileID(ofPath: hit.path),
                   let (segmentID, snippet) = try textSegment(of: file, query: query, queryVector: queryVector)
-            else { return hit }
-            var segment = SegmentKind.name, loc: Double?, locEnd: Double?, storedExcerpt: String?
-            try store.db.query("SELECT kind, loc, loc_end, excerpt FROM segments WHERE id = ?", [.int(segmentID)]) {
-                segment = SegmentKind(rawValue: $0.text(0) ?? "") ?? .name
-                loc = $0.isNull(1) ? nil : $0.double(1)
-                locEnd = $0.isNull(2) ? nil : $0.double(2)
-                storedExcerpt = $0.text(3)
+            else {
+                chosen.append(nil)
+                continue
             }
-            return SearchHit(path: hit.path, kind: hit.kind, score: hit.score, z: hit.z, gate: hit.gate,
-                             cosine: hit.cosine, keywordRank: hit.keywordRank, segment: segment, segmentID: segmentID,
-                             loc: loc, locEnd: locEnd, excerpt: snippet ?? storedExcerpt, modified: hit.modified,
-                             size: hit.size, info: hit.info)
+            chosen.append((hit, segmentID, snippet))
+        }
+        let segments = try segmentDetails(chosen.compactMap { $0?.segmentID })
+        return zip(hits, chosen).map { hit, choice in
+            guard let choice else { return hit }
+            let segment = segments[choice.segmentID] ?? SegmentDetails()
+            return SearchHit(path: hit.path, kind: hit.kind, score: hit.score, z: hit.z,
+                             gate: hit.gate, cosine: hit.cosine, keywordRank: hit.keywordRank,
+                             segment: segment.kind, segmentID: choice.segmentID, loc: segment.loc,
+                             locEnd: segment.locEnd, excerpt: choice.snippet ?? segment.excerpt,
+                             modified: hit.modified, size: hit.size, info: hit.info)
         }
     }
 

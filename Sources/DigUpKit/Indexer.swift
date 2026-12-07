@@ -398,18 +398,32 @@ public final class Indexer {
     /// some files (PDF text extraction growing by gigabytes a minute, never returning), and nothing stops them from
     /// outside but ending the process, so it has to know which file that was. Several files can be in flight now;
     /// the watchdog watches the oldest one, so a finished read can't reset a runaway file's clock.
-    public static var nowReading: (path: String, since: Date)? {
-        readingLock.withLock { reading.min { $0.value < $1.value }.map { (path: $0.key, since: $0.value) } }
+    public static var nowReading: (path: String, since: Date, active: Int)? {
+        readingLock.withLock {
+            reading.min { $0.value.since < $1.value.since }
+                .map { (path: $0.key, since: $0.value.since, active: reading.count) }
+        }
     }
-    nonisolated(unsafe) private static var reading: [String: Date] = [:]
+    nonisolated(unsafe) private static var reading: [String: (since: Date, count: Int)] = [:]
     private static let readingLock = NSLock()
 
     private static func startReading(_ path: String) {
-        readingLock.withLock { reading[path] = Date() }
+        readingLock.withLock {
+            if var current = reading[path] {
+                current.count += 1
+                reading[path] = current
+            } else {
+                reading[path] = (Date(), 1)
+            }
+        }
     }
 
     private static func stopReading(_ path: String) {
-        readingLock.withLock { reading[path] = nil }
+        readingLock.withLock {
+            guard var current = reading[path] else { return }
+            current.count -= 1
+            reading[path] = current.count > 0 ? current : nil
+        }
     }
 
     private func prepare(_ job: Job) -> PendingBatch {

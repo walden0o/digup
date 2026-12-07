@@ -569,6 +569,9 @@ public final class Indexer {
         var sound: [MediaPiece] = []
 
         do {
+            // A runaway ffmpeg/AVFoundation decode needs the same watchdog attribution as first-phase extraction.
+            Self.startReading(job.path)
+            defer { Self.stopReading(job.path) }
             switch job.fileKind {
             case .audio:
                 let (pieces, mediaDuration) = try runBlocking {

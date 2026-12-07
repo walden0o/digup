@@ -53,11 +53,16 @@ private struct DirectoryResult: Sendable {
     var projectRoots: Set<String> = []
 }
 
-/// One wave's slots. `@unchecked` is sound here because `concurrentPerform` writes disjoint indexes and returns before
+/// One directory's result. Workers write separate slot objects rather than sharing one Swift array's storage.
+private final class DirectoryResultSlot: @unchecked Sendable {
+    var result: DirectoryResult?
+}
+
+/// One wave's slots. `@unchecked` is sound here because `concurrentPerform` writes disjoint slots and returns before
 /// the merge reads them.
 private final class DirectoryResultsBox: @unchecked Sendable {
-    var results: [DirectoryResult?]
-    init(count: Int) { results = [DirectoryResult?](repeating: nil, count: count) }
+    let results: [DirectoryResultSlot]
+    init(count: Int) { results = (0..<count).map { _ in DirectoryResultSlot() } }
 }
 
 /// The crawl's cumulative count, sent to one caller-supplied closure at a time.
@@ -257,11 +262,11 @@ public enum Crawler {
                 let current = wave
                 let box = DirectoryResultsBox(count: current.count)
                 DispatchQueue.concurrentPerform(iterations: current.count) { index in
-                    box.results[index] = process(current[index], root: root, skips: skips)
+                    box.results[index].result = process(current[index], root: root, skips: skips)
                 }
                 var children: [URL] = []
                 for index in current.indices {
-                    guard let result = box.results[index] else { continue }
+                    guard let result = box.results[index].result else { continue }
                     progressBox.add(result.checked, root: root.path)
                     for (reason, count) in result.leftOut {
                         report.skipped[reason, default: 0] += count

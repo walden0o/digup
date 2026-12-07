@@ -64,6 +64,15 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
         tallies[name] = tally
     }
 
+    /// Seconds for units already counted in another indexing phase. Two-phase indexing measures extraction and
+    /// embedding apart; counting the same chunk or page as a unit in both phases would halve its measured cost.
+    mutating func addSeconds(_ name: String, seconds: Double) {
+        guard seconds > 0 else { return }
+        var tally = tallies[name, default: Tally()]
+        tally.seconds += seconds
+        tallies[name] = tally
+    }
+
     /// `Costs`' fields by the names tallies go by.
     static var fields: [(name: String, cost: WritableKeyPath<Costs, Double>)] {
         [("image", \.image), ("screenshot", \.screenshot), ("pdfPage", \.pdfPage), ("docChunk", \.docChunk),
@@ -156,7 +165,14 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
     static func merge(_ new: MeasuredCosts, into folder: URL) {
         lock.withLock {
             var saved = load(from: folder)
-            for (name, tally) in new.tallies { saved.add(name, units: tally.units, seconds: tally.seconds) }
+            for (name, tally) in new.tallies {
+                if tally.units == 0 {
+                    // Seconds-only measurements are a later phase of units already counted and saved.
+                    if saved.tallies[name] != nil { saved.addSeconds(name, seconds: tally.seconds) }
+                } else {
+                    saved.add(name, units: tally.units, seconds: tally.seconds)
+                }
+            }
             saved.save(to: folder)
         }
     }

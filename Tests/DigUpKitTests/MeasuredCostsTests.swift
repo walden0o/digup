@@ -63,6 +63,22 @@ import Testing
         #expect(measured.tallies["image"] == MeasuredCosts.Tally(seconds: 152, units: 170))
     }
 
+    @Test func secondsOnlyMeasurementsJoinCountedUnits() throws {
+        let place = folder.appendingPathComponent("phased-costs")
+        var extraction = MeasuredCosts()
+        extraction.add("docChunk", units: 2, seconds: 1)
+        MeasuredCosts.merge(extraction, into: place)
+        var embedding = MeasuredCosts()
+        embedding.addSeconds("docChunk", seconds: 3)
+        MeasuredCosts.merge(embedding, into: place)
+        #expect(MeasuredCosts.load(from: place).tallies["docChunk"] == MeasuredCosts.Tally(seconds: 4, units: 2))
+
+        // Without the first phase's units there is no cost per chunk to join, so crash orphans are ignored.
+        let orphanPlace = folder.appendingPathComponent("orphan-costs")
+        MeasuredCosts.merge(embedding, into: orphanPlace)
+        #expect(MeasuredCosts.load(from: orphanPlace).tallies["docChunk"] == nil)
+    }
+
     @Test func indexingKeepsWhatItCostsBesideTheIndex() throws {
         let notes = folder.appendingPathComponent("notes")
         try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)

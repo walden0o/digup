@@ -273,7 +273,9 @@ public final class Indexer {
             let modelWasRunning = worker != nil
             let results = try autoreleasepool { try commit(prepared) }
             let seconds = Date().timeIntervalSince(started)
-            if modelWasRunning { measure(prepared, seconds: seconds) }   // else it's seconds of the model starting
+            // A job that started the model is startup time, not a per-page or per-chunk cost. Deferred text work often
+            // never starts it in phase one; then these seconds are extraction only, and phase two adds its model time.
+            if modelWasRunning || worker == nil { measure(prepared, seconds: seconds) }
             committed(index, job, results, seconds / Double(job.files.count))
         }
     }
@@ -363,10 +365,19 @@ public final class Indexer {
                                     shouldStop: () -> Bool = { false },
                                     onBatch: (Int, Int) -> Void = { _, _ in }) throws -> Int {
         var done = 0
+        defer {
+            if let costsFolder, !measured.tallies.isEmpty {
+                MeasuredCosts.merge(measured, into: costsFolder)
+                measured = MeasuredCosts()
+            }
+        }
         while !shouldStop() {
             let jobs = try store.vectorJobs(limit: batch, immediateOnly: immediateOnly)
             guard !jobs.isEmpty else { break }
+            let modelWasRunning = worker != nil
+            let started = Date()
             let vectors = try fullWorker().embedTexts(jobs.map(\.prompt))
+            let seconds = Date().timeIntervalSince(started)
             guard vectors.count == jobs.count else {
                 throw WorkerError.failed("embedded \(vectors.count) vectors for \(jobs.count) prompts")
             }
@@ -375,10 +386,31 @@ public final class Indexer {
                     try store.applyVector(segment: job.segment, vector: vector, modality: job.modality)
                 }
             }
+            if modelWasRunning { measureVectorJobs(jobs, seconds: seconds) }   // else it's seconds of the model starting
             done += jobs.count
             onBatch(done, jobs.count)
         }
         return done
+    }
+
+    /// Adds a second-phase batch's model seconds to the same kind costs the first phase measures. Each queued row is
+    /// one chunk/page/stretch/OCR text; mixed batches share the batch's seconds by count, which averages out over a run.
+    private func measureVectorJobs(_ jobs: [VectorJob], seconds: Double) {
+        var units: [String: Double] = [:]
+        for job in jobs {
+            let name: String?
+            switch (job.fileKind, job.kind) {
+            case (.doc, .chunk): name = "docChunk"
+            case (.pdf, .page): name = "pdfPage"
+            case (.screenshot, .ocr): name = "screenshot"
+            case (.code, .lines), (.code, .cells): name = "codeStretch"
+            default: name = nil
+            }
+            if let name { units[name, default: 0] += 1 }
+        }
+        for (name, count) in units {
+            measured.addSeconds(name, seconds: seconds * count / Double(jobs.count))
+        }
     }
 
     // MARK: Prepare (any thread: files only, no database, no model)

@@ -20,6 +20,8 @@ public struct VectorJob: Sendable {
     public let file: Int64
     public let modality: Modality
     public let prompt: String
+    public let kind: SegmentKind
+    public let fileKind: FileKind
 }
 
 /// The on-disk index: one SQLite file with files, their segments (with fp16 vectors), and an FTS5 table.
@@ -644,12 +646,15 @@ public final class IndexStore {
     func vectorJobs(limit: Int, immediateOnly: Bool = false) throws -> [VectorJob] {
         var jobs: [VectorJob] = []
         try db.query("""
-            SELECT q.segment, q.file, q.modality, q.prompt
-            FROM vector_queue q WHERE ? = 0 OR q.immediate != 0 ORDER BY q.segment LIMIT ?
+            SELECT q.segment, q.file, q.modality, q.prompt, s.kind, f.kind
+            FROM vector_queue q JOIN segments s ON s.id = q.segment JOIN files f ON f.id = q.file
+            WHERE ? = 0 OR q.immediate != 0 ORDER BY q.segment LIMIT ?
             """, [.int(immediateOnly ? 1 : 0), .int(Int64(limit))]) { row in
             jobs.append(VectorJob(segment: row.int(0), file: row.int(1),
                                   modality: Modality(rawValue: row.text(2) ?? "") ?? .text,
-                                  prompt: row.text(3) ?? ""))
+                                  prompt: row.text(3) ?? "",
+                                  kind: SegmentKind(rawValue: row.text(4) ?? "") ?? .chunk,
+                                  fileKind: FileKind(rawValue: row.text(5) ?? "") ?? .doc))
         }
         return jobs
     }

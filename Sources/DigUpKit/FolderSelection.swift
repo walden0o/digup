@@ -32,10 +32,17 @@ public struct FolderSelection: Equatable, Sendable {
     }
 
     public static func isSearched(_ path: String, folders: [String], skipped: [String]) -> Bool {
-        folders.contains { folder in
-            (path == folder || reaches(path, from: folder))
-                && !skipped.contains { skip in isInside(skip, folder) && (path == skip || isInside(path, skip)) }
+        // Search hits carry the crawler's real paths, while folder choices keep the spelling the user picked. Compare
+        // canonical paths so a folder chosen through a symlink still searches what its walk indexed. Paths in tests or
+        // missing folders keep their spelling when realpath can't resolve them.
+        func asSpelled(_ path: String, folders: [String], skipped: [String]) -> Bool {
+            folders.contains { folder in
+                (path == folder || reaches(path, from: folder))
+                    && !skipped.contains { skip in isInside(skip, folder) && (path == skip || isInside(path, skip)) }
+            }
         }
+        if skipped.isEmpty, asSpelled(path, folders: folders, skipped: skipped) { return true }
+        return asSpelled(realPath(path), folders: folders.map(realPath), skipped: skipped.map(realPath))
     }
 
     /// Whether a walk of `folder` gets to `path`: inside it, with no hidden, `.noindex` or developer folder on the way.

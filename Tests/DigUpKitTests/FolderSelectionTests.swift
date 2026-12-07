@@ -158,6 +158,29 @@ import Testing
         #expect(Crawler.crawl([given], options: options).candidates.isEmpty)
     }
 
+    #if !os(Windows)
+    @Test func aFolderChosenThroughASymlinkSearchesItsRealPaths() throws {
+        let target = folder.appendingPathComponent("Target")
+        let file = target.appendingPathComponent("Sub/note.txt")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("notes".utf8).write(to: file)
+        let link = folder.appendingPathComponent("Link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        let candidates = Crawler.crawl([link], options: IndexOptions()).candidates
+        let realFile = FolderSelection.realPath(file.path)
+        #expect(candidates.map(\.path) == [realFile])
+        #expect(FolderSelection(chosen: [link.path]).isSearched(realFile))
+        let subfolder = target.appendingPathComponent("Sub").path
+        #expect(!FolderSelection(chosen: [link.path], skipped: [subfolder]).isSearched(realFile))
+        // The same file is also searchable through the real folder when both spellings are chosen, even if the
+        // symlink spelling skips that subfolder.
+        let linkSubfolder = link.appendingPathComponent("Sub").path
+        #expect(FolderSelection(chosen: [link.path, target.path], skipped: [linkSubfolder]).isSearched(realFile))
+        #expect(!FolderSelection(chosen: [target.path], skipped: [linkSubfolder]).isSearched(realFile))
+    }
+    #endif
+
     @Test func filesUnderNestedFoldersComeOnce() throws {
         let store = try IndexStore(directory: folder.appendingPathComponent("index"))
         try store.insert(Candidate(path: "/D/Media/Courses/a.mp4", kind: .video, size: 1, mtime: 1, inode: 1, device: 1))

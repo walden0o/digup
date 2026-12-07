@@ -67,13 +67,13 @@ enum FileSystem {
         "photoslibrary", "musiclibrary", "tvlibrary", "imovielibrary", "fcpbundle", "logicx", "band", "pkg", "dmg",
     ]
     static func isPackage(_ url: URL, _ values: URLResourceValues?) -> Bool {
-        url.hasDirectoryPath && packageExtensions.contains(url.pathExtension.lowercased())
+        (url.hasDirectoryPath || values?.isDirectory == true) && packageExtensions.contains(url.pathExtension.lowercased())
     }
 
     #if os(Windows)
     /// The facts `FindFirstFile`/`FindNextFile` already read for one entry. Keeping them through the walk avoids a
     /// second name lookup for every file the crawl indexes.
-    struct WindowsEntryInfo {
+    struct WindowsEntryInfo: Sendable {
         let isRegular: Bool
         let size: Int64
         let mtime: Double
@@ -143,10 +143,45 @@ enum FileSystem {
     #endif
 
     #if os(Windows)
-    /// The crawl's walk of a folder. Foundation's enumerator on Windows skips the wrong folder's contents after
-    /// `skipDescendants()` (2026-10-11, Swift 6.4: skipping one folder emptied a sibling that came before it), so the walk
-    /// is `DirectoryWalk` here.
-    static func walk(_ root: URL) -> DirectoryWalk? { DirectoryWalk(root) }
+
+    struct WindowsEntry {
+        let url: URL
+        let scan: WindowsEntryInfo
+    }
+
+    /// One folder's immediate entries, with the facts FindFirstFile/FindNextFile already read. Hidden files (the
+    /// attribute, or a name starting with a dot, as on a Mac) are left out, and directory links are not followed.
+    static func entries(in folder: URL) -> [WindowsEntry] {
+        // Even asking Foundation only for directory/hidden flags reads the file size internally and can
+        // trap when its low DWORD does not fit Int32 (swift-foundation#2096). Keep the whole walk native.
+        let pattern = folder.path.replacingOccurrences(of: "/", with: "\\") + "\\*"
+        var found = WIN32_FIND_DATAW()
+        let search = pattern.withCString(encodedAs: UTF16.self) {
+            // FIND_FIRST_EX_LARGE_FETCH: one kernel/network round trip can return many entries.
+            FindFirstFileExW($0, FindExInfoBasic, &found, FindExSearchNameMatch, nil, 0x0000_0002)
+        }
+        guard let search, search != INVALID_HANDLE_VALUE else { return [] }
+        defer { FindClose(search) }
+        var entries: [WindowsEntry] = []
+        repeat {
+            let name = withUnsafePointer(to: &found.cFileName) {
+                $0.withMemoryRebound(to: WCHAR.self, capacity: Int(MAX_PATH)) {
+                    String(decodingCString: $0, as: UTF16.self)
+                }
+            }
+            let attributes = found.dwFileAttributes
+            if name.hasPrefix(".") || attributes & DWORD(FILE_ATTRIBUTE_HIDDEN) != 0 { continue }
+            // Do not walk directory symlinks or junctions, which can lead outside a root or back into it.
+            let link = attributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                && (found.dwReserved0 == 0xA000_000C || found.dwReserved0 == 0xA000_0003)
+            let directory = attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0
+            if directory && link { continue }
+            entries.append(WindowsEntry(url: folder.appendingPathComponent(name, isDirectory: directory),
+                                        scan: scanInfo(found)))
+        } while FindNextFileW(search, &found)
+        return entries
+    }
+
     #endif
 
     /// The folder opens for listing. Cheaper than listing it: a cloud folder's top level can hold thousands of entries.
@@ -198,72 +233,4 @@ enum FileSystem {
     }
 }
 
-#if os(Windows)
-/// A depth-first walk with FileManager's enumerator's shape (`nextObject`, `skipDescendants`), where skipping leaves out
-/// exactly the folder just returned. Hidden files (the attribute, or a name starting with a dot, as on a Mac) are left
-/// out, and folders that can't be read are passed over.
-final class DirectoryWalk {
-    private struct Entry {
-        let url: URL
-        let scan: FileSystem.WindowsEntryInfo
-    }
-
-    private var pending: [Entry]   // what's next, last first
-    private var opened: URL?       // the folder just returned: its contents come next, unless skipped
-    /// The scan facts of the URL `nextObject` just returned.
-    private(set) var currentInfo: FileSystem.WindowsEntryInfo?
-
-    init(_ root: URL) {
-        pending = []
-        pending = contents(of: root).reversed()
-    }
-
-    func nextObject() -> Any? {
-        if let folder = opened {
-            pending += contents(of: folder).reversed()
-            opened = nil
-        }
-        guard let next = pending.popLast() else {
-            currentInfo = nil
-            return nil
-        }
-        currentInfo = next.scan
-        if next.url.hasDirectoryPath { opened = next.url }
-        return next.url
-    }
-
-    func skipDescendants() { opened = nil }
-
-    private func contents(of folder: URL) -> [Entry] {
-        // Even asking Foundation only for directory/hidden flags reads the file size internally and can
-        // trap when its low DWORD does not fit Int32 (swift-foundation#2096). Keep the whole walk native.
-        let pattern = folder.path.replacingOccurrences(of: "/", with: "\\") + "\\*"
-        var found = WIN32_FIND_DATAW()
-        let search = pattern.withCString(encodedAs: UTF16.self) {
-            // FIND_FIRST_EX_LARGE_FETCH: one kernel/network round trip can return many entries.
-            FindFirstFileExW($0, FindExInfoBasic, &found, FindExSearchNameMatch, nil, 0x0000_0002)
-        }
-        guard let search, search != INVALID_HANDLE_VALUE else { return [] }
-        defer { FindClose(search) }
-        var entries: [Entry] = []
-        repeat {
-            let name = withUnsafePointer(to: &found.cFileName) {
-                $0.withMemoryRebound(to: WCHAR.self, capacity: Int(MAX_PATH)) {
-                    String(decodingCString: $0, as: UTF16.self)
-                }
-            }
-            let attributes = found.dwFileAttributes
-            if name.hasPrefix(".") || attributes & DWORD(FILE_ATTRIBUTE_HIDDEN) != 0 { continue }
-            // Do not walk directory symlinks or junctions, which can lead outside a root or back into it.
-            let link = attributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0
-                && (found.dwReserved0 == 0xA000_000C || found.dwReserved0 == 0xA000_0003)
-            let directory = attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0
-            if directory && link { continue }
-            entries.append(Entry(url: folder.appendingPathComponent(name, isDirectory: directory),
-                                 scan: FileSystem.scanInfo(found)))
-        } while FindNextFileW(search, &found)
-        return entries
-    }
-}
-#endif
 #endif

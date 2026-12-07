@@ -32,6 +32,82 @@ public struct CrawlProgress: Sendable, Equatable {
     }
 }
 
+private struct CrawlEntry: Sendable {
+    let url: URL
+    #if os(Windows)
+    let scan: FileSystem.WindowsEntryInfo?
+    #endif
+}
+
+private struct FoundFile: Sendable {
+    let candidate: Candidate
+    let root: String
+}
+
+private struct DirectoryResult: Sendable {
+    var checked = 0
+    var children: [URL] = []
+    var found: [FoundFile] = []
+    var skippedFolders: [String: Int] = [:]
+    var leftOut: [String: Int] = [:]   // reason → files/folders, for the wave's chosen root
+    var projectRoots: Set<String> = []
+}
+
+/// One directory's result. Workers write separate slot objects rather than sharing one Swift array's storage.
+private final class DirectoryResultSlot: @unchecked Sendable {
+    var result: DirectoryResult?
+}
+
+/// One wave's slots. `@unchecked` is sound here because `concurrentPerform` writes disjoint slots and returns before
+/// the merge reads them.
+private final class DirectoryResultsBox: @unchecked Sendable {
+    let results: [DirectoryResultSlot]
+    init(count: Int) { results = (0..<count).map { _ in DirectoryResultSlot() } }
+}
+
+/// The crawl's cumulative count, sent to one caller-supplied closure at a time.
+private final class CrawlProgressBox: @unchecked Sendable {
+    private let progress: ((CrawlProgress) -> Void)?
+    private let lock = NSLock()
+    private let clock = ContinuousClock()
+    private var checked = 0
+    private var lastUpdate = ContinuousClock().now
+
+    init(_ progress: ((CrawlProgress) -> Void)?) { self.progress = progress }
+
+    func start(_ root: String) {
+        lock.lock()
+        let count = checked
+        lastUpdate = clock.now
+        lock.unlock()
+        progress?(CrawlProgress(checked: count, root: root))
+    }
+
+    func add(_ count: Int, root: String) {
+        guard progress != nil, count > 0 else {
+            lock.lock()
+            checked += count
+            lock.unlock()
+            return
+        }
+        lock.lock()
+        checked += count
+        let total = checked
+        let now = clock.now
+        let send = now - lastUpdate >= .milliseconds(250)
+        if send { lastUpdate = now }
+        lock.unlock()
+        if send { progress?(CrawlProgress(checked: total, root: root)) }
+    }
+
+    func finish() {
+        lock.lock()
+        let count = checked
+        lock.unlock()
+        progress?(CrawlProgress(checked: count, root: nil))
+    }
+}
+
 /// Walks the chosen folders and applies `Rules`. Reads metadata only, never file contents (except the 600-byte
 /// sniff that tells a real MPEG-TS video from a TypeScript file).
 ///
@@ -44,13 +120,11 @@ public enum Crawler {
 
     public static func crawl(_ roots: [URL], options: IndexOptions,
                              progress: ((CrawlProgress) -> Void)? = nil) -> CrawlReport {
-        let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser.path
-        let keys = FileSystem.crawlKeys
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
         var report = CrawlReport()
         var projectRoots = Set<String>()
-        var repos = GitRepos()
-        var found: [Candidate] = []
+        let repos = GitRepoBox()
+        var found: [FoundFile] = []
         var foundRoot: [String: String] = [:]   // path → the chosen folder it was found under (a folder inside
                                                 // another root would be walked twice)
         func leftOut(_ reason: String, under root: String) {
@@ -58,13 +132,113 @@ public enum Crawler {
             report.leftOut[root, default: [:]][reason, default: 0] += 1
         }
         let rootPaths = Set(roots.map { $0.standardizedFileURL.path })
-        var checked = 0
-        let clock = ContinuousClock()
-        var lastUpdate = clock.now
+        let progressBox = CrawlProgressBox(progress)
+
+        @Sendable func process(_ directory: URL, root: URL, skips: [String]) -> DirectoryResult {
+            autoreleasepool {
+                var result = DirectoryResult()
+                #if os(Windows)
+                let entries = FileSystem.entries(in: directory)
+                #else
+                let keys = FileSystem.crawlKeys
+                let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys,
+                                                                         options: [.skipsHiddenFiles])) ?? []
+                let entries = urls.map { CrawlEntry(url: $0) }
+                #endif
+                result.checked = entries.count
+
+                // Resource values are autoreleased; drain them in slices so one huge flat folder doesn't pile up
+                // the whole directory on a worker thread.
+                for chunkStart in stride(from: 0, to: entries.count, by: 256) {
+                    autoreleasepool {
+                        let chunkEnd = min(chunkStart + 256, entries.count)
+                        for entry in entries[chunkStart..<chunkEnd] {
+                            let url = entry.url
+                            #if os(Windows)
+                            // Foundation's resource values can trap on 2–4 GiB files, even for isDirectory alone.
+                            // The directory scan supplies this bit from WIN32_FIND_DATAW without asking Foundation.
+                            let values: URLResourceValues? = nil
+                            let isDirectory = url.hasDirectoryPath
+                            #else
+                            let values = try? url.resourceValues(forKeys: Set(keys))
+                            let isDirectory = values?.isDirectory == true
+                            #endif
+                            let isPackage = FileSystem.isPackage(url, values)
+                            if isDirectory, !isPackage {
+                                if let reason = Rules.skipReason(forFolder: url, home: home, excluded: skips)
+                                    ?? (options.code ? Rules.codeSkipReason(forFolder: url) : nil) {
+                                    result.skippedFolders[reason, default: 0] += 1
+                                    result.leftOut["folders " + reason, default: 0] += 1
+                                } else {
+                                    if options.code {
+                                        repos.enter(url.path)
+                                    } else if Rules.isProjectRoot(url.path) {
+                                        result.projectRoots.insert(url.path)
+                                    }
+                                    result.children.append(url)
+                                }
+                                continue
+                            }
+                            if isPackage {
+                                let library = ["photoslibrary", "photolibrary"].contains(url.pathExtension.lowercased())
+                                result.leftOut[library ? "Photos library" : "app or bundle", default: 0] += 1
+                                continue
+                            }
+                            let classification = options.code ? Rules.classifyCode(url, options: options)
+                                : Rules.classify(url, values: values, options: options)
+                            switch classification {
+                            case .ignore:
+                                result.leftOut["other type", default: 0] += 1
+                            case .skip(let reason):
+                                result.leftOut[reason, default: 0] += 1
+                            case .index(let kind):
+                                #if os(Windows)
+                                // Cheap rejections use only the directory entry first; the volume file id is read after them.
+                                var fileInfo = FileSystem.info(of: url.path, scan: entry.scan, identity: false)
+                                #else
+                                let fileInfo = FileSystem.info(of: url.path)
+                                #endif
+                                guard let preliminary = fileInfo, preliminary.isRegular else {
+                                    result.leftOut["link or special file", default: 0] += 1
+                                    continue
+                                }
+                                // Reading a dataless placeholder (iCloud "Optimize Mac Storage", File Providers) downloads it.
+                                if preliminary.dataless {
+                                    result.leftOut["in the cloud, not downloaded", default: 0] += 1
+                                    continue
+                                }
+                                if options.code {
+                                    // Too big to be written by hand; a notebook's file holds its outputs too.
+                                    let limit = url.pathExtension.lowercased() == "ipynb" ? options.maxNotebookBytes
+                                        : options.maxCodeBytes
+                                    if preliminary.size > limit {
+                                        result.leftOut["too big to be written by hand", default: 0] += 1
+                                        continue
+                                    }
+                                    if repos.ignores(url.path) {
+                                        result.leftOut["ignored by git", default: 0] += 1
+                                        continue
+                                    }
+                                }
+                                #if os(Windows)
+                                fileInfo = FileSystem.info(of: url.path, scan: entry.scan)
+                                #endif
+                                guard let info = fileInfo else { continue }
+                                result.found.append(FoundFile(candidate: Candidate(path: url.path, kind: kind,
+                                                                                   size: info.size, mtime: info.mtime,
+                                                                                   inode: info.inode,
+                                                                                   device: info.device),
+                                                              root: root.path))
+                            }
+                        }
+                    }
+                }
+                return result
+            }
+        }
 
         for root in roots.map({ $0.standardizedFileURL }) {
-            progress?(CrawlProgress(checked: checked, root: root.path))
-            lastUpdate = clock.now
+            progressBox.start(root.path)
             if Rules.isCacheDirectory(root) {
                 report.skippedFolders["cache folder", default: 0] += 1
                 continue
@@ -78,103 +252,36 @@ public enum Crawler {
             let skips = options.excludedFolders.filter {
                 FolderSelection.isInside($0, root.path) || FolderSelection.isInside($0, real)
             }.flatMap { [$0, FolderSelection.realPath($0)] }
-            #if os(Windows)
-            guard let walker = FileSystem.walk(root) else { continue }
-            #else
-            guard let walker = fm.enumerator(at: root, includingPropertiesForKeys: keys,
-                                             options: [.skipsHiddenFiles, .skipsPackageDescendants],
-                                             errorHandler: { _, _ in true }) else { continue }
-            #endif
-            func visit(_ url: URL) {
-                #if os(Windows)
-                // Foundation's resource values can trap on 2–4 GiB files, even for isDirectory alone.
-                // DirectoryWalk supplies this bit from WIN32_FIND_DATAW without asking Foundation.
-                let values: URLResourceValues? = nil
-                let isDirectory = url.hasDirectoryPath
-                #else
-                let values = try? url.resourceValues(forKeys: Set(keys))
-                let isDirectory = values?.isDirectory == true
-                #endif
-                let isPackage = FileSystem.isPackage(url, values)
-                if isDirectory, !isPackage {
-                    if let reason = Rules.skipReason(forFolder: url, home: home, excluded: skips)
-                        ?? (options.code ? Rules.codeSkipReason(forFolder: url) : nil) {
-                        walker.skipDescendants()
-                        report.skippedFolders[reason, default: 0] += 1
-                        report.leftOut[root.path, default: [:]]["folders " + reason, default: 0] += 1
-                    } else if options.code {
-                        repos.enter(url.path)
-                    } else if Rules.isProjectRoot(url.path) {
-                        projectRoots.insert(url.path)
-                    }
-                    return
-                }
-                if isPackage {
-                    walker.skipDescendants()   // macOS's enumerator never enters one; elsewhere it would
-                    let library = ["photoslibrary", "photolibrary"].contains(url.pathExtension.lowercased())
-                    leftOut(library ? "Photos library" : "app or bundle", under: root.path)
-                    return
-                }
-                let classification = options.code ? Rules.classifyCode(url, options: options)
-                    : Rules.classify(url, values: values, options: options)
-                switch classification {
-                case .ignore:
-                    leftOut("other type", under: root.path)
-                case .skip(let reason):
-                    leftOut(reason, under: root.path)
-                case .index(let kind):
-                    #if os(Windows)
-                    // Cheap rejections use only the directory entry first; the volume file id is read after them.
-                    var fileInfo = FileSystem.info(of: url.path, scan: walker.currentInfo, identity: false)
-                    #else
-                    let fileInfo = FileSystem.info(of: url.path)
-                    #endif
-                    guard let preliminary = fileInfo, preliminary.isRegular else {
-                        leftOut("link or special file", under: root.path)
-                        return
-                    }
-                    // Reading a dataless placeholder (iCloud "Optimize Mac Storage", File Providers) downloads it.
-                    if preliminary.dataless {
-                        leftOut("in the cloud, not downloaded", under: root.path)
-                        return
-                    }
-                    if options.code {
-                        // Too big to be written by hand; a notebook's file holds its outputs too.
-                        let limit = url.pathExtension.lowercased() == "ipynb" ? options.maxNotebookBytes
-                            : options.maxCodeBytes
-                        if preliminary.size > limit {
-                            leftOut("too big to be written by hand", under: root.path)
-                            return
-                        }
-                        if repos.ignores(url.path) {
-                            leftOut("ignored by git", under: root.path)
-                            return
-                        }
-                    }
-                    #if os(Windows)
-                    fileInfo = FileSystem.info(of: url.path, scan: walker.currentInfo)
-                    #endif
-                    guard let info = fileInfo, foundRoot[url.path] == nil else { return }
-                    foundRoot[url.path] = root.path
-                    found.append(Candidate(path: url.path, kind: kind, size: info.size, mtime: info.mtime,
-                                           inode: info.inode, device: info.device))
-                }
-            }
 
-            // URL resource values are autoreleased; draining per file keeps a big walk from piling them up (the app
-            // crawls on a background queue whose pool only drains when the whole sync is done).
-            while let url = autoreleasepool(invoking: { walker.nextObject() as? URL }) {
-                if let progress {
-                    checked += 1
-                    let now = clock.now
-                    if now - lastUpdate >= .milliseconds(250) {
-                        progress(CrawlProgress(checked: checked, root: root.path))
-                        lastUpdate = now
+            // Directory reading is I/O-bound and most folders fan out quickly: walk breadth-first, each wave in
+            // parallel. Results stay deterministic because every wave is merged in directory order afterwards.
+            let walkRoot = URL(fileURLWithPath: real, isDirectory: true)
+            var wave = [walkRoot]
+            while !wave.isEmpty {
+                let current = wave
+                let box = DirectoryResultsBox(count: current.count)
+                DispatchQueue.concurrentPerform(iterations: current.count) { index in
+                    box.results[index].result = process(current[index], root: root, skips: skips)
+                }
+                var children: [URL] = []
+                for index in current.indices {
+                    guard let result = box.results[index].result else { continue }
+                    progressBox.add(result.checked, root: root.path)
+                    for (reason, count) in result.leftOut {
+                        // Folder skip counts belong to skippedFolders; `skipped` counts files, as the serial walk did.
+                        if !reason.hasPrefix("folders ") {
+                            report.skipped[reason, default: 0] += count
+                        }
+                        report.leftOut[root.path, default: [:]][reason, default: 0] += count
                     }
+                    for (reason, count) in result.skippedFolders {
+                        report.skippedFolders[reason, default: 0] += count
+                    }
+                    projectRoots.formUnion(result.projectRoots)
+                    found.append(contentsOf: result.found)
+                    children.append(contentsOf: result.children)
                 }
-                autoreleasepool {
-                    visit(url)
-                }
+                wave = children
             }
         }
 
@@ -188,9 +295,12 @@ public enum Crawler {
             return answer
         }
         var kept: [Candidate] = []
-        for file in found {
+        for item in found {
+            let file = item.candidate
+            guard foundRoot[file.path] == nil else { continue }
+            foundRoot[file.path] = item.root
             if !options.code, file.kind != .screenshot, isInProject((file.path as NSString).deletingLastPathComponent) {
-                leftOut("inside a code project", under: foundRoot[file.path] ?? "")
+                leftOut("inside a code project", under: item.root)
             } else {
                 kept.append(file)
             }
@@ -212,7 +322,7 @@ public enum Crawler {
             }
         }
         report.candidates = kept
-        progress?(CrawlProgress(checked: checked, root: nil))
+        progressBox.finish()
         return report
     }
 }
@@ -302,5 +412,30 @@ enum GitFiles {
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { return nil }
         return Set(data.split(separator: 0).compactMap { String(data: Data($0), encoding: .utf8) })
+    }
+}
+
+/// GitRepos is a cache of parent-folder lookups and `git ls-files` output. The parallel walk can reach sibling folders
+/// together, so every lookup goes through this lock; the answers themselves are idempotent.
+private final class GitRepoBox: @unchecked Sendable {
+    private var repos = GitRepos()
+    private let lock = NSLock()
+
+    func enterRoot(_ path: String) {
+        lock.lock()
+        repos.enterRoot(path)
+        lock.unlock()
+    }
+
+    func enter(_ path: String) {
+        lock.lock()
+        repos.enter(path)
+        lock.unlock()
+    }
+
+    func ignores(_ path: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return repos.ignores(path)
     }
 }

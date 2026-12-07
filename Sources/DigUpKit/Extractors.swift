@@ -216,7 +216,13 @@ enum DocExtractor {
             }
             let mark = characters[significant]
             if "。！？".contains(mark) { return 4 }
-            if ".?!".contains(mark) { return 3 }
+            if ".?!".contains(mark) {
+                // A decimal point is not the end of a sentence: overlapping from it would index the fractional
+                // tail on its own ("1米" out of "2.1米") and make the shorter measurement match falsely.
+                let decimal = mark == "." && significant > 0 && significant + 1 < count
+                    && characters[significant - 1].isNumber && characters[significant + 1].isNumber
+                return decimal ? 0 : 3
+            }
             if ",，、;；：:".contains(mark) { return 2 }
             return previous.isWhitespace ? 1 : 0
         }

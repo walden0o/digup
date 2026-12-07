@@ -105,6 +105,16 @@ import Testing
     }
 
 
+
+    @Test func decimalFractionsDoNotStartSentenceOverlap() {
+        let text = (1...100).map { "第\($0)次测量结果是2.1米。" }.joined()
+        let chunks = DocExtractor.chunks(text, tokens: 100, overlapTokens: 15, limit: 100)
+        #expect(chunks.count > 3)
+        for chunk in chunks where chunk.contains("1米") {
+            #expect(chunk.contains("2.1米"))
+        }
+    }
+
     @Test func markdownSectionsBecomeEmbeddingContextOnly() {
         let chunks = [
             "# 安装 ##\n先安装依赖。",

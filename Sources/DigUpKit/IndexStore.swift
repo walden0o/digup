@@ -418,6 +418,7 @@ public final class IndexStore {
         try db.transaction {
             try db.run("DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE kind != 'name')")
             try db.run("DELETE FROM segments WHERE kind != 'name'")
+            try db.run("DELETE FROM replaced_segments")
             try db.run("UPDATE files SET state = 'pending', detail = NULL, info = NULL, indexed_at = NULL")
             try setMeta("fingerprint", nil)
         }

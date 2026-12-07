@@ -202,6 +202,30 @@ import Testing
         #expect(after == chunks.count)
     }
 
+    @Test func resetAllForgetsWhichSegmentsWereBeingReplaced() throws {
+        let text = prose(characters: 150_000)
+        let url = files.appendingPathComponent("reset-notes.txt")
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        try text.write(to: url, atomically: false, encoding: .utf8)
+        let chunks = DocExtractor.chunks(text, limit: 10_000)
+        let store = try store()
+        let id = try store.insert(Candidate(path: url.path, kind: .doc, size: 1, mtime: 1, inode: 1, device: 1))
+        for place in 1...80 {
+            try store.addSegment(file: id, kind: .chunk, modality: .none, loc: Double(place), text: "old filler \(place)")
+        }
+        try store.db.execute("UPDATE files SET state = 'done' WHERE id = \(id); PRAGMA user_version = 9")
+        let migrated = try IndexStore(directory: folder.appendingPathComponent("index"))
+        try migrated.resetAll()   // drops the old rows too, so their ids must not be remembered for deletion
+        let indexer = try indexer(migrated, FakeEmbedder())
+        try indexer.run()
+        try indexer.finishLongFiles()
+        var after = 0
+        try migrated.db.query("SELECT COUNT(*) FROM segments WHERE file = \(id) AND kind = 'chunk'") {
+            after = Int($0.int(0))
+        }
+        #expect(after == chunks.count)
+    }
+
     @Test func digitsGetKeywordSearchOnly() throws {
         var dump = ""
         for row in 0..<4_000 { dump += "\(row) \(row * 7919 % 100_003) \(row * 31 % 977)\n" }

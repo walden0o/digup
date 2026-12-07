@@ -134,7 +134,7 @@ public enum SQLValue {
 
 public final class Statement {
     private let statement: OpaquePointer
-    private let db: Database
+    private let handle: OpaquePointer
 
     init(_ db: Database, _ sql: String) throws {
         var statement: OpaquePointer?
@@ -142,7 +142,7 @@ public final class Statement {
             throw Database.Failure(message: "\(db.errorMessage) (in: \(sql.prefix(160)))")
         }
         self.statement = statement
-        self.db = db
+        handle = db.handle
     }
 
     deinit { sqlite3_finalize(statement) }
@@ -164,7 +164,7 @@ public final class Statement {
                 status = data.withUnsafeBytes { sqlite3_bind_blob(statement, index, $0.baseAddress, Int32($0.count), transient) }
             case .null: status = sqlite3_bind_null(statement, index)
             }
-            guard status == SQLITE_OK else { throw Database.Failure(message: db.errorMessage) }
+            guard status == SQLITE_OK else { throw Database.Failure(message: errorMessage) }
         }
     }
 
@@ -172,9 +172,12 @@ public final class Statement {
         switch sqlite3_step(statement) {
         case SQLITE_ROW: return true
         case SQLITE_DONE: return false
-        default: throw Database.Failure(message: db.errorMessage)
+        default: throw Database.Failure(message: errorMessage)
         }
     }
+
+
+    private var errorMessage: String { String(cString: sqlite3_errmsg(handle)) }
 
     public func int(_ column: Int32) -> Int64 { sqlite3_column_int64(statement, column) }
     public func double(_ column: Int32) -> Double { sqlite3_column_double(statement, column) }

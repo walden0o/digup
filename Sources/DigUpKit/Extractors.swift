@@ -131,11 +131,26 @@ enum DocExtractor {
     static func markdownSections(in characters: [Character]) -> [(start: Int, end: Int, title: String)] {
         var sections: [(start: Int, end: Int, title: String)] = []
         var lineStart = 0
+        var fenceMarker: Character?
+        var fenceLength = 0
         while lineStart < characters.count {
             var lineEnd = lineStart
             while lineEnd < characters.count, characters[lineEnd] != "\n" { lineEnd += 1 }
             let line = String(characters[lineStart..<lineEnd])
-            if let title = markdownTitle(in: line) {
+            let trimmed = line.drop(while: { $0 == " " })
+            if let marker = trimmed.first, marker == "`" || marker == "~" {
+                let run = trimmed.prefix(while: { $0 == marker }).count
+                if run >= 3 {
+                    if fenceMarker == nil {
+                        fenceMarker = marker
+                        fenceLength = run
+                    } else if fenceMarker == marker, run >= fenceLength {
+                        fenceMarker = nil
+                        fenceLength = 0
+                    }
+                }
+            }
+            if fenceMarker == nil, let title = markdownTitle(in: line) {
                 sections.append((lineStart, min(lineEnd + 1, characters.count), title))
             }
             lineStart = lineEnd < characters.count ? lineEnd + 1 : characters.count

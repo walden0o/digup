@@ -130,6 +130,13 @@ import Testing
         #expect(sections.map(\.title) == ["安装", "使用"])
     }
 
+
+    @Test func fencedCommentsAreNotMarkdownHeadings() {
+        let text = "# Real\n```sh\n# echo hello\n```\n# After"
+        let sections = DocExtractor.markdownSections(in: Array(text))
+        #expect(sections.map(\.title) == ["Real", "After"])
+    }
+
     @Test func markdownHeadingsStartANewChunk() {
         let filler = String(repeating: "第一节的内容说明电池校准步骤。", count: 5)
         let text = filler + "\n\n# 第二节\n" + String(repeating: "第二节说明安全注意事项。", count: 20)

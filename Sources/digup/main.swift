@@ -758,7 +758,11 @@ func bench(_ args: Arguments) throws {
             let model = try makeEmbedder(textOnly: false, log: benchFolder.appendingPathComponent("bench-worker.log"))
             let measured = try ModelSpeed.measure(model, tries: args.values["--tries"].flatMap(Int.init) ?? 2)
             model.close()
-            result["embedding"] = measured.times.fields.mapValues { $0 }
+            let times = measured.times
+            result["embedding"] = [
+                "measured": ["text": times.text, "picture": times.picture, "sound": times.sound],
+                "estimated_from_picture": ["screen": times.screen, "frame": times.frame],
+            ]
         } catch {
             result["embedding"] = ["skipped": "model unavailable or failed: \(error)"]
         }
@@ -796,8 +800,13 @@ func bench(_ args: Arguments) throws {
         if let skipped = embedding["skipped"] as? String {
             print("embedding: skipped (\(skipped))")
         } else {
-            print("embedding: " + embedding.sorted { $0.key < $1.key }
-                .map { String(format: "%@ %.3f s", $0.key, $0.value as? Double ?? 0) }.joined(separator: " · "))
+            if let measured = embedding["measured"] as? [String: Double],
+               let estimated = embedding["estimated_from_picture"] as? [String: Double] {
+                print("embedding measured: " + measured.sorted { $0.key < $1.key }
+                    .map { String(format: "%@ %.3f s", $0.key, $0.value) }.joined(separator: " · "))
+                print("embedding estimated from picture: " + estimated.sorted { $0.key < $1.key }
+                    .map { String(format: "%@ %.3f s", $0.key, $0.value) }.joined(separator: " · "))
+            }
         }
     }
 }

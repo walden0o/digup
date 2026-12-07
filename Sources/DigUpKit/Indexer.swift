@@ -509,6 +509,7 @@ public final class Indexer {
             }
         }
         do {
+            var preservedOCR: [Int64: String] = [:]
             try store.db.transaction {
             // A file requeued for reindexing (`requeueWhenRead`) has kept its old segments searchable until now:
             // they go in this transaction, so what the index has is never worse than before the reindex. Files
@@ -517,6 +518,7 @@ public final class Indexer {
                 if case .nothing = prepared.payload {
                 } else {
                     for file in batch where try !store.hasReplacedSegments(file.id) {
+                        preservedOCR[file.id] = try store.indexedOCRText(of: file.id)
                         try store.deleteSegments(of: file.id, keepingName: true)
                     }
                 }
@@ -525,7 +527,7 @@ public final class Indexer {
             case .nothing:
                 break
             case .images(let screenshot, let ready):
-                try images(batch, screenshot: screenshot, ready: ready, results: &results)
+                try images(batch, screenshot: screenshot, ready: ready, preservedOCR: preservedOCR, results: &results)
             case .pdf(let pages, let read, let total, let title):
                 results[0] = try pdf(batch[0], pages: pages, read: read, total: total, title: title, later: later)
             case .doc(let chunks, let sections, let read, let total, let characters):
@@ -565,11 +567,27 @@ public final class Indexer {
     }
 
     private func images(_ batch: [FileRecord], screenshot: Bool, ready: [ReadyImage],
-                        results: inout [(String, String?)]) throws {
+                        preservedOCR: [Int64: String], results: inout [(String, String?)]) throws {
         guard !ready.isEmpty else { return }
         let worker = try fullWorker()
         let vectors = try worker.embedImages(ready.map(\.image.path),
                                              budget: screenshot ? options.screenshotBudget : options.photoBudget)
+        // OCR of a few words is noise; at a sentence or more it becomes useful semantic evidence of what was on
+        // screen. It is embedded as text but stored in the separate OCR modality, so its scores are calibrated away
+        // from ordinary documents instead of inheriting their scale. When an unchanged screenshot is read again and
+        // OCR transiently comes back empty, its previous text stands in: losing those exact words would make the
+        // reindex worse than what it replaced.
+        func ocrText(at position: Int) -> String {
+            let item = ready[position]
+            return item.ocr.isEmpty ? preservedOCR[batch[item.slot].id] ?? "" : item.ocr
+        }
+        let semanticOCR = ready.indices.filter { ocrText(at: $0).count >= 12 }
+        let ocrVectors = semanticOCR.isEmpty ? [] : try worker.embedTexts(semanticOCR.map { position in
+            let file = batch[ready[position].slot]
+            let title = URL(fileURLWithPath: file.path).deletingPathExtension().lastPathComponent
+            return Prompts.document(title: title, text: String(ocrText(at: position).prefix(4000)))
+        })
+        let ocrVector = Dictionary(uniqueKeysWithValues: zip(semanticOCR, ocrVectors))
         try store.db.transaction {
             for (position, item) in ready.enumerated() {
                 let file = batch[item.slot]
@@ -579,17 +597,16 @@ public final class Indexer {
                     continue
                 }
                 try store.addSegment(file: file.id, kind: .image, modality: .image, vector: vector)
-                // The words on screen are for keyword search: codes, names and errors typed exactly. Meaning comes from
-                // the picture alone; a vector of the words made screenshots outrank better matches (2026-10-08).
-                if !item.ocr.isEmpty {
-                    try store.addSegment(file: file.id, kind: .ocr, modality: .text, excerpt: excerpt(item.ocr),
-                                         text: item.ocr)
+                let ocr = ocrText(at: position)
+                if !ocr.isEmpty {
+                    try store.addSegment(file: file.id, kind: .ocr, modality: .ocr, excerpt: excerpt(ocr),
+                                         text: ocr, vector: ocrVector[position])
                 }
                 var info = ["width": "\(item.image.width)", "height": "\(item.image.height)"]
                 if let taken = item.image.taken { info["taken"] = taken }
-                if screenshot { info["ocr_chars"] = "\(item.ocr.count)" }
+                if screenshot { info["ocr_chars"] = "\(ocr.count)" }
                 try store.finish(file.id, state: "done", info: info)
-                results[item.slot] = ("done", screenshot ? "ocr \(item.ocr.count) chars" : nil)
+                results[item.slot] = ("done", screenshot ? "ocr \(ocr.count) chars" : nil)
             }
         }
     }

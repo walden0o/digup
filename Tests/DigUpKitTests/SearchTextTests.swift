@@ -342,6 +342,26 @@ import Testing
         #expect(try searcher.search("校准电压", queryVector: nil).map(\.path) == ["/docs/manual.txt"])
     }
 
+
+    @Test func schemaTenScreenshotMigrationMeasuresTheOCRTextNotItsFoldedExcerpt() throws {
+        let directory = folder.appendingPathComponent("schema10-shot-\(UUID().uuidString)")
+        let store = try IndexStore(directory: directory)
+        let id = try store.insert(Candidate(path: "/shots/screen.png", kind: .screenshot, size: 1, mtime: 1,
+                                            inode: 1, device: 1))
+        let text = "发票号码 QXTEST87231，付款期限是星期五。"
+        try store.addSegment(file: id, kind: .ocr, modality: .none, excerpt: "发票…", text: text)
+        try store.db.execute("UPDATE files SET state = 'done'; PRAGMA user_version = 10")
+
+        let migrated = try IndexStore(directory: directory)
+        #expect(try migrated.pending(limit: nil).map(\.path) == ["/shots/screen.png"])
+        var reread: String?
+        try migrated.db.query("""
+            SELECT coalesce(fts.original, fts.body) FROM fts JOIN segments s ON s.id = fts.rowid
+            WHERE s.file = ? AND s.kind = 'ocr'
+            """, [.int(id)]) { reread = $0.text(0) }
+        #expect(reread == text)
+    }
+
     @Test func schemaOneMigratesToTheCurrentSchema() throws {
         // An index as schema 1 made it: SQLite's default tokenizer, text as extracted, screenshots' OCR with a vector,
         // its vectors named by the llama.cpp build.
@@ -379,8 +399,9 @@ import Testing
         #expect(try searcher.search("المكتبة", queryVector: nil).map(\.path) == ["/d/notes.txt"])
         // rent.pdf is read again as a picture (schema 2); cjk.txt is read again for its vector (schema 6: its prose
         // never counted before, written as it is without spaces between words). Schema 10 rechunks documents, so
-        // notes.txt is pending too; its old chunks stay searchable until that pass commits.
-        #expect(Set(try store.pending(limit: nil).map(\.path)) == ["/d/rent.pdf", "/d/cjk.txt", "/d/notes.txt"])
+        // notes.txt is pending too; schema 11 re-embeds the screenshot's OCR as its own modality. Their old rows
+        // stay searchable until those passes commit.
+        #expect(Set(try store.pending(limit: nil).map(\.path)) == ["/d/rent.pdf", "/d/cjk.txt", "/d/notes.txt", "/d/shot.png"])
         // Schema 3: the screenshot's words are for keyword search only.
         var vectors = -1
         try store.db.query("SELECT COUNT(vec) FROM segments WHERE kind = 'ocr'") { vectors = Int($0.int(0)) }

@@ -22,7 +22,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 10
+    static let schemaVersion: Int64 = 11
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -117,6 +117,7 @@ public final class IndexStore {
             if (1...7).contains(version) { try migrateSimplifiedChineseKeywords() }
             if (1...8).contains(version) { try migrateDecimalFractionKeywords() }
             if (1...9).contains(version) { try migrateSentenceChunks() }
+            if (1...10).contains(version) { try migrateOCRModality() }
         }
     }
 
@@ -278,6 +279,20 @@ public final class IndexStore {
         }
         for file in files { try requeueWhenRead(file) }
         try db.execute("PRAGMA user_version = 10;")
+    }
+
+    /// Schema 10 → 11: screenshots' OCR text gets a semantic vector in its own modality. The screenshot is read and
+    /// embedded again when it is next reached; until then its old image vector and OCR keyword text stay searchable.
+    private func migrateOCRModality() throws {
+        var files: [Int64] = []
+        try db.query("""
+            SELECT DISTINCT f.id FROM files f
+            JOIN segments s ON s.file = f.id JOIN fts ON fts.rowid = s.id
+            WHERE f.kind = 'screenshot' AND f.state = 'done' AND s.kind = 'ocr'
+              AND length(coalesce(fts.original, fts.body, s.excerpt, '')) >= 12
+            """) { files.append($0.int(0)) }
+        for file in files { try requeueWhenRead(file) }
+        try db.execute("PRAGMA user_version = 11;")
     }
 
     /// Rewrites keyword search's normalized text with the current normalizer and segmenter.
@@ -575,6 +590,16 @@ public final class IndexStore {
         try db.run("INSERT INTO fts(rowid, name, body) VALUES(?, ?, ?)",
                    [.int(db.lastInsertID), .text(SearchText.segmented(SearchText.normalized(Self.nameText(path)))),
                     .text(SearchText.segmented(SearchText.normalized(Self.folderText(path))))])
+    }
+
+    /// A screenshot's OCR text as keyword search has it, used only when a reindex can't read that same text again.
+    func indexedOCRText(of file: Int64) throws -> String? {
+        var text: String?
+        try db.query("""
+            SELECT coalesce(fts.original, fts.body) FROM segments s JOIN fts ON fts.rowid = s.id
+            WHERE s.file = ? AND s.kind = 'ocr' ORDER BY s.id LIMIT 1
+            """, [.int(file)]) { text = $0.text(0) }
+        return text
     }
 
     func deleteSegments(of file: Int64, keepingName: Bool) throws {

@@ -28,9 +28,10 @@ public enum SegmentKind: String, Sendable {
 }
 
 /// What produced a segment's vector. Scores are normalized per modality because text vectors score higher than
-/// image or audio vectors for the same topic (measured: 0.75–0.86 vs 0.67–0.78).
+/// image or audio vectors for the same topic (measured: 0.75–0.86 vs 0.67–0.78). OCR text is its own pool: it is
+/// embedded as text, but calibrated away from documents so screenshots don't inherit the document-text scale.
 public enum Modality: String, Sendable, CaseIterable {
-    case none, text, image, audio
+    case none, text, image, audio, ocr
 }
 
 /// Indexing settings. Anything that changes vectors is part of `fingerprint`; an index never mixes settings.

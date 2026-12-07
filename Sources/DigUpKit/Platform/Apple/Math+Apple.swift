@@ -16,5 +16,13 @@ extension Vectors {
                        into scores: UnsafeMutablePointer<Float>) {
         vDSP_mmul(rows, 1, query, 1, scores, 1, vDSP_Length(count), 1, vDSP_Length(dimension))
     }
+
+    /// `scores` is `count` rows by `queryCount` columns of `(count × dimension) · (dimension × queryCount)`.
+    /// `queriesTransposed` is that second matrix in row-major order: element `[k, q]` is query `q`'s `k`th float.
+    static func scores(of rows: UnsafePointer<Float>, count: Int, queriesTransposed: UnsafePointer<Float>,
+                       queryCount: Int, into scores: UnsafeMutablePointer<Float>) {
+        vDSP_mmul(rows, 1, queriesTransposed, 1, scores, 1, vDSP_Length(count), vDSP_Length(queryCount),
+                  vDSP_Length(dimension))
+    }
 }
 #endif

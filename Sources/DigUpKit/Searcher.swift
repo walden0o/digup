@@ -32,6 +32,13 @@ private struct VectorScoringContext: @unchecked Sendable {
     let query: UnsafePointer<Float>
     let scores: UnsafeMutablePointer<Float>
 }
+
+private struct VectorBatchScoringContext: @unchecked Sendable {
+    let matrix: UnsafeMutablePointer<Float16>
+    let queries: UnsafePointer<Float>
+    let queryCount: Int
+    let scores: UnsafeMutablePointer<Float>
+}
 #endif
 
 /// Hybrid search: meaning (EmbeddingGemma's vectors) + words (FTS5).
@@ -405,13 +412,22 @@ public final class Searcher {
         guard !sources.isEmpty else { return [] }
         // The strongest pair of one of the file's vectors and each row. (They're all L2-normalized: cosine is dot.)
         var scores = [Float](repeating: -.infinity, count: rowFile.count)
-        var query = [Float](repeating: 0, count: Vectors.dimension)
+        var flatSources: [Float] = []
+        flatSources.reserveCapacity(sources.count * Vectors.dimension)
         for source in sources {
+            var query = [Float](repeating: 0, count: Vectors.dimension)
             query.withUnsafeMutableBufferPointer { target in
                 Vectors.floats(fromHalf: matrix.halves + source * Vectors.dimension, count: Vectors.dimension,
                                to: target.baseAddress!)
             }
-            for (index, score) in score(query).enumerated() where score > scores[index] { scores[index] = score }
+            flatSources.append(contentsOf: query)
+        }
+        // A long PDF can have hundreds of source vectors. Score them in small groups: exact answers don't change,
+        // but the matrix is read once a group instead of once a page.
+        for first in stride(from: 0, to: sources.count, by: 8) {
+            let count = min(8, sources.count - first)
+            let group = Array(flatSources[(first * Vectors.dimension)..<((first + count) * Vectors.dimension)])
+            scoreMaximum(queries: group, queryCount: count, into: &scores)
         }
         // The scale is the other files': the file's own vectors score a perfect 1 against themselves, which
         // would pull the mean up and the deviation wide, and the best match's z down under the gate.
@@ -536,6 +552,66 @@ public final class Searcher {
             }
         }
         return scores
+    }
+
+    /// Adds a small group of query vectors to `scores`, keeping only each row's maximum. `queries` is query-major:
+    /// `queryCount` contiguous vectors of `Vectors.dimension` floats.
+    private func scoreMaximum(queries: [Float], queryCount: Int, into scores: inout [Float]) {
+        let rows = rowFile.count
+        guard let matrix, rows > 0, queryCount > 0 else { return }
+        queries.withUnsafeBufferPointer { queries in
+            scores.withUnsafeMutableBufferPointer { scores in
+                #if canImport(Accelerate)
+                // vDSP multiplies row-major matrices, so the query side is transposed once per group:
+                // (rows × 768) · (768 × queryCount) = rows × queryCount.
+                var transposed = [Float](repeating: 0, count: Vectors.dimension * queryCount)
+                for k in 0..<Vectors.dimension {
+                    for queryIndex in 0..<queryCount {
+                        transposed[k * queryCount + queryIndex] = queries[queryIndex * Vectors.dimension + k]
+                    }
+                }
+                transposed.withUnsafeBufferPointer { transposed in
+                    var products = [Float](repeating: 0, count: VectorStorage.blockRows * queryCount)
+                    products.withUnsafeMutableBufferPointer { products in
+                        var row = 0
+                        while row < rows {
+                            let count = min(VectorStorage.blockRows, rows - row)
+                            Vectors.floats(fromHalf: matrix.halves + row * Vectors.dimension,
+                                           count: count * Vectors.dimension, to: matrix.block)
+                            Vectors.scores(of: matrix.block, count: count, queriesTransposed: transposed.baseAddress!,
+                                           queryCount: queryCount, into: products.baseAddress!)
+                            for item in 0..<count {
+                                var best = scores[row + item]
+                                for queryIndex in 0..<queryCount {
+                                    best = max(best, products[item * queryCount + queryIndex])
+                                }
+                                scores[row + item] = best
+                            }
+                            row += count
+                        }
+                    }
+                }
+                #else
+                let context = VectorBatchScoringContext(matrix: matrix.halves, queries: queries.baseAddress!,
+                                                        queryCount: queryCount, scores: scores.baseAddress!)
+                @Sendable func scoreRows(_ first: Int, _ end: Int) {
+                    guard end > first else { return }
+                    Vectors.scoresMaximum(ofHalf: context.matrix + first * Vectors.dimension, count: end - first,
+                                          queries: context.queries, queryCount: context.queryCount,
+                                          into: context.scores + first)
+                }
+
+                let workers = min(8, ProcessInfo.processInfo.activeProcessorCount, max(1, rows / 2048))
+                if workers == 1 {
+                    scoreRows(0, rows)
+                } else {
+                    DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                        scoreRows(rows * worker / workers, rows * (worker + 1) / workers)
+                    }
+                }
+                #endif
+            }
+        }
     }
 
     /// This query's meaning scores: each vector's cosine similarity minus the average of its modality (text, image and

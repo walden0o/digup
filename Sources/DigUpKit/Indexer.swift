@@ -275,7 +275,7 @@ public final class Indexer {
             let seconds = Date().timeIntervalSince(started)
             // A job that started the model is startup time, not a per-page or per-chunk cost. Deferred text work often
             // never starts it in phase one; then these seconds are extraction only, and phase two adds its model time.
-            if modelWasRunning || worker == nil { measure(prepared, seconds: seconds) }
+            measure(prepared, seconds: seconds, countsTime: modelWasRunning || worker == nil)
             committed(index, job, results, seconds / Double(job.files.count))
         }
     }
@@ -291,19 +291,39 @@ public final class Indexer {
     }
 
     /// What a job read and how long it took (its reading and its model's work, which overlap), for `MeasuredCosts`.
-    private func measure(_ prepared: Prepared, seconds: Double) {
+    /// The vector share is recorded even when `countsTime` rejects a model-startup batch: those units still queue
+    /// their phase-two vectors, and leaving them out would make the share too high.
+    private func measure(_ prepared: Prepared, seconds: Double, countsTime: Bool) {
+        func time(_ name: String, units: Double) {
+            if countsTime { measured.add(costName(name), units: units, seconds: seconds) }
+        }
         switch prepared.payload {
         case .images(let screenshot, let ready):
-            measured.add(costName(screenshot ? "screenshot" : "image"), units: Double(ready.count), seconds: seconds)
-        case .pdf(let pages, _, _, _): measured.add(costName("pdfPage"), units: Double(pages.count), seconds: seconds)
+            if screenshot, defersVectors {
+                measured.addVectorShare("screenshot", units: Double(ready.count),
+                                        vectors: Double(ready.filter { $0.ocr.count >= 12 }.count))
+            }
+            time(screenshot ? "screenshot" : "image", units: Double(ready.count))
+        case .pdf(let pages, _, _, _):
+            if defersVectors {
+                let vectors = pages.filter { $0.garbled != nil || $0.imagePath == nil && SearchText.hasProse($0.text) }
+                measured.addVectorShare("pdfPage", units: Double(pages.count), vectors: Double(vectors.count))
+            }
+            time("pdfPage", units: Double(pages.count))
         case .doc(let chunks, _, _, _, _):
             // Chunks with a vector: a data dump's go to keyword search only and take next to nothing, which isn't
             // what a chunk of prose costs (the estimate can't tell them apart from a file's size).
             let worded = chunks.filter(SearchText.hasProse).count
-            if worded > 0 { measured.add(costName("docChunk"), units: Double(worded), seconds: seconds) }
-        case .audio(_, let duration): measured.add(costName("audioSecond"), units: duration, seconds: seconds)
-        case .video(_, _, let duration): measured.add(costName("videoSecond"), units: duration, seconds: seconds)
-        case .code(let file): measured.add(costName("codeStretch"), units: Double(file.pieces.count), seconds: seconds)
+            if defersVectors { measured.addVectorShare("docChunk", units: Double(worded), vectors: Double(worded)) }
+            if worded > 0 { time("docChunk", units: Double(worded)) }
+        case .audio(_, let duration): time("audioSecond", units: duration)
+        case .video(_, _, let duration): time("videoSecond", units: duration)
+        case .code(let file):
+            if defersVectors {
+                let worded = file.pieces.filter { SearchText.hasWords($0.text) }.count
+                measured.addVectorShare("codeStretch", units: Double(file.pieces.count), vectors: Double(worded))
+            }
+            time("codeStretch", units: Double(file.pieces.count))
         case .nothing: break
         }
     }

@@ -15,6 +15,18 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
         }
     }
 
+    /// How many first-phase units needed a deferred vector. Kept apart from timing because a batch skipped as model
+    /// startup time still counts in this share.
+    public struct VectorShare: Codable, Sendable, Equatable {
+        public var units = 0.0
+        public var vectors = 0.0
+
+        public init(units: Double = 0, vectors: Double = 0) {
+            self.units = units
+            self.vectors = vectors
+        }
+    }
+
     /// How this Mac compares to the M4 Pro behind `Costs`: 1 is as fast, 2 takes twice as long. `embedding` for the
     /// model's work (matrix multiplies on the GPU), `ocr` for RapidOCR's text recognition. `kinds`, when there: each of
     /// `Costs`' fields as it compares, measured with the model itself (Linux and Windows, `digup speed --model`), in
@@ -40,9 +52,26 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
 
     /// By the name of the `Costs` field they measure ("image", "pdfPage", …).
     public var tallies: [String: Tally] = [:]
+    public var vectorShares: [String: VectorShare] = [:]
     public var speed: Speed?
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey { case tallies, vectorShares, speed }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        tallies = try container.decodeIfPresent([String: Tally].self, forKey: .tallies) ?? [:]
+        vectorShares = try container.decodeIfPresent([String: VectorShare].self, forKey: .vectorShares) ?? [:]
+        speed = try container.decodeIfPresent(Speed.self, forKey: .speed)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(tallies, forKey: .tallies)
+        if !vectorShares.isEmpty { try container.encode(vectorShares, forKey: .vectorShares) }
+        try container.encodeIfPresent(speed, forKey: .speed)
+    }
 
     /// Units a kind needs before its measured cost is trusted: a few dozen files, or minutes of media.
     static let enough: [String: Double] = [
@@ -56,15 +85,27 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
         guard units > 0, seconds > 0 else { return }
         var tally = tallies[name, default: Tally()]
         let base = Self.baseCostName(name)
-        // Phase pairs are cumulative: aging one side without the other would distort the share of units that need
-        // phase two. Device/model moves clear all tallies (`setSpeed`), so they don't need the same recency discount.
-        if base == name, tally.units > 10 * (Self.enough[base] ?? 20) {
+        if tally.units > 10 * (Self.enough[base] ?? 20) {
             tally.seconds /= 2
             tally.units /= 2
         }
         tally.seconds += seconds
         tally.units += units
         tallies[name] = tally
+    }
+
+    /// `vectors` of `units` first-phase units needed a deferred vector. Both halves age together, so the share stays
+    /// correct even when model-startup batches are left out of the first phase's timing sample.
+    public mutating func addVectorShare(_ name: String, units: Double, vectors: Double) {
+        guard units > 0, vectors >= 0 else { return }
+        var share = vectorShares[name, default: VectorShare()]
+        if share.units > 10 * (Self.enough[Self.baseCostName(name)] ?? 20) {
+            share.units /= 2
+            share.vectors /= 2
+        }
+        share.units += units
+        share.vectors += vectors
+        vectorShares[name] = share
     }
 
     /// `Costs`' fields by the names tallies go by.
@@ -74,8 +115,8 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
     }
 
     /// `docChunk` and its kindred keys are complete measurements from before two-phase indexing (or from the CLI's
-    /// inline embedding). `.first` and `.second` are the two phases of one kind, aged independently: discounting old
-    /// extraction units must never discount newer embedding seconds differently.
+    /// inline embedding). `.first` and `.second` are the two phases of one kind, aged independently; the share of units
+    /// needing phase two is kept separately in `vectorShares`.
     static func baseCostName(_ name: String) -> String {
         for suffix in [".first", ".second"] where name.hasSuffix(suffix) {
             return String(name.dropLast(suffix.count))
@@ -96,13 +137,14 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
     private func measuredCost(for name: String) -> (rate: Double, seconds: Double, units: Double)? {
         if let first = measurement(for: name + ".first") {
             // Phase one is measured over every page/stretch/screenshot; phase two only over the rows that needed a
-            // deferred vector. Scale its per-vector rate by that share: a scan-only PDF page or a screenshot with no
-            // OCR text must not be charged a text vector it never gets. With no second-phase rows at all, phase one
-            // is still the best measured cost rather than nothing.
-            guard let second = tallies[name + ".second"], second.units > 0, second.seconds > 0 else {
+            // deferred vector. Scale its per-vector rate by the share recorded when those units were read: a scan-only
+            // PDF page or a screenshot with no OCR text must not be charged a text vector it never gets. With no
+            // second-phase rows at all, phase one is still the best measured cost rather than nothing.
+            guard let second = tallies[name + ".second"], second.units > 0, second.seconds > 0,
+                  let vectorShare = vectorShares[name], vectorShare.units > 0 else {
                 return (first.rate, first.seconds, first.units)
             }
-            let share = min(1, second.units / first.units)
+            let share = min(1, vectorShare.vectors / vectorShare.units)
             let secondRate = second.seconds / second.units * share
             return (first.rate + secondRate, first.seconds + second.seconds, first.units)
         }
@@ -186,7 +228,7 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
         lock.withLock {
             var saved = load(from: folder)
             saved.speed = speed
-            if forgetTallies { saved.tallies = [:] }
+            if forgetTallies { saved.tallies = [:]; saved.vectorShares = [:] }
             saved.save(to: folder)
         }
     }
@@ -196,6 +238,7 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
         lock.withLock {
             var saved = load(from: folder)
             for (name, tally) in new.tallies { saved.add(name, units: tally.units, seconds: tally.seconds) }
+            for (name, share) in new.vectorShares { saved.addVectorShare(name, units: share.units, vectors: share.vectors) }
             saved.save(to: folder)
         }
     }

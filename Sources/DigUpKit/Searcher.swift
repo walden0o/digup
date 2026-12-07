@@ -439,11 +439,16 @@ public final class Searcher {
                 var row = 0
                 while row < rows {
                     let count = min(VectorStorage.blockRows, rows - row)
+                    #if canImport(Accelerate)
                     Vectors.floats(fromHalf: matrix.halves + row * Vectors.dimension, count: count * Vectors.dimension,
                                    to: matrix.block)
                     // (count × 768) · (768 × 1)
                     Vectors.scores(of: matrix.block, count: count, query: query.baseAddress!,
                                    into: scores.baseAddress! + row)
+                    #else
+                    Vectors.scores(ofHalf: matrix.halves + row * Vectors.dimension, count: count,
+                                   query: query.baseAddress!, into: scores.baseAddress! + row)
+                    #endif
                     row += count
                 }
             }

@@ -50,6 +50,8 @@ public final class Indexer {
     /// Two-phase indexing: document text is committed to keyword search first and its vectors go into the persistent
     /// `vector_queue` for `finishQueuedVectors`. Off in direct tests/CLI uses that expect a run to finish semantic indexing.
     public var defersVectors = false
+    /// Queued media the last `finishQueuedVectors` pass left alone because their files weren't there (a drive can be away).
+    public private(set) var missingVectorJobs = 0
     /// The index folder, where what indexing costs on this Mac is kept (`MeasuredCosts`) for estimates. Unset: nothing
     /// is kept.
     public var costsFolder: URL?
@@ -397,6 +399,7 @@ public final class Indexer {
                                     shouldStop: () -> Bool = { false },
                                     onBatch: (Int, Int) -> Void = { _, _ in }) throws -> Int {
         var done = 0
+        missingVectorJobs = 0
         defer {
             if let costsFolder, measured.hasMeasurements {
                 MeasuredCosts.merge(measured, into: costsFolder)
@@ -424,6 +427,7 @@ public final class Indexer {
                 measureVectorJobs(textJobs, seconds: seconds)
             }
             let imageJobs = jobs.filter { $0.input == .image }
+            var missingImages = 0
             if !imageJobs.isEmpty {
                 let started = Date()
                 var embedded: [(VectorJob, [Float])] = []
@@ -431,10 +435,22 @@ public final class Indexer {
                 defer { try? FileManager.default.removeItem(at: folder) }
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 for job in imageJobs {
+                    let screenshot = job.fileKind == .screenshot
+                    let image: ImageExtractor.Prepared
                     do {
-                        let screenshot = job.fileKind == .screenshot
-                        let image = try ImageExtractor.prepare(URL(fileURLWithPath: job.path), maxPixel: screenshot ? 1536 : 1024,
-                                                               minSide: options.minImageSide, to: folder, png: screenshot)
+                        image = try ImageExtractor.prepare(URL(fileURLWithPath: job.path), maxPixel: screenshot ? 1536 : 1024,
+                                                           minSide: options.minImageSide, to: folder, png: screenshot)
+                    } catch {
+                        // A removable drive can be away while its files stay indexed. Keep that job for the next helper
+                        // instead of losing the picture's meaning vector forever; a corrupt file still fails as before.
+                        if !FileManager.default.fileExists(atPath: job.path) {
+                            missingImages += 1
+                        } else {
+                            try store.failVectorJob(job, detail: "\(error)")
+                        }
+                        continue
+                    }
+                    do {
                         let embedding = try worker.embedImages([image.path],
                                                                budget: screenshot ? options.screenshotBudget : options.photoBudget)
                         guard let vector = embedding.first?.vector else {
@@ -460,8 +476,15 @@ public final class Indexer {
                 }
                 measureVectorJobs(embedded.map(\.0), seconds: seconds)
             }
-            done += jobs.count
-            onBatch(done, jobs.count)
+            let processed = jobs.count - missingImages
+            done += processed
+            onBatch(done, processed)
+            // Missing pictures stay queued. Stop this pass here rather than spinning on the same first queue row; the
+            // next sync/helper tries them again when the drive is back.
+            if missingImages > 0 {
+                missingVectorJobs += missingImages
+                break
+            }
         }
         return done
     }

@@ -310,6 +310,14 @@ final class IndexService: @unchecked Sendable {
             if embedded > 0 {
                 emit(["event": "summary", "vectors": embedded, "code": part.code,
                       "ms": Int(Date().timeIntervalSince(started) * 1000)])
+            } else if part.indexer.missingVectorJobs > 0 {
+                let interrupted = lock.withLock {
+                    stopRequested || (!immediateOnly && !backfillAllowed)
+                        || (Date() >= yieldAt && (syncRequested || part.code && codeSyncRequested))
+                }
+                // Missing pictures keep their vector jobs. Leave rather than spin on them, unless a sync/stop already
+                // interrupted this pass; a later helper retries once the drive is back.
+                if !interrupted { return false }
             }
             return true
         } catch {

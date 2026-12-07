@@ -828,6 +828,33 @@ struct EvalFile: Decodable {
     let queries: [Query]
 }
 
+
+/// `path` with `.`/`..` and duplicate separators folded away, but without resolving symlinks. Eval paths are compared
+/// as strings, so symlink resolution here would make the same folder compare differently depending on how the walk
+/// was started (and macOS's /private/var distinction worse).
+private func lexicalStandardizedPath(_ path: String) -> String {
+    var out: [String] = []
+    for component in (path as NSString).pathComponents {
+        if component == "/" || component == "\\" {
+            if out.isEmpty { out.append(component) }
+            continue
+        }
+        if component == "." { continue }
+        if component == ".." {
+            let rooted = out.first == "/" || out.first == "\\"
+            let drive = out.count == 1 && out.first?.hasSuffix(":") == true
+            if out.count > (rooted ? 1 : 0), out.last != "..", !drive {
+                out.removeLast()
+            } else if !rooted, !drive {
+                out.append("..")
+            }
+            continue
+        }
+        out.append(component)
+    }
+    return out.isEmpty ? "." : NSString.path(withComponents: out)
+}
+
 func evaluate(_ args: Arguments) throws {
     guard let file = args.positional.first else { throw CLIError("which eval file?") }
     let evalURL = URL(fileURLWithPath: (file as NSString).expandingTildeInPath)
@@ -844,9 +871,9 @@ func evaluate(_ args: Arguments) throws {
         base = testbed + eval.base.dropFirst("~/DigUpTestbed".count)
     }
     // Search hits are spelled as standardized absolute paths; an eval that reaches a shared fixture through `..`
-    // has to compare the same spelling. `standardizingPath` is lexical only: unlike URL.standardizedFileURL,
-    // it does not rewrite macOS's real /private/var paths to /var.
-    base = (base as NSString).standardizingPath
+    // has to compare the same spelling. This is lexical only: resolving symlinks here would rewrite macOS's real
+    // /private/var paths to /var, and lose a spelling the walk may have used.
+    base = lexicalStandardizedPath(base)
     // "code: …" queries search the code index (with its prompt), the others the main one.
     let isCode = eval.queries.map { CodeQuery.text(of: $0.q) != nil }
     let texts = eval.queries.map { CodeQuery.text(of: $0.q) ?? $0.q }
@@ -872,10 +899,11 @@ func evaluate(_ args: Arguments) throws {
         let strong = Searcher.strongCount(hits)
         shown += strong
         listed += hits.count
-        let targets: [(path: String, range: ClosedRange<Double>?)] = query.expect.map { entry in
+        let targets: [(paths: Set<String>, range: ClosedRange<Double>?)] = query.expect.map { entry in
             let parts = entry.split(separator: "@", maxSplits: 1)
             let range = parts.count == 2 ? parts[1].split(separator: "-").compactMap { Double($0) } : []
-            return (base + "/" + parts[0], range.count == 2 ? range[0]...range[1] : nil)
+            let path = base + "/" + parts[0]
+            return ([path, FolderSelection.realPath(path)], range.count == 2 ? range[0]...range[1] : nil)
         }
         // A place to be at: a page or moment starts in the range; a stretch of code overlaps it (its lines or cells).
         func at(_ hit: SearchHit, _ range: ClosedRange<Double>) -> Bool {
@@ -885,7 +913,7 @@ func evaluate(_ args: Arguments) throws {
         }
         let rank = hits.firstIndex { hit in
             targets.contains { target in
-                hit.path == target.path && (target.range.map { at(hit, $0) } ?? true)
+                target.paths.contains(hit.path) && (target.range.map { at(hit, $0) } ?? true)
             }
         }.map { $0 + 1 }
         if let rank, rank > strong { folded += 1 }

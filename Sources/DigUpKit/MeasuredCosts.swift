@@ -57,6 +57,8 @@ public struct MeasuredCosts: Codable, Sendable, Equatable {
 
     public init() {}
 
+    var hasMeasurements: Bool { !tallies.isEmpty || !vectorShares.isEmpty }
+
     private enum CodingKeys: String, CodingKey { case tallies, vectorShares, speed }
 
     public init(from decoder: any Decoder) throws {

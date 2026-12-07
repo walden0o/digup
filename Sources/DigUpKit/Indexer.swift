@@ -254,7 +254,7 @@ public final class Indexer {
             for pending in ahead.values {
                 try? FileManager.default.removeItem(at: pending.wait().folder)
             }
-            if let costsFolder, !measured.tallies.isEmpty {
+            if let costsFolder, measured.hasMeasurements {
                 MeasuredCosts.merge(measured, into: costsFolder)
                 measured = MeasuredCosts()
             }
@@ -396,7 +396,7 @@ public final class Indexer {
                                     onBatch: (Int, Int) -> Void = { _, _ in }) throws -> Int {
         var done = 0
         defer {
-            if let costsFolder, !measured.tallies.isEmpty {
+            if let costsFolder, measured.hasMeasurements {
                 MeasuredCosts.merge(measured, into: costsFolder)
                 measured = MeasuredCosts()
             }

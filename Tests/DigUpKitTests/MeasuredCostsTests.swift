@@ -79,6 +79,11 @@ import Testing
         firstOnly.add("docChunk.first", units: 30, seconds: 3)
         #expect(firstOnly.costs.docChunk == 0.1)
 
+        // A share-only measurement (a model-startup batch with no timing sample) is still measurement to save.
+        var shareOnly = MeasuredCosts()
+        shareOnly.addVectorShare("screenshot", units: 8, vectors: 0)
+        #expect(shareOnly.hasMeasurements)
+
         // A complete inline measurement from before two-phase indexing still works on its own.
         var inline = MeasuredCosts()
         inline.add("docChunk", units: 30, seconds: 15)

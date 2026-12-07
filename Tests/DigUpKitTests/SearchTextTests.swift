@@ -161,11 +161,17 @@ import Testing
         let store = try IndexStore(directory: folder)
         let id = try store.insert(Candidate(path: "/docs/青岚站电池校准手册.pdf", kind: .pdf, size: 1, mtime: 1, inode: 1,
                                             device: 1))
-        try store.addSegment(file: id, kind: .page, modality: .text, loc: 3, text: "备用电池的电压是 47.6 伏。")
+        let filler = String(repeating: "一般记录。", count: 400)
+        try store.addSegment(file: id, kind: .page, modality: .text, loc: 3,
+                             text: filler + "备用电池的电压是 47.6 伏。")
         let searcher = try Searcher(store: store, loadVectors: false)
         let hit = try searcher.search("青岚站备用电池的校准电压是多少", queryVector: nil).first
         #expect(hit?.segment == .page)
         #expect(hit?.loc == 3)
+        #expect(hit?.excerpt?.contains("«") == true)
+        let required = try #require(hit)
+        let sources = Answering.sources(from: [required], text: { try? searcher.passage(ofSegment: $0) })
+        #expect(sources.first?.text.contains("备用电池的电压是 47.6 伏。") == true)
     }
 
     @Test func aNameHitReadsTheDensestChinesePartOfALongPage() throws {
@@ -379,6 +385,13 @@ extension SearchTextTests {
 }
 
 extension SearchTextTests {
+    @Test func aContinuousChineseSnippetStaysAroundItsMatch() {
+        let text = String(repeating: "一般记录。", count: 400) + "备用电池的电压是 47.6 伏。"
+        let snippet = SearchText.snippet(text, terms: ["备用", "电池", "电压"])
+        #expect(snippet?.contains("«备用»") == true)
+        #expect((snippet?.count ?? 1000) < 100)
+    }
+
     @Test func ideographicWordsMatchMidSentence() {
         let text = "承租方违约时需支付违约金5000元,违约金不得抵扣租金。"
         #expect(SearchText.matches(of: "违约金", in: text).count == 2)
@@ -414,3 +427,6 @@ extension SearchTextTests {
         #expect(Searcher.patterns(["milk"], prefixLast: true) == ["\"milk\"*"])
     }
 }
+
+
+

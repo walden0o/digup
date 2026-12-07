@@ -287,8 +287,9 @@ public final class Searcher {
                     }) else { continue }
                     var replacement: String?
                     try store.db.query("""
-                        SELECT snippet(fts, 1, '«', '»', '…', 12), fts.original FROM fts WHERE rowid = ?
-                        """, [.int(best.key)]) { row in
+                        SELECT snippet(fts, 1, '«', '»', '…', 12), fts.original FROM fts
+                        WHERE rowid = ? AND fts MATCH ?
+                        """, [.int(best.key), .text(patterns.joined(separator: " OR "))]) { row in
                         replacement = row.text(1).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(0)
                     }
                     words[index] = (file, best.key, replacement)

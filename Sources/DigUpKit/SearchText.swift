@@ -231,14 +231,20 @@ public enum SearchText {
         var start = first.lowerBound, before = 0
         while start > text.startIndex, before < words / 3 {
             start = text.index(before: start)
-            if text[start].isWhitespace, start < first.lowerBound, !text[text.index(after: start)].isWhitespace {
+            // An ideograph is a token of its own in the FTS index. Count it as one here too: continuous Chinese
+            // has no spaces, so whitespace counting would otherwise start the excerpt at the beginning of the file.
+            if text[start].unicodeScalars.contains(where: { Script.ideographic($0.value) }) {
+                before += 1
+            } else if text[start].isWhitespace, start < first.lowerBound, !text[text.index(after: start)].isWhitespace {
                 before += 1
             }
         }
         if start > text.startIndex || text[start].isWhitespace { start = text.index(after: start) }
         var end = first.upperBound, after = 0
         while end < text.endIndex, after < words - before {
-            if text[end].isWhitespace { after += 1 }
+            if text[end].isWhitespace || text[end].unicodeScalars.contains(where: { Script.ideographic($0.value) }) {
+                after += 1
+            }
             end = text.index(after: end)
         }
         var out = start > text.startIndex ? "…" : ""

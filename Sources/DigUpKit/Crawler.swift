@@ -120,8 +120,7 @@ public enum Crawler {
 
     public static func crawl(_ roots: [URL], options: IndexOptions,
                              progress: ((CrawlProgress) -> Void)? = nil) -> CrawlReport {
-        let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser.path
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
         var report = CrawlReport()
         var projectRoots = Set<String>()
         let repos = GitRepoBox()
@@ -142,8 +141,8 @@ public enum Crawler {
                 let entries = FileSystem.entries(in: directory)
                 #else
                 let keys = FileSystem.crawlKeys
-                let urls = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys,
-                                                        options: [.skipsHiddenFiles])) ?? []
+                let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys,
+                                                                         options: [.skipsHiddenFiles])) ?? []
                 let entries = urls.map { CrawlEntry(url: $0) }
                 #endif
                 result.checked = entries.count

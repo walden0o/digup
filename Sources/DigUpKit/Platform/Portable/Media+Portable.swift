@@ -108,6 +108,11 @@ extension AudioExtractor {
     /// ≤ 30 s. Streams: memory stays at one window, even for a 3-hour podcast.
     static func windows(of url: URL, window: Double, hop: Double, minimum: Double = 2, to folder: URL) async throws
         -> (pieces: [MediaPiece], duration: Double) {
+        try windowsSync(of: url, window: window, hop: hop, minimum: minimum, to: folder)
+    }
+
+    static func windowsSync(of url: URL, window: Double, hop: Double, minimum: Double = 2, to folder: URL) throws
+        -> (pieces: [MediaPiece], duration: Double) {
         guard MediaInfo.streams(of: url).audio else { return ([], 0) }
         let duration = MediaInfo.duration(of: url) ?? 0
         let windowSamples = Int(window * sampleRate), hopSamples = Int(hop * sampleRate)
@@ -154,6 +159,11 @@ extension VideoExtractor {
     /// previous kept one (8×8 average hash within 4 bits) only extends it.
     static func keyframes(of url: URL, every interval: Double, maxPixel: Int, maxFrames: Int = 1200, to folder: URL)
         async throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
+        try keyframesSync(of: url, every: interval, maxPixel: maxPixel, maxFrames: maxFrames, to: folder)
+    }
+
+    static func keyframesSync(of url: URL, every interval: Double, maxPixel: Int, maxFrames: Int = 1200, to folder: URL)
+        throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
         let streams = MediaInfo.streams(of: url)
         let duration = MediaInfo.duration(of: url) ?? 0
         guard duration > 0, streams.video else { return ([], duration, streams.audio) }
@@ -195,6 +205,10 @@ extension VideoExtractor {
 
     /// The frame shown at `seconds`, its long side at most `pixels`, as a JPEG for a preview.
     static func frame(at seconds: Double, of url: URL, pixels: Int, to out: URL) async throws {
+        try frameSync(at: seconds, of: url, pixels: pixels, to: out)
+    }
+
+    static func frameSync(at seconds: Double, of url: URL, pixels: Int, to out: URL) throws {
         let at = max(0, seconds)
         let rest = ["-frames:v", "1", "-vf",
                     "scale='min(iw,\(pixels))':'min(ih,\(pixels))':force_original_aspect_ratio=decrease",

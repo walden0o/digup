@@ -18,6 +18,7 @@ public struct FileRecord: Sendable {
 public enum VectorJobInput: String, Sendable {
     case text
     case image
+    case media   // the file itself must be decoded again (audio/video)
 }
 
 /// A segment whose content is already indexed but whose meaning vector still has to be embedded.
@@ -704,6 +705,28 @@ public final class IndexStore {
             UPDATE segments SET vec = ?, modality = ?
             WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
             """, [.blob(Vectors.half(vector)), .text(modality.rawValue), .int(segment), .int(segment), .text(token)])
+        try db.run("DELETE FROM vector_queue WHERE segment = ? AND token = ?", [.int(segment), .text(token)])
+    }
+
+    /// Whether this exact queued generation is still live. Rowids can be reused by a reindex; the token is what
+    /// distinguishes the old extraction/embedding work from its replacement.
+    func hasVectorJob(segment: Int64, token: String) throws -> Bool {
+        var found = false
+        try db.query("SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?", [.int(segment), .text(token)]) { _ in
+            found = true
+        }
+        return found
+    }
+
+    /// Removes a media job's vector-only placeholder after its real audio/frame segments have been written. The token
+    /// guard keeps a reindexed replacement segment with a reused rowid from being deleted.
+    func removeVectorJobPlaceholder(segment: Int64, token: String) throws {
+        try db.run("""
+            DELETE FROM segments
+            WHERE id = ? AND vec IS NULL
+              AND NOT EXISTS(SELECT 1 FROM fts WHERE rowid = ?)
+              AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
+            """, [.int(segment), .int(segment), .int(segment), .text(token)])
         try db.run("DELETE FROM vector_queue WHERE segment = ? AND token = ?", [.int(segment), .text(token)])
     }
 

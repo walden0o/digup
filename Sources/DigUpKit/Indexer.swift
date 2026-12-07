@@ -238,10 +238,12 @@ public final class Indexer {
         // batches decoding at once, but commit them strictly in indexing order: the model and SQLite stay serial.
         // Media and PDF batches can hold many rendered pages or WAV windows in scratch, so they cost two slots: at
         // most two of them are in flight, as before this pipeline was widened, while cheap text/image work can go four deep.
+        // Two-phase media batches only probe metadata here; their decode artifacts belong to the second phase instead.
         let scratchBudget = 4
         func cost(of job: Job) -> Int {
             switch job.files[0].kind {
-            case .pdf, .audio, .video: 2
+            case .pdf: 2
+            case .audio, .video: defersVectors ? 1 : 2
             default: 1
             }
         }
@@ -291,7 +293,8 @@ public final class Indexer {
     private func costName(_ name: String) -> String {
         guard defersVectors else { return name }
         switch name {
-        case "screenshot", "image", "pdfPage", "docChunk", "codeStretch": return name + ".first"
+        case "screenshot", "image", "pdfPage", "docChunk", "codeStretch", "audioSecond", "videoSecond":
+            return name + ".first"
         default: return name
         }
     }
@@ -331,6 +334,18 @@ public final class Indexer {
             if worded > 0 { time("docChunk", units: Double(worded)) }
         case .audio(_, let duration): time("audioSecond", units: duration)
         case .video(_, _, let duration): time("videoSecond", units: duration)
+        case .audioDeferred(_, let duration):
+            // Phase two decodes the media whether or not any window survives silence/duplicate filtering, so every
+            // measured second of media carries a second-phase share.
+            if defersVectors, let duration {
+                measured.addVectorShare("audioSecond", units: duration, vectors: duration)
+            }
+            time("audioSecond", units: duration ?? 0)
+        case .videoDeferred(let duration):
+            if defersVectors, let duration {
+                measured.addVectorShare("videoSecond", units: duration, vectors: duration)
+            }
+            time("videoSecond", units: duration ?? 0)
         case .code(let file):
             if defersVectors {
                 let worded = file.pieces.filter { SearchText.hasWords($0.text) }.count
@@ -516,11 +531,152 @@ public final class Indexer {
                 }
                 measureVectorJobs(embedded.map(\.0), seconds: seconds)
             }
-            let processed = jobs.count - missingImages
+            var missingMedia = 0
+            for job in jobs where job.input == .media {
+                if try finishMediaVectorJob(job, embeddingWorker: embeddingWorker) == .missing {
+                    missingMedia += 1
+                }
+            }
+            let processed = jobs.count - missingImages - missingMedia
             done += processed
             onBatch(done, processed)
         }
         return done
+    }
+
+    private enum MediaJobResult {
+        case done
+        case missing
+    }
+
+    /// The second phase of one audio/video file. The first phase couldn't know how many rows there would be:
+    /// silence removes audio windows and duplicate-frame filtering removes frames. Decode now, embed the surviving
+    /// pieces, and replace the one placeholder with real timed rows only if this exact queue generation is still live.
+    private func finishMediaVectorJob(
+        _ job: VectorJob,
+        embeddingWorker: () throws -> (worker: any Embedder, startup: Double)
+    ) throws -> MediaJobResult {
+        if !FileManager.default.fileExists(atPath: job.path) {
+            try store.markVectorJobMissing(segment: job.segment, token: job.token)
+            return .missing
+        }
+        let folder = scratch.appendingPathComponent("media-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let started = Date()
+        let mediaOptions = options
+        var startupSeconds = 0.0
+        var duration = 0.0
+        var frames: [MediaPiece] = []
+        var sound: [MediaPiece] = []
+
+        do {
+            // A runaway ffmpeg/AVFoundation decode needs the same watchdog attribution as first-phase extraction.
+            Self.startReading(job.path)
+            defer { Self.stopReading(job.path) }
+            switch job.fileKind {
+            case .audio:
+                let (pieces, mediaDuration) = try audioWindows(of: URL(fileURLWithPath: job.path),
+                                                               window: mediaOptions.audioWindow,
+                                                               hop: mediaOptions.audioHop, to: folder)
+                sound = pieces
+                duration = mediaDuration
+            case .video:
+                let extracted = try videoKeyframes(of: URL(fileURLWithPath: job.path), every: mediaOptions.frameInterval,
+                                                   maxPixel: 1024, to: folder)
+                frames = extracted.frames
+                duration = extracted.duration
+                if extracted.hasAudio {
+                    sound = try audioWindows(of: URL(fileURLWithPath: job.path), window: mediaOptions.audioWindow,
+                                             hop: mediaOptions.audioHop, to: folder).pieces
+                }
+            default:
+                throw ExtractError.unreadable("queued media job is \(job.fileKind.rawValue), not audio or video")
+            }
+        } catch {
+            if !FileManager.default.fileExists(atPath: job.path) {
+                try store.markVectorJobMissing(segment: job.segment, token: job.token)
+                return .missing
+            }
+            try store.failVectorJob(job, detail: "\(error)")
+            return .done
+        }
+
+        // Portable ffprobe/probing can return "no streams" without throwing when a removable drive went away after
+        // the first existence check. Don't mistake that for an empty but healthy media file and drop the job forever.
+        if !FileManager.default.fileExists(atPath: job.path) {
+            try store.markVectorJobMissing(segment: job.segment, token: job.token)
+            return .missing
+        }
+
+        var frameVectors: [Embedding] = []
+        var soundVectors: [Embedding] = []
+        // Startup is a batch-level failure: keep the queued media job instead of mistaking it for a corrupt file.
+        var startedWorker: (worker: any Embedder, startup: Double)?
+        if !frames.isEmpty || !sound.isEmpty {
+            let made = try embeddingWorker()
+            startupSeconds += made.startup
+            startedWorker = made
+        }
+        do {
+            if let startedWorker {
+                if !frames.isEmpty {
+                    frameVectors = try startedWorker.worker.embedImages(frames.map(\.path), budget: options.frameBudget)
+                    guard frameVectors.count == frames.count else {
+                        throw WorkerError.failed("embedded \(frameVectors.count) frame vectors for \(frames.count) frames")
+                    }
+                }
+                if !sound.isEmpty {
+                    soundVectors = try startedWorker.worker.embedAudio(sound.map(\.path))
+                    guard soundVectors.count == sound.count else {
+                        throw WorkerError.failed("embedded \(soundVectors.count) audio vectors for \(sound.count) windows")
+                    }
+                }
+            }
+        } catch let error as WorkerError {
+            if case .died = error { throw error }
+            if case .failed(let why) = error {
+                try store.failVectorJob(job, detail: why)
+            } else {
+                try store.failVectorJob(job, detail: "\(error)")
+            }
+            return .done
+        } catch {
+            try store.failVectorJob(job, detail: "\(error)")
+            return .done
+        }
+
+        let empty = frames.isEmpty && sound.isEmpty
+        var info = (try? store.info(of: job.file)) ?? [:]
+        info["duration"] = String(format: "%.1f", duration)
+        if job.fileKind == .video {
+            info["frames"] = "\(frames.count)"
+            info["sound_windows"] = "\(sound.count)"
+        }
+        let state = empty ? "skipped" : "done"
+        let detail: String? = empty
+            ? (job.fileKind == .audio ? "silent or shorter than 2 s" : "no frames or sound")
+            : nil
+        var completed = false
+        try store.db.transaction {
+            guard try store.hasVectorJob(segment: job.segment, token: job.token) else { return }
+            for (frame, embedding) in zip(frames, frameVectors) {
+                try store.addSegment(file: job.file, kind: .frame, modality: .image, loc: frame.start,
+                                     locEnd: frame.end, vector: embedding.vector)
+            }
+            for (piece, embedding) in zip(sound, soundVectors) {
+                try store.addSegment(file: job.file, kind: .audio, modality: .audio, loc: piece.start,
+                                     locEnd: piece.end, vector: embedding.vector)
+            }
+            try store.removeVectorJobPlaceholder(segment: job.segment, token: job.token)
+            try store.finish(job.file, state: state, detail: detail, info: info)
+            completed = true
+        }
+        if completed, duration > 0 {
+            let name = job.fileKind == .audio ? "audioSecond.second" : "videoSecond.second"
+            measured.add(name, units: duration, seconds: max(0, Date().timeIntervalSince(started) - startupSeconds))
+        }
+        return .done
     }
 
     /// Adds a second-phase batch's model time beside the first phase's cost for its kind. Each queued row is
@@ -570,6 +726,9 @@ public final class Indexer {
         case doc(chunks: [String], sections: [String?], read: Range<Int>, total: Int, characters: Int)
         case audio(pieces: [MediaPiece], duration: Double)
         case video(frames: [MediaPiece], sound: [MediaPiece], duration: Double)
+        /// Only cheap metadata/tags have been read; decoding and embedding are a queued second-phase media job.
+        case audioDeferred(tags: String?, duration: Double?)
+        case videoDeferred(duration: Double?)
         case code(CodeExtractor.File)
     }
 
@@ -655,13 +814,14 @@ public final class Indexer {
     private func prepare(_ job: Job) -> PendingBatch {
         jobsPrepared += 1
         let (options, folder) = (options, scratch.appendingPathComponent("batch-\(jobsPrepared)"))
-        let pending = PendingBatch { Self.prepare(job, options: options, into: folder) }
+        let deferred = defersVectors
+        let pending = PendingBatch { Self.prepare(job, options: options, defersVectors: deferred, into: folder) }
         preparing.async { pending.perform() }
         return pending
     }
 
 
-    static func prepare(_ job: Job, options: IndexOptions, into folder: URL) -> Prepared {
+    static func prepare(_ job: Job, options: IndexOptions, defersVectors: Bool, into folder: URL) -> Prepared {
         let batch = job.files
         var prepared = Prepared(batch: batch, step: job.step, immediateVectors: job.immediateVectors, folder: folder)
         let url = URL(fileURLWithPath: batch[0].path)
@@ -720,21 +880,25 @@ public final class Indexer {
                 prepared.payload = .doc(chunks: pieces[read].map(\.text), sections: pieces[read].map(\.section),
                                         read: read, total: pieces.count, characters: text.count)
             case .audio:
-                let (window, hop) = (options.audioWindow, options.audioHop)
-                let (pieces, duration) = try runBlocking {
-                    try await AudioExtractor.windows(of: url, window: window, hop: hop, to: folder)
+                if defersVectors {
+                    prepared.payload = .audioDeferred(tags: MusicTags.of(url), duration: MediaInfo.duration(of: url))
+                } else {
+                    let (window, hop) = (options.audioWindow, options.audioHop)
+                    let (pieces, duration) = try audioWindows(of: url, window: window, hop: hop, to: folder)
+                    prepared.payload = .audio(pieces: pieces, duration: duration)
                 }
-                prepared.payload = .audio(pieces: pieces, duration: duration)
             case .video:
-                let (interval, window, hop) = (options.frameInterval, options.audioWindow, options.audioHop)
-                let (frames, duration, hasAudio) = try runBlocking {
-                    try await VideoExtractor.keyframes(of: url, every: interval, maxPixel: 1024, to: folder)
+                if defersVectors {
+                    prepared.payload = .videoDeferred(duration: MediaInfo.duration(of: url))
+                } else {
+                    let (interval, window, hop) = (options.frameInterval, options.audioWindow, options.audioHop)
+                    let (frames, duration, hasAudio) = try videoKeyframes(of: url, every: interval, maxPixel: 1024,
+                                                                          to: folder)
+                    let sound = hasAudio
+                        ? try audioWindows(of: url, window: window, hop: hop, to: folder).pieces
+                        : []
+                    prepared.payload = .video(frames: frames, sound: sound, duration: duration)
                 }
-                let sound = hasAudio
-                    ? try runBlocking { try await AudioExtractor.windows(of: url, window: window, hop: hop, to: folder) }
-                        .pieces
-                    : []
-                prepared.payload = .video(frames: frames, sound: sound, duration: duration)
             case .code:
                 prepared.payload = .code(try CodeExtractor.read(url, options: options))
             }
@@ -802,6 +966,11 @@ public final class Indexer {
                 results[0] = try audio(batch[0], pieces: pieces, duration: duration)
             case .video(let frames, let sound, let duration):
                 results[0] = try video(batch[0], frames: frames, sound: sound, duration: duration)
+            case .audioDeferred(let tags, let duration):
+                results[0] = try deferredAudio(batch[0], tags: tags, duration: duration,
+                                               immediate: prepared.immediateVectors)
+            case .videoDeferred(let duration):
+                results[0] = try deferredVideo(batch[0], duration: duration, immediate: prepared.immediateVectors)
             case .code(let code):
                 results[0] = try self.code(batch[0], code, immediate: prepared.immediateVectors)
             }
@@ -1044,6 +1213,34 @@ public final class Indexer {
         }
         return ("done", "\(code.pieces.count) stretches, \(code.cells.map { "\($0) cells" } ?? "\(code.lines) lines")"
                 + (worded.count < code.pieces.count ? ", \(code.pieces.count - worded.count) for keywords only" : ""))
+    }
+
+    /// First phase of an audio file in two-phase indexing: only metadata/tags are searchable immediately. One
+    /// placeholder queues the expensive decode as a single media job because silence decides how many real windows exist.
+    private func deferredAudio(_ file: FileRecord, tags: String?, duration: Double?, immediate: Bool) throws
+        -> (String, String?) {
+        if let tags {
+            try store.addSegment(file: file.id, kind: .chunk, modality: .none, text: tags)
+        }
+        let placeholder = try store.addSegment(file: file.id, kind: .audio, modality: .none)
+        try store.queueVector(segment: placeholder, file: file.id, modality: .none, prompt: "",
+                              immediate: immediate, input: .media)
+        var info: [String: String] = [:]
+        if let duration { info["duration"] = String(format: "%.1f", duration) }
+        try store.finish(file.id, state: "done", info: info)
+        return ("done", "meaning search queued")
+    }
+
+    /// First phase of a video in two-phase indexing. Frame count depends on visual deduplication, so one placeholder
+    /// stands for the whole decode rather than guesses at rows that may never exist.
+    private func deferredVideo(_ file: FileRecord, duration: Double?, immediate: Bool) throws -> (String, String?) {
+        let placeholder = try store.addSegment(file: file.id, kind: .frame, modality: .none)
+        try store.queueVector(segment: placeholder, file: file.id, modality: .none, prompt: "",
+                              immediate: immediate, input: .media)
+        var info: [String: String] = [:]
+        if let duration { info["duration"] = String(format: "%.1f", duration) }
+        try store.finish(file.id, state: "done", info: info)
+        return ("done", "meaning search queued")
     }
 
     private func audio(_ file: FileRecord, pieces: [MediaPiece], duration: Double) throws -> (String, String?) {

@@ -82,5 +82,23 @@ extension Vectors {
         }
         #endif
     }
+
+    /// Keeps `scores[i]` as the larger of its incoming value and row `i`'s dot product with each of up to eight
+    /// queries (`queries` is query-major, `queryCount` contiguous rows of `dimension` floats). Scoring a small group
+    /// together reads the float16 matrix once per group instead of once per source vector.
+    static func scoresMaximum(ofHalf rows: UnsafePointer<Float16>, count: Int, queries: UnsafePointer<Float>,
+                              queryCount: Int, into scores: UnsafeMutablePointer<Float>) {
+        if queryCount >= 2 {
+            let kernelDidRun = rows.withMemoryRebound(to: UInt16.self, capacity: count * Vectors.dimension) { raw in
+                digup_scores_half_max(raw, count, queries, queryCount, scores, Vectors.dimension) != 0
+            }
+            if kernelDidRun { return }
+        }
+        var one = [Float](repeating: 0, count: count)
+        for queryIndex in 0..<queryCount {
+            Self.scores(ofHalf: rows, count: count, query: queries + queryIndex * dimension, into: &one)
+            for row in 0..<count where one[row] > scores[row] { scores[row] = one[row] }
+        }
+    }
 }
 #endif

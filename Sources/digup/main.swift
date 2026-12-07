@@ -20,7 +20,7 @@ let usage = """
       digup status                            what's in the index
       digup bench [folder] [--vectors N] [--repeats N] [--skip-model] [--json]
                                               reproducible performance baseline: optional crawl, OCR, model, DB writes,
-                                              vector load, hybrid search and synthetic vector retrieval
+                                              vector load, hybrid/similar search and synthetic vector retrieval
       digup speed [--model [--if-needed] [--when-quiet S] [--tries N]] [--json]
                                               this machine's speed next to the M4 Pro behind the estimates, and
                                               what indexing has measured here (costs.json in the index folder);
@@ -676,7 +676,7 @@ func timed(_ work: () throws -> Void) rethrows -> Double {
     return Date().timeIntervalSince(started)
 }
 
-/// `digup bench`: a reproducible local baseline for the optimization work. The synthetic index uses ten vectors per
+/// `digup bench`: a reproducible local baseline for the optimization work. The synthetic index puts up to 200 vectors in the first document and ten in each later
 /// document; `--vectors 100000` is the large-store case from the optimization plan, while smaller values are useful
 /// for smoke runs. Nothing is sent anywhere; the benchmark index is temporary and deleted afterwards.
 func bench(_ args: Arguments) throws {
@@ -698,23 +698,26 @@ func bench(_ args: Arguments) throws {
     let benchFolder = FileManager.default.temporaryDirectory.appendingPathComponent("digup-bench-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: benchFolder) }
     try FileManager.default.createDirectory(at: benchFolder, withIntermediateDirectories: true)
-    let files = max(1, (vectorCount + 9) / 10)
     let bases = (0..<16).map(benchmarkVector)
     let writeSeconds = try timed {
         do {
             let writing = try IndexStore(directory: benchFolder)
             try writing.db.transaction {
-                for fileIndex in 0..<files {
+                var remaining = vectorCount, fileIndex = 0
+                while remaining > 0 {
                     try writing.db.run("INSERT INTO files(path, kind, size, mtime, inode, device, state) VALUES(?, 'doc', 1024, ?, ?, 1, 'done')",
                                        [.text(benchFolder.appendingPathComponent("bench-\(fileIndex).txt").path),
                                         .double(1_700_000_000), .int(Int64(fileIndex + 1))])
                     let id = writing.db.lastInsertID
-                    let segments = min(10, vectorCount - fileIndex * 10)
+                    // File 1 is the long-document case: up to 200 source vectors for `similar`, as the plan calls out.
+                    let segments = min(fileIndex == 0 ? 200 : 10, remaining)
                     for segment in 0..<segments {
                         let text = segment == 0 ? "benchmark alpha searchable hybrid text \(fileIndex)" : nil
                         try writing.addSegment(file: id, kind: .chunk, modality: .text, loc: Double(segment), excerpt: text,
                                                text: text, vector: bases[(fileIndex + segment) % bases.count])
                     }
+                    remaining -= segments
+                    fileIndex += 1
                 }
             }
         }   // closed before the cold load below
@@ -732,13 +735,15 @@ func bench(_ args: Arguments) throws {
     // A new connection in this process is cold in-process, but the OS may still hold the file's pages.
     result["vector_load"] = ["first_seconds": firstLoad, "reload_seconds": reload, "os_cache": "may be warm"]
 
-    var vectorTimes: [Double] = [], hybridTimes: [Double] = []
+    var vectorTimes: [Double] = [], hybridTimes: [Double] = [], similarTimes: [Double] = []
     for index in 0..<repeats {
         let query = bases[index % bases.count]
         vectorTimes.append(try timed { _ = try searcher.search(" ", queryVector: query, limit: 20) })
         hybridTimes.append(try timed {
             _ = try searcher.search("benchmark alpha searchable", queryVector: query, limit: 20)
         })
+        // File 1 has up to 200 source vectors, the long-document case `similar` pays for.
+        similarTimes.append(try timed { _ = try searcher.similar(toFile: 1, limit: 20, zGate: 0) })
     }
     func timings(_ values: [Double]) -> [String: Any] {
         ["p50_ms": percentile(values, 0.50) * 1000, "p99_ms": percentile(values, 0.99) * 1000,
@@ -746,6 +751,9 @@ func bench(_ args: Arguments) throws {
     }
     result["vector_search"] = timings(vectorTimes)
     result["hybrid_search"] = timings(hybridTimes)
+    var similarResult = timings(similarTimes)
+    similarResult["source_vectors"] = min(200, vectorCount)
+    result["similar_search"] = similarResult
 
     let sourceRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
@@ -795,7 +803,7 @@ func bench(_ args: Arguments) throws {
         print(String(format: "vector load: first %.3f s, reload %.3f s (OS cache may be warm)",
                      load["first_seconds"] as? Double ?? 0, load["reload_seconds"] as? Double ?? 0))
     }
-    for (name, key) in [("vector search", "vector_search"), ("hybrid search", "hybrid_search")] {
+    for (name, key) in [("vector search", "vector_search"), ("hybrid search", "hybrid_search"), ("similar search", "similar_search")] {
         if let times = result[key] as? [String: Any] {
             print(String(format: "%@: P50 %.2f ms, P99 %.2f ms", name,
                          times["p50_ms"] as? Double ?? 0, times["p99_ms"] as? Double ?? 0))

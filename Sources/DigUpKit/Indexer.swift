@@ -285,7 +285,7 @@ public final class Indexer {
     private func costName(_ name: String) -> String {
         guard defersVectors else { return name }
         switch name {
-        case "screenshot", "pdfPage", "docChunk", "codeStretch": return name + ".first"
+        case "screenshot", "image", "pdfPage", "docChunk", "codeStretch": return name + ".first"
         default: return name
         }
     }
@@ -299,9 +299,11 @@ public final class Indexer {
         }
         switch prepared.payload {
         case .images(let screenshot, let ready):
-            if screenshot, defersVectors {
-                measured.addVectorShare("screenshot", units: Double(ready.count),
-                                        vectors: Double(ready.filter { $0.ocr.count >= 12 }.count))
+            if defersVectors {
+                let semanticOCR = ready.filter { $0.ocr.count >= 12 }.count
+                // Every image leaves its visual vector for phase two; a screenshot with enough OCR leaves its text vector too.
+                measured.addVectorShare(screenshot ? "screenshot" : "image", units: Double(ready.count),
+                                        vectors: Double(ready.count + (screenshot ? semanticOCR : 0)))
             }
             time(screenshot ? "screenshot" : "image", units: Double(ready.count))
         case .pdf(let pages, _, _, _):
@@ -406,18 +408,58 @@ public final class Indexer {
             guard !jobs.isEmpty else { break }
             // Startup is one fixed cost, not a per-chunk cost; time only the embedding itself.
             let worker = try fullWorker()
-            let started = Date()
-            let vectors = try worker.embedTexts(jobs.map(\.prompt))
-            let seconds = Date().timeIntervalSince(started)
-            guard vectors.count == jobs.count else {
-                throw WorkerError.failed("embedded \(vectors.count) vectors for \(jobs.count) prompts")
-            }
-            try store.db.transaction {
-                for (job, vector) in zip(jobs, vectors) {
-                    try store.applyVector(segment: job.segment, token: job.token, vector: vector, modality: job.modality)
+            let textJobs = jobs.filter { $0.input == .text }
+            if !textJobs.isEmpty {
+                let started = Date()
+                let vectors = try worker.embedTexts(textJobs.map(\.prompt))
+                let seconds = Date().timeIntervalSince(started)
+                guard vectors.count == textJobs.count else {
+                    throw WorkerError.failed("embedded \(vectors.count) vectors for \(textJobs.count) prompts")
                 }
+                try store.db.transaction {
+                    for (job, vector) in zip(textJobs, vectors) {
+                        try store.applyVector(segment: job.segment, token: job.token, vector: vector, modality: job.modality)
+                    }
+                }
+                measureVectorJobs(textJobs, seconds: seconds)
             }
-            measureVectorJobs(jobs, seconds: seconds)
+            let imageJobs = jobs.filter { $0.input == .image }
+            if !imageJobs.isEmpty {
+                let started = Date()
+                var embedded: [(VectorJob, [Float])] = []
+                let folder = scratch.appendingPathComponent("vectors-\(UUID().uuidString)")
+                defer { try? FileManager.default.removeItem(at: folder) }
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                for job in imageJobs {
+                    do {
+                        let screenshot = job.fileKind == .screenshot
+                        let image = try ImageExtractor.prepare(URL(fileURLWithPath: job.path), maxPixel: screenshot ? 1536 : 1024,
+                                                               minSide: options.minImageSide, to: folder, png: screenshot)
+                        let embedding = try worker.embedImages([image.path],
+                                                               budget: screenshot ? options.screenshotBudget : options.photoBudget)
+                        guard let vector = embedding.first?.vector else {
+                            throw WorkerError.failed(embedding.first?.error ?? "embedded no vector for \(job.path)")
+                        }
+                        embedded.append((job, vector))
+                    } catch let error as WorkerError {
+                        if case .died = error { throw error }
+                        if case .failed(let why) = error {
+                            try store.failVectorJob(job, detail: why)
+                        } else {
+                            try store.failVectorJob(job, detail: "\(error)")
+                        }
+                    } catch {
+                        try store.failVectorJob(job, detail: "\(error)")
+                    }
+                }
+                let seconds = Date().timeIntervalSince(started)
+                try store.db.transaction {
+                    for (job, vector) in embedded {
+                        try store.applyVector(segment: job.segment, token: job.token, vector: vector, modality: job.modality)
+                    }
+                }
+                measureVectorJobs(embedded.map(\.0), seconds: seconds)
+            }
             done += jobs.count
             onBatch(done, jobs.count)
         }
@@ -433,7 +475,8 @@ public final class Indexer {
             switch (job.fileKind, job.kind) {
             case (.doc, .chunk): name = "docChunk"
             case (.pdf, .page): name = "pdfPage"
-            case (.screenshot, .ocr): name = "screenshot"
+            case (.screenshot, .ocr), (.screenshot, .image): name = "screenshot"
+            case (.image, .image): name = "image"
             case (.code, .lines), (.code, .cells): name = "codeStretch"
             default: name = nil
             }
@@ -734,8 +777,7 @@ public final class Indexer {
     private func images(_ batch: [FileRecord], screenshot: Bool, ready: [ReadyImage],
                         preservedOCR: [Int64: String], immediate: Bool, results: inout [(String, String?)]) throws {
         guard !ready.isEmpty else { return }
-        let worker = try fullWorker()
-        let vectors = try worker.embedImages(ready.map(\.image.path),
+        let vectors = defersVectors ? [] : try fullWorker().embedImages(ready.map(\.image.path),
                                              budget: screenshot ? options.screenshotBudget : options.photoBudget)
         // OCR of a few words is noise; at a sentence or more it becomes useful semantic evidence of what was on
         // screen. It is embedded as text but stored in the separate OCR modality, so its scores are calibrated away
@@ -752,18 +794,24 @@ public final class Indexer {
             let title = URL(fileURLWithPath: file.path).deletingPathExtension().lastPathComponent
             return Prompts.document(title: title, text: String(ocrText(at: position).prefix(4000)))
         }
-        let ocrVectors = defersVectors || semanticOCR.isEmpty ? [] : try worker.embedTexts(semanticOCR.map(ocrPrompt))
+        let ocrVectors = defersVectors || semanticOCR.isEmpty ? [] : try fullWorker().embedTexts(semanticOCR.map(ocrPrompt))
         let ocrVector = Dictionary(uniqueKeysWithValues: zip(semanticOCR, ocrVectors))
         let semanticOCRPositions = Set(semanticOCR)
         try store.db.transaction {
             for (position, item) in ready.enumerated() {
                 let file = batch[item.slot]
-                guard let vector = vectors[position].vector else {
-                    try store.finish(file.id, state: "failed", detail: vectors[position].error)
-                    results[item.slot] = ("failed", vectors[position].error)
-                    continue
+                if defersVectors {
+                    let segment = try store.addSegment(file: file.id, kind: .image, modality: .image)
+                    try store.queueVector(segment: segment, file: file.id, modality: .image, prompt: "",
+                                          immediate: immediate, input: .image)
+                } else {
+                    guard let vector = vectors[position].vector else {
+                        try store.finish(file.id, state: "failed", detail: vectors[position].error)
+                        results[item.slot] = ("failed", vectors[position].error)
+                        continue
+                    }
+                    try store.addSegment(file: file.id, kind: .image, modality: .image, vector: vector)
                 }
-                try store.addSegment(file: file.id, kind: .image, modality: .image, vector: vector)
                 let ocr = ocrText(at: position)
                 if !ocr.isEmpty {
                     let segment = try store.addSegment(file: file.id, kind: .ocr, modality: .ocr, excerpt: excerpt(ocr),

@@ -143,6 +143,95 @@ import Testing
         #expect(try store.vectorQueueCount() == 0)
     }
 
+    @Test func deferredImageVectorsCatchUpFromTheOriginalFile() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let picture = files.appendingPathComponent("blank-300.png")
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Pictures")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("blank-300.png"), to: picture)
+        let store = try store("image-index")
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try store.counts().vectors == 0)
+        #expect(embedder.texts == 0)
+
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 1)
+        var row: (kind: String, modality: String)?
+        try store.db.query("SELECT kind, modality FROM segments WHERE kind != 'name'") {
+            row = ($0.text(0) ?? "", $0.text(1) ?? "")
+        }
+        #expect(row?.kind == "image")
+        #expect(row?.modality == "image")
+    }
+
+    @Test func aFailedDeferredImageDoesNotBlockTheRestOfTheVectorQueue() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Pictures")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("blank-300.png"),
+                                         to: files.appendingPathComponent("blank-300.png"))
+        _ = try document(text: "The harbor ledger mentions quokkafollower.")
+        let store = try store("image-failure-index")
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 2)
+        #expect(try indexer.run() == ["done": 2])
+        #expect(try store.vectorQueueCount() == 2)
+
+        embedder.imageError = "the encoder failed: test image failure"
+        #expect(try indexer.finishQueuedVectors() == 2)
+        #expect(try store.vectorQueueCount() == 0)
+        // The document behind the failed picture still received its text vector.
+        #expect(try store.counts().vectors == 1)
+        var states: [String: String] = [:]
+        try store.db.query("SELECT path, state FROM files") { states[$0.text(0) ?? ""] = $0.text(1) ?? "" }
+        #expect(states[files.appendingPathComponent("blank-300.png").path] == "failed")
+        #expect(states[files.appendingPathComponent("notes.txt").path] == "done")
+        var detail: String?
+        try store.db.query("SELECT detail FROM files WHERE state = 'failed'") { detail = $0.text(0) }
+        #expect(detail == "the encoder failed: test image failure")
+        var imageRows = 0
+        try store.db.query("SELECT COUNT(*) FROM segments WHERE kind = 'image'") { imageRows = Int($0.int(0)) }
+        #expect(imageRows == 0)
+    }
+
+    @Test func schemaTwelveTextJobsKeepTheirMeaning() throws {
+        let directory = folder.appendingPathComponent("migration-twelve-index")
+        var store: IndexStore? = try IndexStore(directory: directory)
+        let file = try store!.insert(Candidate(path: "/notes.txt", kind: .doc, size: 10, mtime: 1, inode: 1, device: 1))
+        let segment = try store!.addSegment(file: file, kind: .chunk, modality: .text, loc: 1, text: "harbor notes")
+        try store!.db.execute("""
+            DROP TABLE vector_queue;
+            CREATE TABLE vector_queue(
+                segment INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+                file INTEGER NOT NULL,
+                modality TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                token TEXT NOT NULL,
+                immediate INTEGER NOT NULL,
+                queued_at REAL NOT NULL
+            );
+            CREATE INDEX vector_queue_file ON vector_queue(file);
+            INSERT INTO vector_queue(segment, file, modality, prompt, token, immediate, queued_at)
+            VALUES(\(segment), \(file), 'text', 'harbor notes', 'old-token', 0, 1);
+            PRAGMA user_version = 12;
+            """)
+        store = nil
+
+        let migrated = try IndexStore(directory: directory)
+        let job = try #require(migrated.vectorJobs(limit: 1).first)
+        #expect(job.input == .text)
+        #expect(job.prompt == "harbor notes")
+        var version: Int64 = 0
+        try migrated.db.query("PRAGMA user_version") { version = $0.int(0) }
+        #expect(version == 13)
+    }
+
     @Test func schemaElevenGainsTheVectorQueueWithoutReindexing() throws {
         let directory = folder.appendingPathComponent("migration-index")
         var store: IndexStore? = try IndexStore(directory: directory)
@@ -154,7 +243,7 @@ import Testing
         let migrated = try IndexStore(directory: directory)
         var version: Int64 = 0
         try migrated.db.query("PRAGMA user_version") { version = $0.int(0) }
-        #expect(version == 12)
+        #expect(version == 13)
         #expect(try migrated.vectorQueueCount() == 0)
         var state: String?
         try migrated.db.query("SELECT state FROM files WHERE id = ?", [.int(file)]) { state = $0.text(0) }

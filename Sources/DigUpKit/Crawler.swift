@@ -123,12 +123,18 @@ public enum Crawler {
                 case .skip(let reason):
                     leftOut(reason, under: root.path)
                 case .index(let kind):
-                    guard let info = FileSystem.info(of: url.path), info.isRegular else {
+                    #if os(Windows)
+                    // Cheap rejections use only the directory entry first; the volume file id is read after them.
+                    var fileInfo = FileSystem.info(of: url.path, scan: walker.currentInfo, identity: false)
+                    #else
+                    let fileInfo = FileSystem.info(of: url.path)
+                    #endif
+                    guard let preliminary = fileInfo, preliminary.isRegular else {
                         leftOut("link or special file", under: root.path)
                         return
                     }
                     // Reading a dataless placeholder (iCloud "Optimize Mac Storage", File Providers) downloads it.
-                    if info.dataless {
+                    if preliminary.dataless {
                         leftOut("in the cloud, not downloaded", under: root.path)
                         return
                     }
@@ -136,7 +142,7 @@ public enum Crawler {
                         // Too big to be written by hand; a notebook's file holds its outputs too.
                         let limit = url.pathExtension.lowercased() == "ipynb" ? options.maxNotebookBytes
                             : options.maxCodeBytes
-                        if info.size > limit {
+                        if preliminary.size > limit {
                             leftOut("too big to be written by hand", under: root.path)
                             return
                         }
@@ -145,7 +151,10 @@ public enum Crawler {
                             return
                         }
                     }
-                    guard foundRoot[url.path] == nil else { return }
+                    #if os(Windows)
+                    fileInfo = FileSystem.info(of: url.path, scan: walker.currentInfo)
+                    #endif
+                    guard let info = fileInfo, foundRoot[url.path] == nil else { return }
                     foundRoot[url.path] = root.path
                     found.append(Candidate(path: url.path, kind: kind, size: info.size, mtime: info.mtime,
                                            inode: info.inode, device: info.device))

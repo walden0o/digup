@@ -20,6 +20,7 @@ public struct VectorJob: Sendable {
     public let file: Int64
     public let modality: Modality
     public let prompt: String
+    public let token: String
     public let kind: SegmentKind
     public let fileKind: FileKind
 }
@@ -171,6 +172,7 @@ public final class IndexStore {
                 file INTEGER NOT NULL,
                 modality TEXT NOT NULL,
                 prompt TEXT NOT NULL,
+                token TEXT NOT NULL,
                 immediate INTEGER NOT NULL,
                 queued_at REAL NOT NULL
             );
@@ -336,6 +338,7 @@ public final class IndexStore {
                 file INTEGER NOT NULL,
                 modality TEXT NOT NULL,
                 prompt TEXT NOT NULL,
+                token TEXT NOT NULL,
                 immediate INTEGER NOT NULL,
                 queued_at REAL NOT NULL
             );
@@ -636,9 +639,10 @@ public final class IndexStore {
     /// rowid can never receive a vector embedded for older text.
     func queueVector(segment: Int64, file: Int64, modality: Modality, prompt: String, immediate: Bool) throws {
         try db.run("""
-            INSERT INTO vector_queue(segment, file, modality, prompt, immediate, queued_at) VALUES(?, ?, ?, ?, ?, ?)
-            """, [.int(segment), .int(file), .text(modality.rawValue), .text(prompt), .int(immediate ? 1 : 0),
-                  .double(Date().timeIntervalSince1970)])
+            INSERT INTO vector_queue(segment, file, modality, prompt, token, immediate, queued_at)
+            VALUES(?, ?, ?, ?, ?, ?, ?)
+            """, [.int(segment), .int(file), .text(modality.rawValue), .text(prompt), .text(UUID().uuidString),
+                  .int(immediate ? 1 : 0), .double(Date().timeIntervalSince1970)])
     }
 
     /// Deferred vectors in insertion order. The prompts are kept rather than reconstructed so the vector is exactly
@@ -646,15 +650,15 @@ public final class IndexStore {
     func vectorJobs(limit: Int, immediateOnly: Bool = false) throws -> [VectorJob] {
         var jobs: [VectorJob] = []
         try db.query("""
-            SELECT q.segment, q.file, q.modality, q.prompt, s.kind, f.kind
+            SELECT q.segment, q.file, q.modality, q.prompt, q.token, s.kind, f.kind
             FROM vector_queue q JOIN segments s ON s.id = q.segment JOIN files f ON f.id = q.file
             WHERE ? = 0 OR q.immediate != 0 ORDER BY q.segment LIMIT ?
             """, [.int(immediateOnly ? 1 : 0), .int(Int64(limit))]) { row in
             jobs.append(VectorJob(segment: row.int(0), file: row.int(1),
                                   modality: Modality(rawValue: row.text(2) ?? "") ?? .text,
-                                  prompt: row.text(3) ?? "",
-                                  kind: SegmentKind(rawValue: row.text(4) ?? "") ?? .chunk,
-                                  fileKind: FileKind(rawValue: row.text(5) ?? "") ?? .doc))
+                                  prompt: row.text(3) ?? "", token: row.text(4) ?? "",
+                                  kind: SegmentKind(rawValue: row.text(5) ?? "") ?? .chunk,
+                                  fileKind: FileKind(rawValue: row.text(6) ?? "") ?? .doc))
         }
         return jobs
     }
@@ -662,12 +666,12 @@ public final class IndexStore {
     /// Applies one embedded vector and clears its queue row. Call inside one transaction for a batch. If the segment
     /// was reindexed while the model worked, its queue row went away with it; the update then affects nothing and the
     /// vector is correctly dropped.
-    func applyVector(segment: Int64, vector: [Float], modality: Modality) throws {
+    func applyVector(segment: Int64, token: String, vector: [Float], modality: Modality) throws {
         try db.run("""
             UPDATE segments SET vec = ?, modality = ?
-            WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ?)
-            """, [.blob(Vectors.half(vector)), .text(modality.rawValue), .int(segment), .int(segment)])
-        try db.run("DELETE FROM vector_queue WHERE segment = ?", [.int(segment)])
+            WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
+            """, [.blob(Vectors.half(vector)), .text(modality.rawValue), .int(segment), .int(segment), .text(token)])
+        try db.run("DELETE FROM vector_queue WHERE segment = ? AND token = ?", [.int(segment), .text(token)])
     }
 
     public func vectorQueueCount(immediateOnly: Bool = false) throws -> Int {

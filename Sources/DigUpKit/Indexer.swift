@@ -383,7 +383,7 @@ public final class Indexer {
             }
             try store.db.transaction {
                 for (job, vector) in zip(jobs, vectors) {
-                    try store.applyVector(segment: job.segment, vector: vector, modality: job.modality)
+                    try store.applyVector(segment: job.segment, token: job.token, vector: vector, modality: job.modality)
                 }
             }
             if modelWasRunning { measureVectorJobs(jobs, seconds: seconds) }   // else it's seconds of the model starting

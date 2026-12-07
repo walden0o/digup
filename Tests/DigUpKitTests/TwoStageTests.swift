@@ -110,6 +110,29 @@ import Testing
         #expect(try found(store, "quokkatwo") == [second.path])
     }
 
+    @Test func aReusedSegmentRowidDoesNotTakeAnOlderVectorsResult() throws {
+        let store = try store("reused-rowid-index")
+        let file = try store.insert(Candidate(path: "/notes.txt", kind: .doc, size: 10, mtime: 1, inode: 1, device: 1))
+        let segment = try store.addSegment(file: file, kind: .chunk, modality: .text, loc: 1, text: "old harbor")
+        try store.queueVector(segment: segment, file: file, modality: .text, prompt: "old harbor", immediate: false)
+        let oldJob = try #require(store.vectorJobs(limit: 1).first)
+
+        // A concurrent reindex can delete the queued row and SQLite can reuse the same rowid for the replacement.
+        try store.deleteSegments(of: file, keepingName: true)
+        let replacement = try store.addSegment(file: file, kind: .chunk, modality: .text, loc: 1, text: "new harbor")
+        #expect(replacement == segment)
+        try store.queueVector(segment: replacement, file: file, modality: .text, prompt: "new harbor", immediate: false)
+
+        try store.applyVector(segment: oldJob.segment, token: oldJob.token, vector: [1], modality: oldJob.modality)
+        #expect(try store.counts().vectors == 0)   // the replacement did not take the old vector
+        #expect(try store.vectorQueueCount() == 1)   // and its own job is still there
+
+        let newJob = try #require(store.vectorJobs(limit: 1).first)
+        try store.applyVector(segment: newJob.segment, token: newJob.token, vector: [1], modality: newJob.modality)
+        #expect(try store.counts().vectors == 1)
+        #expect(try store.vectorQueueCount() == 0)
+    }
+
     @Test func deletingQueuedSegmentsDeletesTheirVectorJobs() throws {
         let store = try store("cascade-index")
         let file = try store.insert(Candidate(path: "/notes.txt", kind: .doc, size: 10, mtime: 1, inode: 1, device: 1))

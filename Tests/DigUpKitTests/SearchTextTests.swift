@@ -61,6 +61,35 @@ import Testing
         #expect(Searcher.kindHints("صورة حمار وحشي") == [.image])
     }
 
+
+    @Test func rareKeywordOutranksCommonKeyword() throws {
+        let store = try IndexStore(directory: folder.appendingPathComponent("idf-\(UUID().uuidString)"))
+        for index in 0..<8 {
+            let id = try store.insert(Candidate(path: "/d/f\(index).txt", kind: .doc, size: 1, mtime: 1,
+                                                inode: UInt64(index), device: 1))
+            try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "commonword filler text")
+        }
+        let rare = try store.insert(Candidate(path: "/d/rare.txt", kind: .doc, size: 1, mtime: 1, inode: 99,
+                                              device: 1))
+        try store.addSegment(file: rare, kind: .chunk, modality: .text, loc: 1, text: "rareword filler text")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        #expect(try searcher.search("commonword rareword", queryVector: nil).first?.path == "/d/rare.txt")
+    }
+
+    @Test func normalizedBM25BreaksOtherwiseEqualKeywordTies() throws {
+        let store = try IndexStore(directory: folder.appendingPathComponent("bm25-\(UUID().uuidString)"))
+        let padding = String(repeating: "filler ", count: 80)
+        let long = try store.insert(Candidate(path: "/d/a.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                              device: 1))
+        try store.addSegment(file: long, kind: .chunk, modality: .text, loc: 1, text: "alpha beta " + padding)
+        let short = try store.insert(Candidate(path: "/d/b.txt", kind: .doc, size: 1, mtime: 1, inode: 2,
+                                               device: 1))
+        try store.addSegment(file: short, kind: .chunk, modality: .text, loc: 1, text: "alpha beta")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        // Inserted second: without the bm25 tie-break the older long row would win the otherwise equal coverage tie.
+        #expect(try searcher.search("alpha beta", queryVector: nil).map(\.path) == ["/d/b.txt", "/d/a.txt"])
+    }
+
     @Test func bengaliAndArabicWordsStayWhole() throws {
         let store = try IndexStore(directory: folder)
         let id = try store.insert(Candidate(path: "/notes/trip.txt", kind: .doc, size: 1, mtime: 1, inode: 1, device: 1))

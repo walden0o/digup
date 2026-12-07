@@ -194,8 +194,10 @@ public final class Searcher {
         let (terms, identifier, groups, snippetTerms, paired) = try queryWords(text, prefixLast: prefixLast)
         let patterns = groups.flatMap { $0 }
         var words: [(file: Int64, segment: Int64, snippet: String?)] = []
-        var coverage: [Int64: Double] = [:]   // share of the query's words found anywhere in the file
+        var coverage: [Int64: Double] = [:]   // IDF-weighted share for ranking
+        var coverageShare: [Int64: Double] = [:]   // unweighted share for the recall gate, as before IDF weighting
         var proximity: [Int64: Double] = [:]  // how tightly those words cluster in the best keyword segment
+        var bm25Best: [Int64: Double] = [:]   // FTS5's bm25 is negative: lower is a stronger keyword match
         let termPieces = paired ? [] : terms.map(SearchText.ftsPieces)
         if !patterns.isEmpty {
             var seen: [Int64: Int] = [:]   // file → its place in `words`
@@ -212,12 +214,14 @@ public final class Searcher {
                 return found
             }
             try store.db.query("""
-                SELECT s.file, s.id, snippet(fts, 1, '«', '»', '…', 12), fts.original, s.kind, fts.body FROM fts
+                SELECT s.file, s.id, snippet(fts, 1, '«', '»', '…', 12), fts.original, s.kind, fts.body,
+                       bm25(fts, 3.0, 1.0) FROM fts
                 JOIN segments s ON s.id = fts.rowid
                 WHERE fts MATCH ? ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1000
                 """, [.text(patterns.joined(separator: " OR "))]) { row in
                 let file = row.int(0)
                 guard allowed(file) else { return }
+                bm25Best[file] = min(bm25Best[file] ?? .infinity, row.double(6))
                 if let body = row.text(5), !termPieces.isEmpty,
                    let closeness = Self.proximity(of: termPieces, in: body) {
                     proximity[file] = max(proximity[file] ?? 0, closeness)
@@ -267,11 +271,16 @@ public final class Searcher {
                         matchedSegments[segment] = entry
                     }
                 }
+                let groupIDF = try inverseDocumentFrequency(of: groups)
+                let weightTotal = groupIDF.reduce(0, +)
                 for (file, flat) in matched {
                     var counts = Array(repeating: 0, count: groups.count)
                     for index in flat { counts[patternsFlat[index].group] += 1 }
-                    coverage[file] = zip(counts, groups).map { Double($0) / Double($1.count) }.reduce(0, +)
+                    coverageShare[file] = zip(counts, groups).map { Double($0) / Double($1.count) }.reduce(0, +)
                         / Double(groups.count)
+                    coverage[file] = zip(counts, groups.indices).map { count, group in
+                        Double(count) / Double(groups[group].count) * groupIDF[group]
+                    }.reduce(0, +) / max(weightTotal, .leastNonzeroMagnitude)
                 }
                 // A short file name often wins bm25 even when the answer is in the text. Keep a real name lookup,
                 // but point broader questions at the densest non-name segment that has at least half the term groups.
@@ -313,10 +322,18 @@ public final class Searcher {
         let zBound = (Double(rowFile.count) - 1) / Double(rowFile.count).squareRoot()
         let gate = min(zGate, 0.8 * max(zBound, 0))
         var candidates = Set(best.filter { $0.value.z >= gate }.keys)
-        for (file, share) in coverage where share >= 0.5 - 1e-9 { candidates.insert(file) }   // exactly half, summed
+        for (file, share) in coverageShare where share >= 0.5 - 1e-9 { candidates.insert(file) }   // exactly half
+        // bm25 is only comparable inside one query's candidate set, so min-max normalize it there. The strongest
+        // keyword match gets 1 and the weakest 0; with no spread it carries no extra information. It stays a small
+        // tie-break: at 0.1× the keyword weight it put short near-duplicates ahead of traditional-language answers.
+        var bm25Normalized: [Int64: Double] = [:]
+        if let strongest = bm25Best.values.min(), let weakest = bm25Best.values.max(), strongest < weakest {
+            for (file, rank) in bm25Best { bm25Normalized[file] = (weakest - rank) / (weakest - strongest) }
+        }
         var scored: [Int64: Double] = [:]
         for file in candidates {
             var score = meaningWeight * max(best[file]?.z ?? 0, 0) + wordsWeight * pow(coverage[file] ?? 0, 1.5)
+            score += wordsWeight * 0.025 * (bm25Normalized[file] ?? 0)
             if let closeness = proximity[file] { score += wordsWeight * 0.3 * closeness * (coverage[file] ?? 0) }
             if let kind = fileKind[file], hinted.contains(kind) { score += 1 }
             scored[file] = score
@@ -879,6 +896,37 @@ public final class Searcher {
             // A prefix goes on the closing quote: inside the quotes the tokenizer drops the star.
             let phrase = pieces.joined(separator: " ")
             return "\"\(phrase)\"" + (prefix ? "*" : "")
+        }
+    }
+
+    /// BM25-style inverse document frequency of each query term group. A group is usually one exact phrase; when an
+    /// unindexed Chinese phrase falls back to overlapping pairs, the rarest pair that occurs stands for the group:
+    /// the others are evidence for the same rare name, not independent query terms. Counting uses FTS5's own index
+    /// (`MATCH`), batched into compound statements rather than one round trip per pair.
+    private func inverseDocumentFrequency(of groups: [[String]]) throws -> [Double] {
+        let flat = groups.flatMap { $0 }
+        guard !flat.isEmpty else { return [] }
+        var rows = 0
+        try store.db.query("SELECT COUNT(*) FROM fts") { rows = Int($0.int(0)) }
+        var frequency = Array(repeating: 0, count: flat.count)
+        for batchStart in stride(from: 0, to: flat.count, by: 100) {
+            let batch = Array(flat[batchStart..<min(batchStart + 100, flat.count)])
+            let counts = batch.indices.map { index in
+                "SELECT \(batchStart + index) AS pattern, COUNT(*) FROM fts WHERE fts MATCH ?"
+            }.joined(separator: " UNION ALL ")
+            try store.db.query(counts, batch.map { .text($0) }) { row in
+                frequency[Int(row.int(0))] = Int(row.int(1))
+            }
+        }
+        var position = 0
+        return groups.map { alternatives in
+            let counts = frequency[position..<position + alternatives.count]
+            position += alternatives.count
+            // A term no document can have (often one pair of an out-of-vocabulary name) must not dominate the
+            // denominator: it can never be evidence, so it weighs nothing rather than looking maximally rare.
+            guard let df = counts.filter({ $0 > 0 }).min() else { return 0 }
+            let documents = Double(max(rows, 1)), frequency = Double(df)
+            return log((documents - frequency + 0.5) / (frequency + 0.5) + 1)
         }
     }
 

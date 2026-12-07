@@ -828,17 +828,17 @@ public final class Searcher {
     ]
 
     /// The content words of a query, normalized as keyword search keeps its text (`SearchText`). Kind words
-    /// ("screenshot", "video") and stopwords are dropped: they describe what to look for, not what's in it. Words of
-    /// two letters or more count; a Bengali letter with its vowel sign ("মা") is two.
+    /// ("screenshot", "video") and stopwords are dropped when there is anything more specific: they describe what to
+    /// look for, not what's in it. A query that is only a kind word still searches the word itself, so "notes" can
+    /// find notes.txt. Words of two letters or more count; a Bengali letter with its vowel sign ("মা") is two.
     public static func terms(_ text: String) -> [String] {
-        var seen = Set<String>()
-        return SearchText.normalized(text).lowercased()
+        let words = SearchText.normalized(text).lowercased()
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .flatMap(ChineseTokenizer.terms(in:))
-            .filter {
-                $0.unicodeScalars.count >= 2 && !stopwords.contains($0) && kindWords[$0] == nil
-                    && seen.insert($0).inserted
-            }
+            .filter { $0.unicodeScalars.count >= 2 && !stopwords.contains($0) }
+        let content = words.filter { kindWords[$0] == nil }
+        var seen = Set<String>()
+        return (content.isEmpty ? words : content).filter { seen.insert($0).inserted }
     }
 
     /// FTS5 patterns for the query's words: quoted, and as prefixes for the last word while it's being typed and for

@@ -138,6 +138,15 @@ import Testing
     }
 
 
+    @Test func aKindWordAloneStillFindsAFileNamedForIt() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(Candidate(path: "/docs/notes.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                            device: 1))
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "ordinary content")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        #expect(try searcher.search("notes", queryVector: nil).map(\.path) == ["/docs/notes.txt"])
+    }
+
     @Test func letterHanCompoundsAreSearchable() throws {
         let store = try IndexStore(directory: folder)
         let id = try store.insert(Candidate(path: "/docs/A股笔记.txt", kind: .doc, size: 1, mtime: 1, inode: 1,

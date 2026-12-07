@@ -462,15 +462,36 @@ public final class Indexer {
     /// A batch being prepared on the preparation queue.
     final class PendingBatch: @unchecked Sendable {
         private let ready = DispatchSemaphore(value: 0)
+        private let work: @Sendable () -> Prepared
+        private let lock = NSLock()
+        private var began = false
         private var value: Prepared?
 
-        fileprivate func fulfill(_ prepared: Prepared) {
+        init(work: @escaping @Sendable () -> Prepared) {
+            self.work = work
+        }
+
+        /// Runs once, wherever it first gets a thread. The consumer does it itself when the preparation queue is
+        /// starved: a parallel Swift test run can otherwise fill every cooperative thread with indexers waiting here.
+        func perform() {
+            lock.lock()
+            if began {
+                lock.unlock()
+                return
+            }
+            began = true
+            lock.unlock()
+            fulfill(work())
+        }
+
+        private func fulfill(_ prepared: Prepared) {
             value = prepared
             ready.signal()
         }
 
         /// Blocks until it's ready. Call once.
         func wait() -> Prepared {
+            perform()
             ready.wait()
             return value!
         }
@@ -512,14 +533,13 @@ public final class Indexer {
     }
 
     private func prepare(_ job: Job) -> PendingBatch {
-        let pending = PendingBatch()
         jobsPrepared += 1
         let (options, folder) = (options, scratch.appendingPathComponent("batch-\(jobsPrepared)"))
-        preparing.async {
-            pending.fulfill(Self.prepare(job, options: options, into: folder))
-        }
+        let pending = PendingBatch { Self.prepare(job, options: options, into: folder) }
+        preparing.async { pending.perform() }
         return pending
     }
+
 
     static func prepare(_ job: Job, options: IndexOptions, into folder: URL) -> Prepared {
         let batch = job.files

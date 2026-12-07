@@ -62,6 +62,15 @@ import Testing
     }
 
 
+
+    @Test func bm25IsNormalizedOnlyAmongResultCandidates() {
+        let ranks: [Int64: Double] = [1: -10, 2: -9, 3: -1]   // FTS5 bm25: lower is stronger
+        let normalized = Searcher.normalizedBM25(ranks, candidates: [1, 2])
+        #expect(normalized[1] == 1)
+        #expect(normalized[2] == 0)
+        #expect(normalized[3] == nil)   // the weak non-candidate doesn't compress 1 vs 2 into a narrow range
+    }
+
     @Test func rareKeywordOutranksCommonKeyword() throws {
         let store = try IndexStore(directory: folder.appendingPathComponent("idf-\(UUID().uuidString)"))
         for index in 0..<8 {

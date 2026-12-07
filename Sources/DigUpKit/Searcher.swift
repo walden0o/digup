@@ -326,10 +326,7 @@ public final class Searcher {
         // bm25 is only comparable inside one query's candidate set, so min-max normalize it there. The strongest
         // keyword match gets 1 and the weakest 0; with no spread it carries no extra information. It stays a small
         // tie-break: at 0.1× the keyword weight it put short near-duplicates ahead of traditional-language answers.
-        var bm25Normalized: [Int64: Double] = [:]
-        if let strongest = bm25Best.values.min(), let weakest = bm25Best.values.max(), strongest < weakest {
-            for (file, rank) in bm25Best { bm25Normalized[file] = (weakest - rank) / (weakest - strongest) }
-        }
+        let bm25Normalized = Self.normalizedBM25(bm25Best, candidates: candidates)
         var scored: [Int64: Double] = [:]
         for file in candidates {
             var score = meaningWeight * max(best[file]?.z ?? 0, 0) + wordsWeight * pow(coverage[file] ?? 0, 1.5)
@@ -897,6 +894,16 @@ public final class Searcher {
             let phrase = pieces.joined(separator: " ")
             return "\"\(phrase)\"" + (prefix ? "*" : "")
         }
+    }
+
+    /// bm25 min-max normalized among the files that can appear in the results. Weaker keyword rows that don't reach
+    /// the recall gate are not part of that scale: their very low scores would otherwise compress the differences
+    /// between the candidates themselves.
+    static func normalizedBM25(_ ranks: [Int64: Double], candidates: Set<Int64>) -> [Int64: Double] {
+        let relevant = ranks.filter { candidates.contains($0.key) }
+        guard let strongest = relevant.values.min(), let weakest = relevant.values.max(), strongest < weakest
+        else { return [:] }
+        return relevant.mapValues { (weakest - $0) / (weakest - strongest) }
     }
 
     /// BM25-style inverse document frequency of each query term group. A group is usually one exact phrase; when an

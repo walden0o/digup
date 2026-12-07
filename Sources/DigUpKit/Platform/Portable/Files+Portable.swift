@@ -30,7 +30,13 @@ extension Rules {
         // .ts / .mts are usually TypeScript. Only a real transport stream is video.
         if ext == "ts" || ext == "mts" || ext == "m2ts" {
             // The look inside would download a cloud placeholder; the crawl leaves placeholders alone anyway.
+            #if os(Windows)
+            if FileSystem.info(of: url.path, identity: false)?.dataless == true {
+                return .skip("in the cloud, not downloaded")
+            }
+            #else
             if FileSystem.info(of: url.path)?.dataless == true { return .skip("in the cloud, not downloaded") }
+            #endif
             if isMPEGTransportStream(url) { return .index(.video) }
             return options.includeCode ? .index(.doc) : .skip("code or data file")
         }
@@ -65,16 +71,16 @@ enum FileSystem {
     }
 
     #if os(Windows)
-    /// The file's own facts, without following a link. OneDrive's Files On-Demand placeholders are `dataless` (their
-    /// attributes say the contents would be downloaded on read, or on open), and they're never opened here.
-    static func info(of path: String) -> FileInfo? {
-        let native = path.replacingOccurrences(of: "/", with: "\\")
-        var found = WIN32_FIND_DATAW()
-        let search = native.withCString(encodedAs: UTF16.self) {
-            FindFirstFileExW($0, FindExInfoBasic, &found, FindExSearchNameMatch, nil, 0)
-        }
-        guard let search, search != INVALID_HANDLE_VALUE else { return nil }
-        FindClose(search)
+    /// The facts `FindFirstFile`/`FindNextFile` already read for one entry. Keeping them through the walk avoids a
+    /// second name lookup for every file the crawl indexes.
+    struct WindowsEntryInfo {
+        let isRegular: Bool
+        let size: Int64
+        let mtime: Double
+        let dataless: Bool
+    }
+
+    static func scanInfo(_ found: WIN32_FIND_DATAW) -> WindowsEntryInfo {
         let attributes = found.dwFileAttributes
         let symlink: DWORD = 0xA000_000C, junction: DWORD = 0xA000_0003   // IO_REPARSE_TAG_SYMLINK, _MOUNT_POINT
         let link = attributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) != 0
@@ -83,9 +89,31 @@ enum FileSystem {
         // FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_OFFLINE
         let dataless = attributes & (0x0040_0000 | 0x0004_0000 | DWORD(FILE_ATTRIBUTE_OFFLINE)) != 0
         let ticks = UInt64(found.ftLastWriteTime.dwHighDateTime) << 32 | UInt64(found.ftLastWriteTime.dwLowDateTime)
+        return WindowsEntryInfo(isRegular: isRegular,
+                                size: Int64(found.nFileSizeHigh) << 32 | Int64(found.nFileSizeLow),
+                                mtime: (Double(ticks) - 116_444_736_000_000_000) / 10_000_000,  // from 1601, in 100 ns
+                                dataless: dataless)
+    }
+
+    /// The file's own facts, without following a link. OneDrive's Files On-Demand placeholders are `dataless` (their
+    /// attributes say the contents would be downloaded on read, or on open), and they're never opened here. `scan` is
+    /// what the directory walk already knows; only the volume file id still needs the file opened.
+    static func info(of path: String, scan scanned: WindowsEntryInfo? = nil, identity: Bool = true) -> FileInfo? {
+        let native = path.replacingOccurrences(of: "/", with: "\\")
+        var scan = scanned
+        if scan == nil {
+            var found = WIN32_FIND_DATAW()
+            let search = native.withCString(encodedAs: UTF16.self) {
+                FindFirstFileExW($0, FindExInfoBasic, &found, FindExSearchNameMatch, nil, 0)
+            }
+            guard let search, search != INVALID_HANDLE_VALUE else { return nil }
+            FindClose(search)
+            scan = scanInfo(found)
+        }
+        guard let scan else { return nil }
         // The file's id on its volume stands in for the inode: it's what lets a moved file keep its vectors.
         var (inode, device): (UInt64, UInt64) = (0, 0)
-        if isRegular, !dataless {
+        if identity, scan.isRegular, !scan.dataless {
             let handle = native.withCString(encodedAs: UTF16.self) {
                 CreateFileW($0, 0, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
                             DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
@@ -99,9 +127,8 @@ enum FileSystem {
                 CloseHandle(handle)
             }
         }
-        return FileInfo(isRegular: isRegular, size: Int64(found.nFileSizeHigh) << 32 | Int64(found.nFileSizeLow),
-                        mtime: (Double(ticks) - 116_444_736_000_000_000) / 10_000_000,   // from 1601, in 100 ns
-                        inode: inode, device: device, dataless: dataless)
+        return FileInfo(isRegular: scan.isRegular, size: scan.size, mtime: scan.mtime,
+                        inode: inode, device: device, dataless: scan.dataless)
     }
     #else
     /// The file's own facts, without following a link.
@@ -128,7 +155,8 @@ enum FileSystem {
         let pattern = path.replacingOccurrences(of: "/", with: "\\") + "\\*"
         var found = WIN32_FIND_DATAW()
         let search = pattern.withCString(encodedAs: UTF16.self) {
-            FindFirstFileExW($0, FindExInfoBasic, &found, FindExSearchNameMatch, nil, 0)
+            // FIND_FIRST_EX_LARGE_FETCH: one kernel/network round trip can return many entries.
+            FindFirstFileExW($0, FindExInfoBasic, &found, FindExSearchNameMatch, nil, 0x0000_0002)
         }
         guard let search, search != INVALID_HANDLE_VALUE else { return false }
         FindClose(search)
@@ -175,8 +203,15 @@ enum FileSystem {
 /// exactly the folder just returned. Hidden files (the attribute, or a name starting with a dot, as on a Mac) are left
 /// out, and folders that can't be read are passed over.
 final class DirectoryWalk {
-    private var pending: [URL]   // what's next, last first
-    private var opened: URL?     // the folder just returned: its contents come next, unless skipped
+    private struct Entry {
+        let url: URL
+        let scan: FileSystem.WindowsEntryInfo
+    }
+
+    private var pending: [Entry]   // what's next, last first
+    private var opened: URL?       // the folder just returned: its contents come next, unless skipped
+    /// The scan facts of the URL `nextObject` just returned.
+    private(set) var currentInfo: FileSystem.WindowsEntryInfo?
 
     init(_ root: URL) {
         pending = []
@@ -188,24 +223,29 @@ final class DirectoryWalk {
             pending += contents(of: folder).reversed()
             opened = nil
         }
-        guard let next = pending.popLast() else { return nil }
-        if next.hasDirectoryPath { opened = next }
-        return next
+        guard let next = pending.popLast() else {
+            currentInfo = nil
+            return nil
+        }
+        currentInfo = next.scan
+        if next.url.hasDirectoryPath { opened = next.url }
+        return next.url
     }
 
     func skipDescendants() { opened = nil }
 
-    private func contents(of folder: URL) -> [URL] {
+    private func contents(of folder: URL) -> [Entry] {
         // Even asking Foundation only for directory/hidden flags reads the file size internally and can
         // trap when its low DWORD does not fit Int32 (swift-foundation#2096). Keep the whole walk native.
         let pattern = folder.path.replacingOccurrences(of: "/", with: "\\") + "\\*"
         var found = WIN32_FIND_DATAW()
         let search = pattern.withCString(encodedAs: UTF16.self) {
-            FindFirstFileExW($0, FindExInfoBasic, &found, FindExSearchNameMatch, nil, 0)
+            // FIND_FIRST_EX_LARGE_FETCH: one kernel/network round trip can return many entries.
+            FindFirstFileExW($0, FindExInfoBasic, &found, FindExSearchNameMatch, nil, 0x0000_0002)
         }
         guard let search, search != INVALID_HANDLE_VALUE else { return [] }
         defer { FindClose(search) }
-        var entries: [URL] = []
+        var entries: [Entry] = []
         repeat {
             let name = withUnsafePointer(to: &found.cFileName) {
                 $0.withMemoryRebound(to: WCHAR.self, capacity: Int(MAX_PATH)) {
@@ -219,7 +259,8 @@ final class DirectoryWalk {
                 && (found.dwReserved0 == 0xA000_000C || found.dwReserved0 == 0xA000_0003)
             let directory = attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0
             if directory && link { continue }
-            entries.append(folder.appendingPathComponent(name, isDirectory: directory))
+            entries.append(Entry(url: folder.appendingPathComponent(name, isDirectory: directory),
+                                 scan: FileSystem.scanInfo(found)))
         } while FindNextFileW(search, &found)
         return entries
     }

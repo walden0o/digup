@@ -193,6 +193,8 @@ public final class Searcher {
         let patterns = groups.flatMap { $0 }
         var words: [(file: Int64, segment: Int64, snippet: String?)] = []
         var coverage: [Int64: Double] = [:]   // share of the query's words found anywhere in the file
+        var proximity: [Int64: Double] = [:]  // how tightly those words cluster in the best keyword segment
+        let termPieces = paired ? [] : terms.map(SearchText.ftsPieces)
         if !patterns.isEmpty {
             var seen: [Int64: Int] = [:]   // file → its place in `words`
             var namesOnly = Set<Int64>()
@@ -208,12 +210,16 @@ public final class Searcher {
                 return found
             }
             try store.db.query("""
-                SELECT s.file, s.id, snippet(fts, 1, '«', '»', '…', 12), fts.original, s.kind FROM fts
+                SELECT s.file, s.id, snippet(fts, 1, '«', '»', '…', 12), fts.original, s.kind, fts.body FROM fts
                 JOIN segments s ON s.id = fts.rowid
                 WHERE fts MATCH ? ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1000
                 """, [.text(patterns.joined(separator: " OR "))]) { row in
                 let file = row.int(0)
                 guard allowed(file) else { return }
+                if let body = row.text(5), !termPieces.isEmpty,
+                   let closeness = Self.proximity(of: termPieces, in: body) {
+                    proximity[file] = max(proximity[file] ?? 0, closeness)
+                }
                 let isName = row.text(4) == SegmentKind.name.rawValue
                 // Pairs of characters are often in a file's name too, which then ranks first; a question is answered
                 // by the file's text, so a name matched by pairs gives way to the file's best matching text.
@@ -240,6 +246,7 @@ public final class Searcher {
                     for pattern in alternatives { patternsFlat.append((group, pattern)) }
                 }
                 var matched: [Int64: Set<Int>] = [:]   // file → flat patterns it has
+                var matchedSegments: [Int64: (file: Int64, kind: String, groups: Set<Int>)] = [:]
                 // SQLite caps compound SELECTs, so very long queries go in batches; a normal question is one statement.
                 for batchStart in stride(from: 0, to: patternsFlat.count, by: 100) {
                     let batch = Array(patternsFlat[batchStart..<min(batchStart + 100, patternsFlat.count)])
@@ -247,10 +254,15 @@ public final class Searcher {
                         "SELECT \(batchStart + index) AS pattern, rowid AS segment FROM fts WHERE fts MATCH ?"
                     }.joined(separator: " UNION ALL ")
                     try store.db.query("""
-                        SELECT DISTINCT matches.pattern, s.file FROM (\(matches)) matches
+                        SELECT DISTINCT matches.pattern, s.file, s.id, s.kind FROM (\(matches)) matches
                         JOIN segments s ON s.id = matches.segment WHERE s.file IN (\(files))
-                        """, batch.map { .text($0.pattern) }) {
-                        matched[$0.int(1), default: []].insert(Int($0.int(0)))
+                        """, batch.map { .text($0.pattern) }) { row in
+                        let flat = Int(row.int(0))
+                        matched[row.int(1), default: []].insert(flat)
+                        let segment = row.int(2)
+                        var entry = matchedSegments[segment] ?? (row.int(1), row.text(3) ?? "", [])
+                        entry.groups.insert(patternsFlat[flat].group)
+                        matchedSegments[segment] = entry
                     }
                 }
                 for (file, flat) in matched {
@@ -258,6 +270,28 @@ public final class Searcher {
                     for index in flat { counts[patternsFlat[index].group] += 1 }
                     coverage[file] = zip(counts, groups).map { Double($0) / Double($1.count) }.reduce(0, +)
                         / Double(groups.count)
+                }
+                // A short file name often wins bm25 even when the answer is in the text. Keep a real name lookup,
+                // but point broader questions at the densest non-name segment that has at least half the term groups.
+                for index in words.indices
+                    where matchedSegments[words[index].segment]?.kind == SegmentKind.name.rawValue {
+                    if matchedSegments[words[index].segment]?.groups.count == groups.count { continue }
+                    let file = words[index].file
+                    let alternatives = matchedSegments.filter { _, entry in
+                        entry.file == file && entry.kind != SegmentKind.name.rawValue
+                            && entry.groups.count * 2 >= groups.count
+                    }
+                    guard let best = alternatives.max(by: {
+                        $0.value.groups.count != $1.value.groups.count
+                            ? $0.value.groups.count < $1.value.groups.count : $0.key > $1.key
+                    }) else { continue }
+                    var replacement: String?
+                    try store.db.query("""
+                        SELECT snippet(fts, 1, '«', '»', '…', 12), fts.original FROM fts WHERE rowid = ?
+                        """, [.int(best.key)]) { row in
+                        replacement = row.text(1).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(0)
+                    }
+                    words[index] = (file, best.key, replacement)
                 }
             }
         }
@@ -280,6 +314,7 @@ public final class Searcher {
         var scored: [Int64: Double] = [:]
         for file in candidates {
             var score = meaningWeight * max(best[file]?.z ?? 0, 0) + wordsWeight * pow(coverage[file] ?? 0, 1.5)
+            if let closeness = proximity[file] { score += wordsWeight * 0.3 * closeness * (coverage[file] ?? 0) }
             if let kind = fileKind[file], hinted.contains(kind) { score += 1 }
             scored[file] = score
         }
@@ -712,6 +747,68 @@ public final class Searcher {
         return found
     }
 
+    /// How tightly `termPieces` cluster in indexed text, 1 for adjacent in any order and falling off as the
+    /// minimum spanning window widens. `body` is already normalized and segmented as keyword search indexed it.
+    static func proximity(of termPieces: [[String]], in body: String) -> Double? {
+        guard !termPieces.isEmpty else { return nil }
+        let tokens = searchTokens(body)
+        var positions: [[(start: Int, end: Int)]] = []
+        for pieces in termPieces where !pieces.isEmpty && pieces.count <= tokens.count {
+            var found: [(start: Int, end: Int)] = []
+            for start in 0...(tokens.count - pieces.count)
+                where Array(tokens[start..<start + pieces.count]) == pieces {
+                found.append((start, start + pieces.count - 1))
+            }
+            positions.append(found)
+        }
+        guard positions.count == termPieces.count, positions.allSatisfy({ !$0.isEmpty }) else { return nil }
+
+        // Advance the occurrence that starts first; every step is the smallest window ending before the next
+        // occurrence of that term. k is the query's term count, usually two to ten.
+        var indices = Array(repeating: 0, count: positions.count)
+        var bestSpan = Int.max
+        while true {
+            var first = 0
+            var minStart = Int.max
+            var maxEnd = 0
+            for term in positions.indices {
+                let occurrence = positions[term][indices[term]]
+                if occurrence.start < minStart {
+                    minStart = occurrence.start
+                    first = term
+                }
+                maxEnd = max(maxEnd, occurrence.end)
+            }
+            bestSpan = min(bestSpan, maxEnd - minStart + 1)
+            indices[first] += 1
+            if indices[first] == positions[first].count { break }
+        }
+        let tightest = termPieces.map(\.count).reduce(0, +)
+        return Double(tightest) / Double(max(bestSpan, tightest))
+    }
+
+    /// Alphanumeric tokens as FTS sees them, except that every ideograph is one token even when indexing didn't
+    /// put spaces around it. This is for measuring a match's span, not for changing what FTS matched.
+    private static func searchTokens(_ text: String) -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        func flush() {
+            if !current.isEmpty { tokens.append(current); current = "" }
+        }
+        for character in text.lowercased() {
+            if character.unicodeScalars.contains(where: { Script.ideographic($0.value) }) {
+                flush()
+                tokens.append(String(character))
+            } else if character.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) }) {
+                current.append(character)
+            } else {
+                flush()
+            }
+        }
+        flush()
+        return tokens
+    }
+
     /// (The Windows and Linux app's previews keep the same list in shell/ui/results.js.)
     static let stopwords: Set<String> = [
         "a", "an", "the", "of", "in", "on", "at", "to", "for", "with", "and", "or", "my", "me", "that", "this",
@@ -723,6 +820,10 @@ public final class Searcher {
         "ছবি", "স্ক্রিনশট", "ভিডিও", "ফাইল", "পিডিএফ",
         "في", "من", "على", "الى", "عن", "مع", "هذا", "هذه", "ذلك", "التي", "الذي", "اين", "ما",
         "صورة", "صور", "لقطة", "شاشة", "فيديو", "ملف", "مستند",
+        // Chinese (normalized to Simplified)
+        "我们", "你们", "他们", "她们", "它们", "什么", "怎么", "怎样", "如何", "为什么", "哪里", "哪个", "哪些",
+        "多少", "几点", "多久", "是不是", "有没有", "请问", "帮我", "帮忙", "一下", "一个", "一些", "这个", "那个",
+        "这些", "那些", "可以", "应该", "怎么办", "要不要", "还是", "就是", "时候", "里面", "上面", "下面",
     ]
 
     /// The content words of a query, normalized as keyword search keeps its text (`SearchText`). Kind words
@@ -732,7 +833,11 @@ public final class Searcher {
         var seen = Set<String>()
         return SearchText.normalized(text).lowercased()
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { $0.unicodeScalars.count >= 2 && !stopwords.contains($0) && seen.insert($0).inserted }
+            .flatMap(ChineseTokenizer.terms(in:))
+            .filter {
+                $0.unicodeScalars.count >= 2 && !stopwords.contains($0) && kindWords[$0] == nil
+                    && seen.insert($0).inserted
+            }
     }
 
     /// FTS5 patterns for the query's words: quoted, and as prefixes for the last word while it's being typed and for
@@ -776,12 +881,16 @@ public final class Searcher {
         "গান": .audio, "রেকর্ডিং": .audio,
         "لقطة": .screenshot, "صورة": .image, "صور": .image, "مستند": .doc, "ملاحظات": .doc, "فيديو": .video,
         "مقطع": .video, "صوت": .audio, "تسجيل": .audio, "اغنية": .audio,
+        "截图": .screenshot, "截屏": .screenshot, "照片": .image, "图片": .image, "相片": .image,
+        "视频": .video, "录像": .video, "录音": .audio, "音频": .audio, "歌曲": .audio,
+        "文档": .doc, "笔记": .doc, "表格": .doc, "幻灯片": .doc, "代码": .code, "源码": .code,
     ]
 
     /// Kinds the query asks for ("…in a video", "screenshot of…", "ভিডিওতে"): a soft boost, not a filter. Bengali
     /// attaches case endings, so a Bengali kind word also counts at the start of a longer word.
     static func kindHints(_ text: String) -> Set<FileKind> {
         Set(SearchText.normalized(text).lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .flatMap(ChineseTokenizer.terms(in:))
             .compactMap { word in
                 kindWords[word] ?? kindWords.first { key, _ in
                     SearchText.inflects(key) && key.unicodeScalars.count >= 3 && word.hasPrefix(key)

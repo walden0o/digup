@@ -118,7 +118,7 @@ import Testing
         #expect(both.first { $0.path == "/docs/lease terms.txt" }?.loc == 2)
     }
 
-    @Test func aChineseQuestionIsFoundByItsPairsOfCharacters() throws {
+    @Test func aChineseQuestionIsFoundByWordsAndOutOfVocabularyBigrams() throws {
         let store = try IndexStore(directory: folder)
         func add(_ path: String, _ text: String, inode: UInt64) throws {
             let id = try store.insert(Candidate(path: path, kind: .pdf, size: 1, mtime: 1, inode: inode, device: 1))
@@ -132,7 +132,9 @@ import Testing
         #expect(hits.first?.excerpt?.contains("«") == true)
         // A phrase that is in a file as typed stays one phrase.
         #expect(try searcher.search("饲养宠物", queryVector: nil).map(\.path) == ["/docs/rules.pdf"])
-        #expect(try searcher.search("校准宠物", queryVector: nil).isEmpty)
+        // Dictionary words are ORed with the usual half-coverage recall rule; there is no invented cross-boundary
+        // requirement that 校准 and 宠物 be one phrase.
+        #expect(Set(try searcher.search("校准宠物", queryVector: nil).map(\.path)) == ["/docs/manual.pdf", "/docs/rules.pdf"])
     }
 
     @Test func traditionalChineseIsFoundByASimplifiedQuery() throws {
@@ -178,22 +180,25 @@ import Testing
     @Test func halfOfAQuestionsPairsIsEnough() throws {
         let store = try IndexStore(directory: folder)
         let id = try store.insert(Candidate(path: "/docs/a.txt", kind: .doc, size: 1, mtime: 1, inode: 1, device: 1))
-        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "甲乙丙丁戊己庚")
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "㐀㐁㐂㐃㐄㐅㐆")
         let searcher = try Searcher(store: store, loadVectors: false)
-        // 12 pairs, 6 of them in the file.
-        #expect(try searcher.search("甲乙丙丁戊己庚辛壬癸子丑寅", queryVector: nil).map(\.path) == ["/docs/a.txt"])
-        // 1/2, 2/3 and 1/3 of three words' pairs: half, though the sum of the shares rounds just below it.
+        // Rare characters are out of the lexicon, so retrieval falls back to overlapping bigrams: 12 pairs,
+        // 6 of them in the file.
+        #expect(try searcher.search("㐀㐁㐂㐃㐄㐅㐆㐇㐈㐉㐊㐋㐌", queryVector: nil).map(\.path) == ["/docs/a.txt"])
+        // Across three separated runs, four of the seven independent bigram terms are in the file.
         let other = try store.insert(Candidate(path: "/docs/b.txt", kind: .doc, size: 1, mtime: 1, inode: 2, device: 1))
-        try store.addSegment(file: other, kind: .chunk, modality: .text, loc: 1, text: "甲乙，丁戊己，辛壬")
-        #expect(try searcher.search("甲乙丑 丁戊己子 辛壬寅卯", queryVector: nil).map(\.path) == ["/docs/b.txt"])
+        try store.addSegment(file: other, kind: .chunk, modality: .text, loc: 1, text: "㐀㐁，㐃㐄㐅，㐇㐈")
+        #expect(try searcher.search("㐀㐁㐋 㐃㐄㐅㐊 㐇㐈㐌㐍", queryVector: nil).map(\.path) == ["/docs/b.txt"])
     }
 
-    @Test func aNameWithAWordAsTypedKeepsTheHit() throws {
+    @Test func aQuerySplitBetweenNameAndTextPointsAtTheText() throws {
         let store = try IndexStore(directory: folder)
         let id = try store.insert(Candidate(path: "/docs/report.pdf", kind: .pdf, size: 1, mtime: 1, inode: 1, device: 1))
         try store.addSegment(file: id, kind: .page, modality: .text, loc: 7, text: "电池")
         let searcher = try Searcher(store: store, loadVectors: false)
-        #expect(try searcher.search("report 青岚站备用电池", queryVector: nil).first?.segment == .name)
+        let hit = try searcher.search("report 电池", queryVector: nil).first
+        #expect(hit?.segment == .page)
+        #expect(hit?.loc == 7)
     }
 
     @Test func aWordInNoFileIsFoundAtTheStartOfLongerOnes() throws {

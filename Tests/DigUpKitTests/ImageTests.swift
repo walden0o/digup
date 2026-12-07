@@ -46,6 +46,19 @@ import ImageIO
         #expect(text.localizedCaseInsensitiveContains("Payment due Friday"))
     }
 
+    @Test func rapidOCRReadsABatchInOrder() throws {
+        guard OCR.isAvailable else {
+            #expect(ProcessInfo.processInfo.environment["CI"] == nil)
+            return
+        }
+        let sample = Self.pictures.appendingPathComponent("ocr-sample.png")
+        let texts = OCR.texts(ofImagesAt: [sample, sample, sample])
+        #expect(texts.count == 3)
+        #expect(texts.allSatisfy {
+            $0.localizedCaseInsensitiveContains("QXTEST87231") && $0.localizedCaseInsensitiveContains("Payment due Friday")
+        })
+    }
+
     @Test(arguments: ["pattern-o6.jpg", "pattern-o6.heic", "pattern-o6.webp"])
     func smallPicturesAreSkipped(_ name: String) {
         #expect(throws: ExtractError.self) {

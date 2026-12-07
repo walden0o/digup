@@ -8,6 +8,8 @@ publish = false
 [dependencies]
 simd-paddle-ocr-rs = { git = "https://github.com/mg-chao/simd-paddle-ocr-rs.git", rev = "43aba513b661e48eacb04d19f1ff071649116ddf" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [profile.release]
 strip = true

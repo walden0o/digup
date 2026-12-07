@@ -194,6 +194,7 @@ digup eval evals/chinese.json --index /path/to/test-index
 - [PDFium](https://pdfium.googlesource.com/pdfium/) / [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)
 - [ffmpeg](https://ffmpeg.org/) 与 [dav1d](https://code.videolan.org/videolan/dav1d)
 - [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) / [RapidOCR](https://github.com/RapidAI/RapidOCR) PP-OCRv6 Small 与 [simd-paddle-ocr-rs](https://github.com/mg-chao/simd-paddle-ocr-rs)
+- [OpenCC](https://github.com/BYVoid/OpenCC) `TSCharacters.txt`：内嵌单字繁简映射，保证三端中文归一行为一致
 - [Tauri](https://tauri.app/)
 - [LibreOffice](https://www.libreoffice.org/)
 - [Sparkle](https://github.com/sparkle-project/Sparkle)

@@ -44,6 +44,9 @@ import Testing
         #expect(SearchText.normalized("র\u{200D}্যাব") == "র্যাব")                  // zero-width joiner
         #expect(SearchText.normalized("\u{09C7}\u{09BE}") == "\u{09CB}")           // ে + া → ো
         #expect(SearchText.normalized("a\u{200B}b") == "a b")                      // zero-width space breaks words
+        #expect(SearchText.normalized("圖書館") == "图书馆")                        // OpenCC traditional → simplified
+        #expect(SearchText.normalized("高筋麵粉") == "高筋面粉")
+        #expect(SearchText.segmented(SearchText.normalized("圖書館")) == "图 书 馆")
     }
 
     @Test func queryWordsOfLanguagesWithEndingsArePrefixes() {
@@ -128,6 +131,16 @@ import Testing
         // A phrase that is in a file as typed stays one phrase.
         #expect(try searcher.search("饲养宠物", queryVector: nil).map(\.path) == ["/docs/rules.pdf"])
         #expect(try searcher.search("校准宠物", queryVector: nil).isEmpty)
+    }
+
+    @Test func traditionalChineseIsFoundByASimplifiedQuery() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(Candidate(path: "/docs/library.txt", kind: .doc, size: 1, mtime: 1, inode: 1, device: 1))
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "市立圖書館星期四晚上八點關門。")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        #expect(try searcher.search("图书馆晚上几点关门", queryVector: nil).map(\.path) == ["/docs/library.txt"])
+        #expect(try searcher.search("圖書館晚上幾點關門", queryVector: nil).map(\.path) == ["/docs/library.txt"])
+        #expect(try searcher.search("图书馆", queryVector: nil).first?.excerpt?.contains("圖書館") == true)
     }
 
     @Test func aChineseQuestionPointsAtTheTextNotTheName() throws {
@@ -218,6 +231,24 @@ import Testing
         #expect(PageTextProblem.check(lost) == .lostLetters)
         #expect(PageTextProblem.check(arabic) == nil)
         #expect(PageTextProblem.check("Revenue grew 20%. See p.4?No. Done.") == nil)
+    }
+
+    @Test func schemaSevenMigratesTraditionalChineseKeywords() throws {
+        let directory = folder.appendingPathComponent("schema7-\(UUID().uuidString)")
+        let store = try IndexStore(directory: directory)
+        let id = try store.insert(Candidate(path: "/docs/library.txt", kind: .doc, size: 1, mtime: 1, inode: 1, device: 1))
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "市立圖書館星期四晚上八點關門。")
+        // Put the row back as schema 7 wrote it: ideographs segmented, but Traditional Chinese not folded.
+        try store.db.run("UPDATE fts SET body = ?, original = NULL WHERE rowid = ?",
+                         [.text("市 立 圖 書 館 星 期 四 晚 上 八 點 關 門 。"), .int(id)])
+        try store.db.execute("PRAGMA user_version = 7")
+
+        let migrated = try IndexStore(directory: directory)
+        var version: Int64 = 0
+        try migrated.db.query("PRAGMA user_version") { version = $0.int(0) }
+        #expect(version == IndexStore.schemaVersion)
+        let searcher = try Searcher(store: migrated, loadVectors: false)
+        #expect(try searcher.search("图书馆晚上几点关门", queryVector: nil).map(\.path) == ["/docs/library.txt"])
     }
 
     @Test func schemaOneMigratesToTheCurrentSchema() throws {

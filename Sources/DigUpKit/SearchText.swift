@@ -8,7 +8,8 @@ public enum SearchText {
     public static func normalized(_ text: String) -> String {
         let compatible = text.precomposedStringWithCompatibilityMapping
         var scalars = String.UnicodeScalarView()
-        for scalar in compatible.unicodeScalars {
+        for traditional in compatible.unicodeScalars {
+            let scalar = ChineseTraditionalMap.simplified(traditional)
             switch scalar.value {
             case 0x200B: scalars.append(" ")   // zero-width space: a word break (Thai, Khmer)
             case 0x00AD, 0x061C, 0x200C...0x200F, 0x202A...0x202E, 0x2060...0x2064, 0x2066...0x2069, 0xFEFF:

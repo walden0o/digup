@@ -14,6 +14,17 @@ public struct FileRecord: Sendable {
     public let detail: String?
 }
 
+/// A segment whose text is already searchable but whose meaning vector still has to be embedded.
+public struct VectorJob: Sendable {
+    public let segment: Int64
+    public let file: Int64
+    public let modality: Modality
+    public let prompt: String
+    public let token: String
+    public let kind: SegmentKind
+    public let fileKind: FileKind
+}
+
 /// The on-disk index: one SQLite file with files, their segments (with fp16 vectors), and an FTS5 table.
 ///
 /// Vectors live in the same database as everything else, so a crash can never leave them out of step with the
@@ -22,7 +33,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 11
+    static let schemaVersion: Int64 = 12
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -118,6 +129,7 @@ public final class IndexStore {
             if (1...8).contains(version) { try migrateDecimalFractionKeywords() }
             if (1...9).contains(version) { try migrateSentenceChunks() }
             if (1...10).contains(version) { try migrateOCRModality() }
+            if (1...11).contains(version) { try migrateVectorQueue() }
         }
     }
 
@@ -155,6 +167,16 @@ public final class IndexStore {
                 segment INTEGER NOT NULL,
                 PRIMARY KEY(file, segment)
             );
+            CREATE TABLE vector_queue(
+                segment INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+                file INTEGER NOT NULL,
+                modality TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                token TEXT NOT NULL,
+                immediate INTEGER NOT NULL,
+                queued_at REAL NOT NULL
+            );
+            CREATE INDEX vector_queue_file ON vector_queue(file);
             CREATE VIRTUAL TABLE fts USING fts5(\(Self.ftsColumns));
             PRAGMA user_version = \(Self.schemaVersion);
             """)
@@ -305,6 +327,24 @@ public final class IndexStore {
                            + Self.keywordText(text))
         }
         try db.execute("DROP TABLE fts; ALTER TABLE fts_new RENAME TO fts; PRAGMA user_version = \(version);")
+    }
+
+    /// Schema 11 → 12: deferred embedding bookkeeping. The table starts empty; adding it does not re-read or
+    /// re-embed anything, it only lets new indexing make text searchable before its vectors are ready.
+    private func migrateVectorQueue() throws {
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS vector_queue(
+                segment INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+                file INTEGER NOT NULL,
+                modality TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                token TEXT NOT NULL,
+                immediate INTEGER NOT NULL,
+                queued_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS vector_queue_file ON vector_queue(file);
+            PRAGMA user_version = 12;
+            """)
     }
 
     // MARK: Meta
@@ -563,8 +603,9 @@ public final class IndexStore {
     // MARK: Segments
 
     /// Adds a segment; `text` goes into keyword search (normalized, see `SearchText`), `vector` into meaning search.
+    @discardableResult
     public func addSegment(file: Int64, kind: SegmentKind, modality: Modality, loc: Double? = nil, locEnd: Double? = nil,
-                           excerpt: String? = nil, text: String? = nil, vector: [Float]? = nil) throws {
+                           excerpt: String? = nil, text: String? = nil, vector: [Float]? = nil) throws -> Int64 {
         try db.transaction {   // the segment and its keyword text together
             try db.run("INSERT INTO segments(file, kind, modality, loc, loc_end, excerpt, vec) VALUES(?, ?, ?, ?, ?, ?, ?)",
                        [.int(file), .text(kind.rawValue), .text(vector == nil ? Modality.none.rawValue : modality.rawValue),
@@ -574,6 +615,7 @@ public final class IndexStore {
                 try db.run("INSERT INTO fts(rowid, name, body, original) VALUES(?, '', ?, ?)",
                            [.int(db.lastInsertID)] + Self.keywordText(text))
             }
+            return db.lastInsertID
         }
     }
 
@@ -590,6 +632,53 @@ public final class IndexStore {
         try db.run("INSERT INTO fts(rowid, name, body) VALUES(?, ?, ?)",
                    [.int(db.lastInsertID), .text(SearchText.segmented(SearchText.normalized(Self.nameText(path)))),
                     .text(SearchText.segmented(SearchText.normalized(Self.folderText(path))))])
+    }
+
+    /// Queues a segment for the second indexing phase. The row references the segment with `ON DELETE CASCADE`:
+    /// reindexing or deleting the file before the model gets there removes the stale job too, so a reused SQLite
+    /// rowid can never receive a vector embedded for older text.
+    func queueVector(segment: Int64, file: Int64, modality: Modality, prompt: String, immediate: Bool) throws {
+        try db.run("""
+            INSERT INTO vector_queue(segment, file, modality, prompt, token, immediate, queued_at)
+            VALUES(?, ?, ?, ?, ?, ?, ?)
+            """, [.int(segment), .int(file), .text(modality.rawValue), .text(prompt), .text(UUID().uuidString),
+                  .int(immediate ? 1 : 0), .double(Date().timeIntervalSince1970)])
+    }
+
+    /// Deferred vectors in insertion order. The prompts are kept rather than reconstructed so the vector is exactly
+    /// the one the first indexing phase promised (including its document/section context).
+    func vectorJobs(limit: Int, immediateOnly: Bool = false) throws -> [VectorJob] {
+        var jobs: [VectorJob] = []
+        try db.query("""
+            SELECT q.segment, q.file, q.modality, q.prompt, q.token, s.kind, f.kind
+            FROM vector_queue q JOIN segments s ON s.id = q.segment JOIN files f ON f.id = q.file
+            WHERE ? = 0 OR q.immediate != 0 ORDER BY q.segment LIMIT ?
+            """, [.int(immediateOnly ? 1 : 0), .int(Int64(limit))]) { row in
+            jobs.append(VectorJob(segment: row.int(0), file: row.int(1),
+                                  modality: Modality(rawValue: row.text(2) ?? "") ?? .text,
+                                  prompt: row.text(3) ?? "", token: row.text(4) ?? "",
+                                  kind: SegmentKind(rawValue: row.text(5) ?? "") ?? .chunk,
+                                  fileKind: FileKind(rawValue: row.text(6) ?? "") ?? .doc))
+        }
+        return jobs
+    }
+
+    /// Applies one embedded vector and clears its queue row. Call inside one transaction for a batch. If the segment
+    /// was reindexed while the model worked, its queue row went away with it; the update then affects nothing and the
+    /// vector is correctly dropped.
+    func applyVector(segment: Int64, token: String, vector: [Float], modality: Modality) throws {
+        try db.run("""
+            UPDATE segments SET vec = ?, modality = ?
+            WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
+            """, [.blob(Vectors.half(vector)), .text(modality.rawValue), .int(segment), .int(segment), .text(token)])
+        try db.run("DELETE FROM vector_queue WHERE segment = ? AND token = ?", [.int(segment), .text(token)])
+    }
+
+    public func vectorQueueCount(immediateOnly: Bool = false) throws -> Int {
+        var count = 0
+        try db.query("SELECT COUNT(*) FROM vector_queue WHERE ? = 0 OR immediate != 0",
+                     [.int(immediateOnly ? 1 : 0)]) { count = Int($0.int(0)) }
+        return count
     }
 
     /// A screenshot's OCR text as keyword search has it, used only when a reindex can't read that same text again.

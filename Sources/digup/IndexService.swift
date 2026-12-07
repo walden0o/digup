@@ -153,6 +153,18 @@ final class IndexService: @unchecked Sendable {
                 if lock.withLock({ syncRequested || codeSyncRequested }) { continue }
             }
             if code != nil, lock.withLock({ codeSyncRequested }) { continue }
+            // Phase 2 starts only once the first phase has nothing left to extract: every document's words are already
+            // searchable, and embedding doesn't keep code indexing or the rest of long files waiting for the model.
+            // Rows marked immediate belong to new or changed files, which were embedded right away before two-phase
+            // indexing too; rows left by the backfill wait for the same power/backfill setting as that backfill.
+            if vectorQueueCount(main) > 0 {
+                guard finishVectors(main) else { break }
+                if lock.withLock({ syncRequested || stopRequested }) { continue }
+            }
+            if let code, vectorQueueCount(code) > 0 {
+                guard finishVectors(code) else { break }
+                if lock.withLock({ syncRequested || codeSyncRequested || stopRequested }) { continue }
+            }
             pass = [:]   // the pass is over: the next one counts from zero
             emitCounts("idle")
             // Nothing warm to keep around: leave now. Else wait a little for more work.
@@ -274,6 +286,38 @@ final class IndexService: @unchecked Sendable {
         }
     }
 
+    /// Queued vectors that may be embedded under the current power/backfill setting. New files' vectors are immediate;
+    /// backfill vectors wait with the rest of the backfill.
+    private func vectorQueueCount(_ part: Part) -> Int {
+        let immediateOnly = !lock.withLock { backfillAllowed }
+        return (try? part.store.vectorQueueCount(immediateOnly: immediateOnly)) ?? 0
+    }
+
+    /// Embeds queued second-phase vectors, yielding to sync/stop the same way file indexing does.
+    private func finishVectors(_ part: Part) -> Bool {
+        let started = Date()
+        do {
+            let immediateOnly = !lock.withLock { backfillAllowed }
+            let total = max(1, (try? part.store.vectorQueueCount(immediateOnly: immediateOnly)) ?? 0)
+            let embedded = try part.indexer.finishQueuedVectors(immediateOnly: immediateOnly, shouldStop: { [self] in
+                lock.withLock {
+                    stopRequested || (!immediateOnly && !backfillAllowed)
+                        || Date() >= yieldAt && (syncRequested || part.code && codeSyncRequested)
+                }
+            }, onBatch: { done, _ in
+                emit(["event": "vectors", "done": done, "total": max(total, done), "code": part.code])
+            })
+            if embedded > 0 {
+                emit(["event": "summary", "vectors": embedded, "code": part.code,
+                      "ms": Int(Date().timeIntervalSince(started) * 1000)])
+            }
+            return true
+        } catch {
+            emit(["event": "error", "message": "\(error)", "fatal": true, "code": part.code])
+            return false
+        }
+    }
+
     /// The rest of long files (`Indexer.finishLongFiles`), yielding as the backfill does. False when indexing has to
     /// stop.
     private func finishLongFiles() -> Bool {
@@ -308,6 +352,7 @@ final class IndexService: @unchecked Sendable {
             }
             if stop { return false }
             if sync || codeSync && code != nil { return true }
+            if parts.contains(where: { vectorQueueCount($0) > 0 }) { return true }
             if backfill, parts.contains(where: { (try? $0.store.pendingCount()) ?? 0 > 0 })
                 || (try? main.store.unfinishedCount().files) ?? 0 > 0 {
                 return true
@@ -353,6 +398,7 @@ final class IndexService: @unchecked Sendable {
             fields[prefix + "searchable"] = searchable
             fields[prefix + "pending"] = pending
             fields[prefix + "vectors"] = counts.vectors
+            fields[prefix + "vector_queue"] = (try? part.store.vectorQueueCount()) ?? 0
             if !part.code { fields["unfinished"] = counts.unfinished }   // long files with pages or chunks left to read
         }
         emit(fields)

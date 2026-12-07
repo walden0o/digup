@@ -63,6 +63,33 @@ import Testing
         #expect(measured.tallies["image"] == MeasuredCosts.Tally(seconds: 152, units: 170))
     }
 
+    @Test func phasedCostsCombineFirstAndSecondRates() throws {
+        let place = folder.appendingPathComponent("phased-costs")
+        var first = MeasuredCosts()
+        first.add("docChunk.first", units: 30, seconds: 3)   // 0.1 s a chunk before the model
+        first.addVectorShare("docChunk", units: 60, vectors: 15)   // startup batches count here even when not timed
+        MeasuredCosts.merge(first, into: place)
+        var second = MeasuredCosts()
+        second.add("docChunk.second", units: 15, seconds: 6)   // a quarter of all chunks need phase two, 0.4 s each
+        MeasuredCosts.merge(second, into: place)
+        #expect(abs(MeasuredCosts.load(from: place).costs.docChunk - 0.2) < 1e-12)
+
+        // If nothing needed phase two, the measured first-phase cost still counts on its own.
+        var firstOnly = MeasuredCosts()
+        firstOnly.add("docChunk.first", units: 30, seconds: 3)
+        #expect(firstOnly.costs.docChunk == 0.1)
+
+        // A share-only measurement (a model-startup batch with no timing sample) is still measurement to save.
+        var shareOnly = MeasuredCosts()
+        shareOnly.addVectorShare("screenshot", units: 8, vectors: 0)
+        #expect(shareOnly.hasMeasurements)
+
+        // A complete inline measurement from before two-phase indexing still works on its own.
+        var inline = MeasuredCosts()
+        inline.add("docChunk", units: 30, seconds: 15)
+        #expect(inline.costs.docChunk == 0.5)
+    }
+
     @Test func indexingKeepsWhatItCostsBesideTheIndex() throws {
         let notes = folder.appendingPathComponent("notes")
         try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)

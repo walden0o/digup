@@ -1,0 +1,163 @@
+import Foundation
+import Testing
+@testable import DigUpKit
+
+/// Two-phase indexing: document text reaches keyword search first, its meaning vectors catch up from a persistent queue.
+@Suite final class TwoStageTests {
+    let folder: URL = {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let url = caches.appendingPathComponent("DigUpTests-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
+    deinit {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    var files: URL { folder.appendingPathComponent("files") }
+
+    func store(_ name: String = "index") throws -> IndexStore {
+        try IndexStore(directory: folder.appendingPathComponent(name))
+    }
+
+    func document(_ name: String = "notes.txt", text: String) throws -> URL {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let url = files.appendingPathComponent(name)
+        try text.write(to: url, atomically: false, encoding: .utf8)
+        return url
+    }
+
+    func found(_ store: IndexStore, _ word: String) throws -> [String] {
+        var paths: [String] = []
+        try store.db.query("""
+            SELECT f.path FROM fts JOIN segments s ON s.id = fts.rowid JOIN files f ON f.id = s.file
+            WHERE fts MATCH ? ORDER BY f.path
+            """, [.text("\"\(word)\"")]) { paths.append($0.text(0) ?? "") }
+        return paths
+    }
+
+    @Test func deferredDocumentIsSearchableBeforeItsVector() throws {
+        let document = try document(text: "The harbor ledger mentions the rare word quokkalight in its final notes.")
+        let store = try store()
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(embedder.texts == 0)
+        #expect(try found(store, "quokkalight") == [document.path])
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try store.counts().vectors == 0)
+
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(embedder.texts == 1)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 1)
+        #expect(try found(store, "quokkalight") == [document.path])
+    }
+
+    @Test func deferredPDFPagesAreSearchableBeforeTheirVectors() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let pdf = files.appendingPathComponent("ledger.pdf")
+        try TextPDF.write([
+            "The harbor ledger keeps careful notes. The rare word quokkapage appears on this page. "
+                + "The harbor ledger keeps careful notes about the morning shipment, the orchard, the bridge, "
+                + "the village, the lantern, and the final notes for the careful keeper of the harbor ledger.",
+            "A second page describes the orchard, the bridge, and the morning shipment. The harbor ledger keeps "
+                + "careful notes about the morning shipment, the orchard, the bridge, the village, the lantern, "
+                + "and the final notes for the careful keeper of the harbor ledger.",
+        ], to: pdf)
+        let store = try store("pdf-index")
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(embedder.texts == 0)
+        #expect(try found(store, "quokkapage") == [pdf.path])
+        #expect(try store.vectorQueueCount() == 2)
+
+        #expect(try indexer.finishQueuedVectors() == 2)
+        #expect(embedder.texts == 2)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 2)
+    }
+
+    @Test func immediateVectorJobsAreSeparateFromBackfill() throws {
+        let first = try document(text: "The first harbor notes mention quokkaone.")
+        let store = try store("immediate-index")
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        _ = try indexer.sync([files])
+        #expect(try indexer.run() == ["done": 1])   // a backfill run: not immediate
+
+        let second = try document("new.txt", text: "The newest harbor notes mention quokkatwo.")
+        let sync = try indexer.sync([files])
+        #expect(sync.queued.count == 1)
+        #expect(try indexer.run(only: Set(sync.queued)) == ["done": 1])
+        #expect(try store.vectorQueueCount() == 2)
+        #expect(try store.vectorQueueCount(immediateOnly: true) == 1)
+
+        #expect(try indexer.finishQueuedVectors(immediateOnly: true) == 1)
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try store.vectorQueueCount(immediateOnly: true) == 0)
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(embedder.texts == 2)
+        #expect(try found(store, "quokkaone") == [first.path])
+        #expect(try found(store, "quokkatwo") == [second.path])
+    }
+
+    @Test func aReusedSegmentRowidDoesNotTakeAnOlderVectorsResult() throws {
+        let store = try store("reused-rowid-index")
+        let file = try store.insert(Candidate(path: "/notes.txt", kind: .doc, size: 10, mtime: 1, inode: 1, device: 1))
+        let segment = try store.addSegment(file: file, kind: .chunk, modality: .text, loc: 1, text: "old harbor")
+        try store.queueVector(segment: segment, file: file, modality: .text, prompt: "old harbor", immediate: false)
+        let oldJob = try #require(store.vectorJobs(limit: 1).first)
+
+        // A concurrent reindex can delete the queued row and SQLite can reuse the same rowid for the replacement.
+        try store.deleteSegments(of: file, keepingName: true)
+        let replacement = try store.addSegment(file: file, kind: .chunk, modality: .text, loc: 1, text: "new harbor")
+        #expect(replacement == segment)
+        try store.queueVector(segment: replacement, file: file, modality: .text, prompt: "new harbor", immediate: false)
+
+        try store.applyVector(segment: oldJob.segment, token: oldJob.token, vector: [1], modality: oldJob.modality)
+        #expect(try store.counts().vectors == 0)   // the replacement did not take the old vector
+        #expect(try store.vectorQueueCount() == 1)   // and its own job is still there
+
+        let newJob = try #require(store.vectorJobs(limit: 1).first)
+        try store.applyVector(segment: newJob.segment, token: newJob.token, vector: [1], modality: newJob.modality)
+        #expect(try store.counts().vectors == 1)
+        #expect(try store.vectorQueueCount() == 0)
+    }
+
+    @Test func deletingQueuedSegmentsDeletesTheirVectorJobs() throws {
+        let store = try store("cascade-index")
+        let file = try store.insert(Candidate(path: "/notes.txt", kind: .doc, size: 10, mtime: 1, inode: 1, device: 1))
+        let segment = try store.addSegment(file: file, kind: .chunk, modality: .text, loc: 1, text: "harbor notes")
+        try store.queueVector(segment: segment, file: file, modality: .text, prompt: "harbor notes", immediate: false)
+        #expect(try store.vectorQueueCount() == 1)
+        try store.deleteSegments(of: file, keepingName: false)
+        #expect(try store.vectorQueueCount() == 0)
+    }
+
+    @Test func schemaElevenGainsTheVectorQueueWithoutReindexing() throws {
+        let directory = folder.appendingPathComponent("migration-index")
+        var store: IndexStore? = try IndexStore(directory: directory)
+        let file = try store!.insert(Candidate(path: "/notes.txt", kind: .doc, size: 10, mtime: 1, inode: 1, device: 1))
+        try store!.finish(file, state: "done")
+        try store!.db.execute("DROP TABLE vector_queue; PRAGMA user_version = 11")
+        store = nil
+
+        let migrated = try IndexStore(directory: directory)
+        var version: Int64 = 0
+        try migrated.db.query("PRAGMA user_version") { version = $0.int(0) }
+        #expect(version == 12)
+        #expect(try migrated.vectorQueueCount() == 0)
+        var state: String?
+        try migrated.db.query("SELECT state FROM files WHERE id = ?", [.int(file)]) { state = $0.text(0) }
+        #expect(state == "done")
+    }
+}

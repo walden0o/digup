@@ -342,16 +342,22 @@ func index(_ args: Arguments) throws {
         print("done in \(duration(Date().timeIntervalSince(started))): " + statesLine(states))
     }
     // The rest of long files, as the app does once nothing is pending (not after a --limit run: things still are).
-    guard limit == nil, try store.unfinishedCount().files > 0 else { return }
-    started = Date()
-    let finished = try indexer.finishLongFiles(onStep: { step in
-        let name = (step.path as NSString).lastPathComponent
-        let note = step.note.map { "  (\($0))" } ?? ""
-        print("[rest \(lpad("\(step.done)", 5))/\(step.total)] \(pad(step.kind.rawValue, 4)) \(pad(step.state, 7)) "
-              + String(format: "%5.2fs  ", step.seconds) + name + note)
-    })
-    print("the rest of long files in \(duration(Date().timeIntervalSince(started))): "
-          + (finished.isEmpty ? "none finished" : statesLine(finished)))
+    guard limit == nil else { return }
+    if try store.unfinishedCount().files > 0 {
+        started = Date()
+        let finished = try indexer.finishLongFiles(onStep: { step in
+            let name = (step.path as NSString).lastPathComponent
+            let note = step.note.map { "  (\($0))" } ?? ""
+            print("[rest \(lpad("\(step.done)", 5))/\(step.total)] \(pad(step.kind.rawValue, 4)) \(pad(step.state, 7)) "
+                  + String(format: "%5.2fs  ", step.seconds) + name + note)
+        })
+        print("the rest of long files in \(duration(Date().timeIntervalSince(started))): "
+              + (finished.isEmpty ? "none finished" : statesLine(finished)))
+    }
+    // An app helper can have left second-phase vectors queued when it was paused or stopped. A direct full index is
+    // expected to leave the index semantically complete, whether its own runs embedded inline or not.
+    let vectors = try indexer.finishQueuedVectors()
+    if vectors > 0 { print("queued vectors: \(number(vectors)) embedded") }
 }
 
 func statesLine(_ states: [String: Int]) -> String {
@@ -466,6 +472,7 @@ func indexService(_ args: Arguments) throws -> Int32 {
     func part(_ file: String, options: IndexOptions, roots: [URL]) throws -> IndexService.Part {
         let store = try IndexStore(directory: args.indexFolder, file: file)
         let indexer = try Indexer(store: store, options: options, makeEmbedder: { try model.embedder() })
+        indexer.defersVectors = true
         indexer.costsFolder = args.indexFolder   // what indexing costs here, for later estimates
         // A new app version may bring a new model: the index starts over by itself (keyword search on names goes on).
         indexer.embedderSource = embedderSource()

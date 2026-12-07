@@ -47,6 +47,9 @@ public final class Indexer {
     /// The vector source of the embedders `makeEmbedder` makes, when it's known without starting one (llama.cpp's is):
     /// then `checkModel()` can notice a new model before anything needs embedding.
     public var embedderSource: String?
+    /// Two-phase indexing: document text is committed to keyword search first and its vectors go into the persistent
+    /// `vector_queue` for `finishQueuedVectors`. Off in direct tests/CLI uses that expect a run to finish semantic indexing.
+    public var defersVectors = false
     /// The index folder, where what indexing costs on this Mac is kept (`MeasuredCosts`) for estimates. Unset: nothing
     /// is kept.
     public var costsFolder: URL?
@@ -150,7 +153,7 @@ public final class Indexer {
         let queue = try store.pending(limit: limit, only: ids)
         var states: [String: Int] = [:]
         var done = 0
-        try process(Self.batches(queue).map { Job(files: $0) }, shouldStop: shouldStop) { _, job, results, seconds in
+        try process(Self.batches(queue).map { Job(files: $0, immediateVectors: ids != nil) }, shouldStop: shouldStop) { _, job, results, seconds in
             for (offset, file) in job.files.enumerated() {
                 let (state, note) = results[offset]
                 states[state, default: 0] += 1
@@ -251,7 +254,7 @@ public final class Indexer {
             for pending in ahead.values {
                 try? FileManager.default.removeItem(at: pending.wait().folder)
             }
-            if let costsFolder, !measured.tallies.isEmpty {
+            if let costsFolder, measured.hasMeasurements {
                 MeasuredCosts.merge(measured, into: costsFolder)
                 measured = MeasuredCosts()
             }
@@ -270,25 +273,57 @@ public final class Indexer {
             let modelWasRunning = worker != nil
             let results = try autoreleasepool { try commit(prepared) }
             let seconds = Date().timeIntervalSince(started)
-            if modelWasRunning { measure(prepared, seconds: seconds) }   // else it's seconds of the model starting
+            // A job that started the model is startup time, not a per-page or per-chunk cost. Deferred text work often
+            // never starts it in phase one; then these seconds are extraction only, and phase two adds its model time.
+            measure(prepared, seconds: seconds, countsTime: modelWasRunning || worker == nil)
             committed(index, job, results, seconds / Double(job.files.count))
         }
     }
 
+    /// Inline indexing measures extraction and embedding together under the cost's long-standing name. Only kinds
+    /// with deferred text vectors split into `.first`/`.second`; pictures, audio and video still embed in phase one.
+    private func costName(_ name: String) -> String {
+        guard defersVectors else { return name }
+        switch name {
+        case "screenshot", "pdfPage", "docChunk", "codeStretch": return name + ".first"
+        default: return name
+        }
+    }
+
     /// What a job read and how long it took (its reading and its model's work, which overlap), for `MeasuredCosts`.
-    private func measure(_ prepared: Prepared, seconds: Double) {
+    /// The vector share is recorded even when `countsTime` rejects a model-startup batch: those units still queue
+    /// their phase-two vectors, and leaving them out would make the share too high.
+    private func measure(_ prepared: Prepared, seconds: Double, countsTime: Bool) {
+        func time(_ name: String, units: Double) {
+            if countsTime { measured.add(costName(name), units: units, seconds: seconds) }
+        }
         switch prepared.payload {
         case .images(let screenshot, let ready):
-            measured.add(screenshot ? "screenshot" : "image", units: Double(ready.count), seconds: seconds)
-        case .pdf(let pages, _, _, _): measured.add("pdfPage", units: Double(pages.count), seconds: seconds)
+            if screenshot, defersVectors {
+                measured.addVectorShare("screenshot", units: Double(ready.count),
+                                        vectors: Double(ready.filter { $0.ocr.count >= 12 }.count))
+            }
+            time(screenshot ? "screenshot" : "image", units: Double(ready.count))
+        case .pdf(let pages, _, _, _):
+            if defersVectors {
+                let vectors = pages.filter { $0.garbled != nil || $0.imagePath == nil && SearchText.hasProse($0.text) }
+                measured.addVectorShare("pdfPage", units: Double(pages.count), vectors: Double(vectors.count))
+            }
+            time("pdfPage", units: Double(pages.count))
         case .doc(let chunks, _, _, _, _):
             // Chunks with a vector: a data dump's go to keyword search only and take next to nothing, which isn't
             // what a chunk of prose costs (the estimate can't tell them apart from a file's size).
             let worded = chunks.filter(SearchText.hasProse).count
-            if worded > 0 { measured.add("docChunk", units: Double(worded), seconds: seconds) }
-        case .audio(_, let duration): measured.add("audioSecond", units: duration, seconds: seconds)
-        case .video(_, _, let duration): measured.add("videoSecond", units: duration, seconds: seconds)
-        case .code(let file): measured.add("codeStretch", units: Double(file.pieces.count), seconds: seconds)
+            if defersVectors { measured.addVectorShare("docChunk", units: Double(worded), vectors: Double(worded)) }
+            if worded > 0 { time("docChunk", units: Double(worded)) }
+        case .audio(_, let duration): time("audioSecond", units: duration)
+        case .video(_, _, let duration): time("videoSecond", units: duration)
+        case .code(let file):
+            if defersVectors {
+                let worded = file.pieces.filter { SearchText.hasWords($0.text) }.count
+                measured.addVectorShare("codeStretch", units: Double(file.pieces.count), vectors: Double(worded))
+            }
+            time("codeStretch", units: Double(file.pieces.count))
         case .nothing: break
         }
     }
@@ -298,6 +333,8 @@ public final class Indexer {
     struct Job: Sendable {
         let files: [FileRecord]
         var step: Range<Int>?
+        /// New or changed files a sync put first: their vectors may be embedded even when the backfill is paused.
+        var immediateVectors = false
     }
 
     /// Images and screenshots go to the model 8 at a time; other files one by one.
@@ -350,12 +387,70 @@ public final class Indexer {
         return started
     }
 
+    /// The second indexing phase: embed segments whose text is already searchable. Batches stay small enough for
+    /// the embedder's own sequence packing; each batch is applied as one transaction so stopping or crashing never
+    /// loses work that's already in the queue.
+    @discardableResult
+    public func finishQueuedVectors(batch: Int = 16, immediateOnly: Bool = false,
+                                    shouldStop: () -> Bool = { false },
+                                    onBatch: (Int, Int) -> Void = { _, _ in }) throws -> Int {
+        var done = 0
+        defer {
+            if let costsFolder, measured.hasMeasurements {
+                MeasuredCosts.merge(measured, into: costsFolder)
+                measured = MeasuredCosts()
+            }
+        }
+        while !shouldStop() {
+            let jobs = try store.vectorJobs(limit: batch, immediateOnly: immediateOnly)
+            guard !jobs.isEmpty else { break }
+            // Startup is one fixed cost, not a per-chunk cost; time only the embedding itself.
+            let worker = try fullWorker()
+            let started = Date()
+            let vectors = try worker.embedTexts(jobs.map(\.prompt))
+            let seconds = Date().timeIntervalSince(started)
+            guard vectors.count == jobs.count else {
+                throw WorkerError.failed("embedded \(vectors.count) vectors for \(jobs.count) prompts")
+            }
+            try store.db.transaction {
+                for (job, vector) in zip(jobs, vectors) {
+                    try store.applyVector(segment: job.segment, token: job.token, vector: vector, modality: job.modality)
+                }
+            }
+            measureVectorJobs(jobs, seconds: seconds)
+            done += jobs.count
+            onBatch(done, jobs.count)
+        }
+        return done
+    }
+
+    /// Adds a second-phase batch's model time beside the first phase's cost for its kind. Each queued row is
+    /// one chunk/page/stretch/OCR text; mixed batches share the batch's seconds by count, which averages out over a run.
+    private func measureVectorJobs(_ jobs: [VectorJob], seconds: Double) {
+        var units: [String: Double] = [:]
+        for job in jobs {
+            let name: String?
+            switch (job.fileKind, job.kind) {
+            case (.doc, .chunk): name = "docChunk"
+            case (.pdf, .page): name = "pdfPage"
+            case (.screenshot, .ocr): name = "screenshot"
+            case (.code, .lines), (.code, .cells): name = "codeStretch"
+            default: name = nil
+            }
+            if let name { units[name, default: 0] += 1 }
+        }
+        for (name, count) in units {
+            measured.add(name + ".second", units: count, seconds: seconds * count / Double(jobs.count))
+        }
+    }
+
     // MARK: Prepare (any thread: files only, no database, no model)
 
     /// A job read from disk and decoded, ready for the model. Its scratch files live in `folder`.
     struct Prepared: Sendable {
         let batch: [FileRecord]
         let step: Range<Int>?                // a long file's later step (`Job.step`)
+        let immediateVectors: Bool             // `Job.immediateVectors`
         let folder: URL
         var outcomes: [Int: Outcome] = [:]   // files already settled (skipped or failed while reading)
         var payload = Payload.nothing
@@ -387,15 +482,36 @@ public final class Indexer {
     /// A batch being prepared on the preparation queue.
     final class PendingBatch: @unchecked Sendable {
         private let ready = DispatchSemaphore(value: 0)
+        private let work: @Sendable () -> Prepared
+        private let lock = NSLock()
+        private var began = false
         private var value: Prepared?
 
-        fileprivate func fulfill(_ prepared: Prepared) {
+        init(work: @escaping @Sendable () -> Prepared) {
+            self.work = work
+        }
+
+        /// Runs once, wherever it first gets a thread. The consumer does it itself when the preparation queue is
+        /// starved: a parallel Swift test run can otherwise fill every cooperative thread with indexers waiting here.
+        func perform() {
+            lock.lock()
+            if began {
+                lock.unlock()
+                return
+            }
+            began = true
+            lock.unlock()
+            fulfill(work())
+        }
+
+        private func fulfill(_ prepared: Prepared) {
             value = prepared
             ready.signal()
         }
 
         /// Blocks until it's ready. Call once.
         func wait() -> Prepared {
+            perform()
             ready.wait()
             return value!
         }
@@ -437,18 +553,17 @@ public final class Indexer {
     }
 
     private func prepare(_ job: Job) -> PendingBatch {
-        let pending = PendingBatch()
         jobsPrepared += 1
         let (options, folder) = (options, scratch.appendingPathComponent("batch-\(jobsPrepared)"))
-        preparing.async {
-            pending.fulfill(Self.prepare(job, options: options, into: folder))
-        }
+        let pending = PendingBatch { Self.prepare(job, options: options, into: folder) }
+        preparing.async { pending.perform() }
         return pending
     }
 
+
     static func prepare(_ job: Job, options: IndexOptions, into folder: URL) -> Prepared {
         let batch = job.files
-        var prepared = Prepared(batch: batch, step: job.step, folder: folder)
+        var prepared = Prepared(batch: batch, step: job.step, immediateVectors: job.immediateVectors, folder: folder)
         let url = URL(fileURLWithPath: batch[0].path)
         let watchesWholeFile = batch[0].kind != .image && batch[0].kind != .screenshot
         if watchesWholeFile { startReading(batch[0].path) }
@@ -575,18 +690,20 @@ public final class Indexer {
             case .nothing:
                 break
             case .images(let screenshot, let ready):
-                try images(batch, screenshot: screenshot, ready: ready, preservedOCR: preservedOCR, results: &results)
+                try images(batch, screenshot: screenshot, ready: ready, preservedOCR: preservedOCR,
+                           immediate: prepared.immediateVectors, results: &results)
             case .pdf(let pages, let read, let total, let title):
-                results[0] = try pdf(batch[0], pages: pages, read: read, total: total, title: title, later: later)
+                results[0] = try pdf(batch[0], pages: pages, read: read, total: total, title: title, later: later,
+                                     immediate: prepared.immediateVectors)
             case .doc(let chunks, let sections, let read, let total, let characters):
                 results[0] = try doc(batch[0], chunks: chunks, sections: sections, read: read, total: total,
-                                     characters: characters, later: later)
+                                     characters: characters, later: later, immediate: prepared.immediateVectors)
             case .audio(let pieces, let duration):
                 results[0] = try audio(batch[0], pieces: pieces, duration: duration)
             case .video(let frames, let sound, let duration):
                 results[0] = try video(batch[0], frames: frames, sound: sound, duration: duration)
             case .code(let code):
-                results[0] = try self.code(batch[0], code)
+                results[0] = try self.code(batch[0], code, immediate: prepared.immediateVectors)
             }
             }
         } catch let error as WorkerError {
@@ -615,7 +732,7 @@ public final class Indexer {
     }
 
     private func images(_ batch: [FileRecord], screenshot: Bool, ready: [ReadyImage],
-                        preservedOCR: [Int64: String], results: inout [(String, String?)]) throws {
+                        preservedOCR: [Int64: String], immediate: Bool, results: inout [(String, String?)]) throws {
         guard !ready.isEmpty else { return }
         let worker = try fullWorker()
         let vectors = try worker.embedImages(ready.map(\.image.path),
@@ -630,12 +747,14 @@ public final class Indexer {
             return item.ocr.isEmpty ? preservedOCR[batch[item.slot].id] ?? "" : item.ocr
         }
         let semanticOCR = ready.indices.filter { ocrText(at: $0).count >= 12 }
-        let ocrVectors = semanticOCR.isEmpty ? [] : try worker.embedTexts(semanticOCR.map { position in
+        func ocrPrompt(at position: Int) -> String {
             let file = batch[ready[position].slot]
             let title = URL(fileURLWithPath: file.path).deletingPathExtension().lastPathComponent
             return Prompts.document(title: title, text: String(ocrText(at: position).prefix(4000)))
-        })
+        }
+        let ocrVectors = defersVectors || semanticOCR.isEmpty ? [] : try worker.embedTexts(semanticOCR.map(ocrPrompt))
         let ocrVector = Dictionary(uniqueKeysWithValues: zip(semanticOCR, ocrVectors))
+        let semanticOCRPositions = Set(semanticOCR)
         try store.db.transaction {
             for (position, item) in ready.enumerated() {
                 let file = batch[item.slot]
@@ -647,8 +766,12 @@ public final class Indexer {
                 try store.addSegment(file: file.id, kind: .image, modality: .image, vector: vector)
                 let ocr = ocrText(at: position)
                 if !ocr.isEmpty {
-                    try store.addSegment(file: file.id, kind: .ocr, modality: .ocr, excerpt: excerpt(ocr),
-                                         text: ocr, vector: ocrVector[position])
+                    let segment = try store.addSegment(file: file.id, kind: .ocr, modality: .ocr, excerpt: excerpt(ocr),
+                                                       text: ocr, vector: ocrVector[position])
+                    if defersVectors, semanticOCRPositions.contains(position) {
+                        try store.queueVector(segment: segment, file: file.id, modality: .ocr,
+                                              prompt: ocrPrompt(at: position), immediate: immediate)
+                    }
                 }
                 var info = ["width": "\(item.image.width)", "height": "\(item.image.height)"]
                 if let taken = item.image.taken { info["taken"] = taken }
@@ -662,7 +785,7 @@ public final class Indexer {
     /// Pages `read` of a PDF (all of a short one, a step of a long one). A long one stays `partial` with `read_to` and
     /// `read_end` (pages, from 0) in its info until its last step.
     private func pdf(_ file: FileRecord, pages: [PDFExtractor.Page], read: Range<Int>, total: Int, title: String?,
-                     later: Bool) throws -> (String, String?) {
+                     later: Bool, immediate: Bool) throws -> (String, String?) {
         let end = min(total, options.maxPages)
         let unread = read.upperBound < end
         guard !pages.isEmpty || later || unread else {
@@ -678,25 +801,39 @@ public final class Indexer {
         var textVectors: [Int: [Float]] = [:]   // by page number
         var imageVectors: [Embedding] = []
         var garbledVectors: [[Float]] = []
-        if !wordPages.isEmpty || !imagePages.isEmpty {
+        if (!wordPages.isEmpty || !garbledPages.isEmpty) && !defersVectors || !imagePages.isEmpty {
             let worker = try fullWorker()
-            let vectors = try worker.embedTexts(wordPages.map {
-                Prompts.document(title: title, text: String($0.text.prefix(4000)))
-            })
-            textVectors = Dictionary(uniqueKeysWithValues: zip(wordPages.map(\.number), vectors))
+            if !defersVectors {
+                let vectors = try worker.embedTexts(wordPages.map {
+                    Prompts.document(title: title, text: String($0.text.prefix(4000)))
+                })
+                textVectors = Dictionary(uniqueKeysWithValues: zip(wordPages.map(\.number), vectors))
+                garbledVectors = try worker.embedTexts(garbledPages.map {
+                    Prompts.document(title: title, text: String($0.garbled!.prefix(4000)))
+                })
+            }
             imageVectors = try worker.embedImages(imagePages.compactMap(\.imagePath), budget: options.pageBudget)
-            garbledVectors = try worker.embedTexts(garbledPages.map {
-                Prompts.document(title: title, text: String($0.garbled!.prefix(4000)))
-            })
         }
+        let wordPageNumbers = Set(wordPages.map(\.number))
         try store.db.transaction {
             // Meaning only: the garbled words are never shown or matched against what you type.
-            for (page, vector) in zip(garbledPages, garbledVectors) {
-                try store.addSegment(file: file.id, kind: .page, modality: .text, loc: Double(page.number), vector: vector)
+            for (offset, page) in garbledPages.enumerated() {
+                let segment = try store.addSegment(file: file.id, kind: .page, modality: .text,
+                                                   loc: Double(page.number),
+                                                   vector: defersVectors ? nil : garbledVectors[offset])
+                if defersVectors, let garbled = page.garbled {
+                    try store.queueVector(segment: segment, file: file.id, modality: .text,
+                                          prompt: Prompts.document(title: title, text: String(garbled.prefix(4000))), immediate: immediate)
+                }
             }
             for page in textPages {
-                try store.addSegment(file: file.id, kind: .page, modality: .text, loc: Double(page.number),
-                                     excerpt: excerpt(page.text), text: page.text, vector: textVectors[page.number])
+                let segment = try store.addSegment(file: file.id, kind: .page, modality: .text, loc: Double(page.number),
+                                                   excerpt: excerpt(page.text), text: page.text,
+                                                   vector: textVectors[page.number])
+                if defersVectors, wordPageNumbers.contains(page.number) {
+                    try store.queueVector(segment: segment, file: file.id, modality: .text,
+                                          prompt: Prompts.document(title: title, text: String(page.text.prefix(4000))), immediate: immediate)
+                }
             }
             for (page, embedding) in zip(imagePages, imageVectors) {
                 try store.addSegment(file: file.id, kind: .pageImage, modality: .image, loc: Double(page.number),
@@ -719,7 +856,7 @@ public final class Indexer {
 
     /// Chunks `read` of a document (all of a short one, a step of a long one), the way `pdf` reads pages.
     private func doc(_ file: FileRecord, chunks: [String], sections: [String?], read: Range<Int>, total: Int,
-                     characters: Int, later: Bool) throws -> (String, String?) {
+                     characters: Int, later: Bool, immediate: Bool) throws -> (String, String?) {
         guard total > 0 else {
             try store.finish(file.id, state: "skipped", detail: "no text")
             return ("skipped", "no text")
@@ -731,17 +868,22 @@ public final class Indexer {
         }
         // Text that's mostly digits (a data dump saved as .txt) gets keyword search only.
         let worded = chunks.indices.filter { SearchText.hasProse(chunks[$0]) }
-        let vectors = worded.isEmpty ? [] : try fullWorker().embedTexts(worded.map {
+        let vectors = defersVectors || worded.isEmpty ? [] : try fullWorker().embedTexts(worded.map {
             Prompts.document(title: contexts[$0], text: chunks[$0])
         })
         let vector = Dictionary(uniqueKeysWithValues: zip(worded, vectors))
+        let wordedSet = Set(worded)
         let end = min(total, options.maxChunks)
         let unread = read.upperBound < end
         try store.db.transaction {
             for (offset, chunk) in chunks.enumerated() {
-                try store.addSegment(file: file.id, kind: .chunk, modality: .text,
-                                     loc: Double(read.lowerBound + offset + 1), excerpt: excerpt(chunk), text: chunk,
-                                     vector: vector[offset])
+                let segment = try store.addSegment(file: file.id, kind: .chunk, modality: .text,
+                                                   loc: Double(read.lowerBound + offset + 1), excerpt: excerpt(chunk),
+                                                   text: chunk, vector: vector[offset])
+                if defersVectors, wordedSet.contains(offset) {
+                    try store.queueVector(segment: segment, file: file.id, modality: .text,
+                                          prompt: Prompts.document(title: contexts[offset], text: chunk), immediate: immediate)
+                }
             }
             var info = ["chunks": "\(end)", "chars": "\(characters)"]
             info["read_to"] = unread ? "\(read.upperBound)" : nil
@@ -758,22 +900,28 @@ public final class Indexer {
 
     /// A code file's stretches of lines (a notebook's of cells), each embedded with the file's path in its repo as its
     /// title, and kept with its lines for keyword search and for opening at the place.
-    private func code(_ file: FileRecord, _ code: CodeExtractor.File) throws -> (String, String?) {
+    private func code(_ file: FileRecord, _ code: CodeExtractor.File, immediate: Bool) throws -> (String, String?) {
         guard !code.pieces.isEmpty else {
             try store.finish(file.id, state: "skipped", detail: "no code")
             return ("skipped", "no code")
         }
         // Lines that are mostly numbers and symbols (a table of constants) get keyword search only.
         let worded = code.pieces.indices.filter { SearchText.hasWords(code.pieces[$0].text) }
-        let vectors = worded.isEmpty ? [] : try fullWorker().embedTexts(worded.map {
+        let vectors = defersVectors || worded.isEmpty ? [] : try fullWorker().embedTexts(worded.map {
             Prompts.document(title: code.title, text: code.pieces[$0].text)
         })
         let vector = Dictionary(uniqueKeysWithValues: zip(worded, vectors))
+        let wordedSet = Set(worded)
         try store.db.transaction {
             for (offset, piece) in code.pieces.enumerated() {
-                try store.addSegment(file: file.id, kind: code.cells == nil ? .lines : .cells, modality: .text,
-                                     loc: Double(piece.first), locEnd: Double(piece.last),
-                                     excerpt: CodeExtractor.summary(piece.text), text: piece.text, vector: vector[offset])
+                let segment = try store.addSegment(file: file.id, kind: code.cells == nil ? .lines : .cells,
+                                                   modality: .text, loc: Double(piece.first), locEnd: Double(piece.last),
+                                                   excerpt: CodeExtractor.summary(piece.text), text: piece.text,
+                                                   vector: vector[offset])
+                if defersVectors, wordedSet.contains(offset) {
+                    try store.queueVector(segment: segment, file: file.id, modality: .text,
+                                          prompt: Prompts.document(title: code.title, text: piece.text), immediate: immediate)
+                }
             }
             var info = ["lines": "\(code.lines)"]
             info["cells"] = code.cells.map(String.init)

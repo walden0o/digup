@@ -2457,7 +2457,7 @@ fn index_event(app: &AppHandle, event: Value) {
         .unwrap()
         .apply(&event);
     match event["event"].as_str().unwrap_or_default() {
-        "file" | "rest" => reload(app, false),
+        "file" | "rest" | "vectors" => reload(app, false),
         "idle" => {
             reload(app, true);
             // A debug run through setup searches once the first index is in.

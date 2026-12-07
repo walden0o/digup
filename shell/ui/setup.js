@@ -490,6 +490,7 @@ const progress = {
   samples: [],               // the download: [time, bytes], the last few seconds of them
   pass: null,                // this indexing pass: {start, done: {kind: n}, total, doneFiles}
   rest: null,                // the rest of long files: {done, total, files}
+  embedding: null,           // phase-two vectors: {done, total}
 };
 
 function renderProgress() {
@@ -520,6 +521,12 @@ function renderProgress() {
     const seconds = timeLeft();
     time = `${count.toLocaleString()} of ${total.toLocaleString()}` + (seconds != null ? ` · ${leftText(seconds)}` : "");
     note = "You can search right away: results fill in as 捞起 reads your files, newest first.";
+  } else if (state.activity === "embedding" && progress.embedding) {
+    const { done: count, total } = progress.embedding;
+    label = "Embedding meaning";
+    fraction = total ? count / total : 0;
+    time = `${Math.floor(fraction * 100)}%`;
+    note = "Files are already searchable by their words; meaning matches fill in as vectors finish.";
   } else if (state.activity === "finishing" && progress.rest) {
     const { done: count, total, files } = progress.rest;
     label = `Reading the rest of ${files.toLocaleString()} long ${files === 1 ? "file" : "files"}`;
@@ -597,6 +604,8 @@ tauri.event.listen("helper", ({ payload }) => {
     progress.pass.doneFiles = event.done;
   } else if (event.event === "rest") {
     progress.rest = { done: event.done, total: event.total, files: event.files };
+  } else if (event.event === "vectors") {
+    progress.embedding = { done: event.done, total: event.total };
   }
 });
 

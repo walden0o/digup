@@ -190,10 +190,26 @@ public final class Searcher {
         if let query = queryVector, query.count == Vectors.dimension, !rowFile.isEmpty {
             let scores = score(query)
             let meaning = Self.meaning(scores, rowModality, setsScale: rowSetsScale)
-            for row in 0..<scores.count where allowed(rowFile[row]) {
-                let z = meaning[row]
-                if z > (best[rowFile[row]]?.z ?? -.infinity) { best[rowFile[row]] = (z, Double(scores[row]), row) }
+            // Rows come in segment order, so a file's vectors are usually contiguous. Carry the current file's best
+            // in locals and touch the dictionary only when the file changes; non-contiguous rows still merge through it.
+            let unfiltered = kinds == nil
+            var currentFile: Int64?
+            var current: (z: Double, cosine: Double, row: Int)?
+            func storeCurrent() {
+                if let currentFile, let current { best[currentFile] = current }
             }
+            for row in 0..<scores.count {
+                let file = rowFile[row]
+                guard unfiltered || allowed(file) else { continue }
+                if file != currentFile {
+                    storeCurrent()
+                    currentFile = file
+                    current = best[file]
+                }
+                let z = meaning[row]
+                if z > (current?.z ?? -.infinity) { current = (z, Double(scores[row]), row) }
+            }
+            storeCurrent()
         }
 
         // Words: FTS5 with Porter stemming over file names, folder names, OCR, page and document text. A name from code
@@ -624,38 +640,56 @@ public final class Searcher {
     /// out the later pages of long files, which are scored on it but don't move it. A book's hundreds of pages pulled the
     /// text average down for every query, and documents rose over screenshots everywhere (2026-10-09, the testbed's long
     /// files finished: real eval 24 → 22 of 26 first; 24 with the scale kept).
+    private static func modalitySlot(_ modality: Modality) -> Int {
+        switch modality {
+        case .none: 0
+        case .text: 1
+        case .image: 2
+        case .audio: 3
+        case .ocr: 4
+        }
+    }
+
     static func meaning(_ scores: [Float], _ modality: [Modality], setsScale: [Bool]? = nil) -> [Double] {
         let means = modalityMeans(scores, modality, setsScale: setsScale)
-        let centered = zip(scores, modality).map { Double($0) - means[$1, default: 0] }
+        var meanBySlot = [Double](repeating: 0, count: 5)
+        for modality in Modality.allCases { meanBySlot[modalitySlot(modality)] = means[modality] ?? 0 }
+        var z = [Double](repeating: 0, count: scores.count)
         var count = 0.0, sum = 0.0
-        for row in centered.indices where setsScale?[row] ?? true {
-            count += 1
-            sum += centered[row]
+        for row in scores.indices {
+            let value = Double(scores[row]) - meanBySlot[modalitySlot(modality[row])]
+            z[row] = value
+            if setsScale?[row] ?? true {
+                count += 1
+                sum += value
+            }
         }
         let mean = sum / max(count, 1)
         var squares = 0.0
-        for row in centered.indices where setsScale?[row] ?? true {
-            squares += (centered[row] - mean) * (centered[row] - mean)
+        for row in z.indices where setsScale?[row] ?? true {
+            squares += (z[row] - mean) * (z[row] - mean)
         }
         let deviation = max((squares / max(count, 1)).squareRoot(), 0.02)
-        return centered.map { ($0 - mean) / deviation }
+        for row in z.indices { z[row] = (z[row] - mean) / deviation }
+        return z
     }
 
     /// The average score of each modality for this query. Small groups (< 20 vectors) take the average of all.
     static func modalityMeans(_ scores: [Float], _ modality: [Modality], setsScale: [Bool]? = nil) -> [Modality: Double] {
-        var sum: [Modality: Double] = [:], count: [Modality: Int] = [:]
+        // Fixed slots avoid a dictionary lookup for every row of a large scan; `Modality` has only the five cases below.
+        var sum = [Double](repeating: 0, count: 5), count = [Int](repeating: 0, count: 5)
+        var totalCount = 0
         for row in scores.indices where setsScale?[row] ?? true {
-            sum[modality[row], default: 0] += Double(scores[row])
-            count[modality[row], default: 0] += 1
+            let slot = modalitySlot(modality[row])
+            sum[slot] += Double(scores[row])
+            count[slot] += 1
+            totalCount += 1
         }
-        let all = sum.values.reduce(0, +) / Double(max(count.values.reduce(0, +), 1))
+        let all = sum.reduce(0, +) / Double(max(totalCount, 1))
         var out: [Modality: Double] = [:]
         for modality in Modality.allCases {
-            if let n = count[modality], n >= 20 {
-                out[modality] = sum[modality]! / Double(n)
-            } else {
-                out[modality] = all
-            }
+            let slot = modalitySlot(modality)
+            out[modality] = count[slot] >= 20 ? sum[slot] / Double(count[slot]) : all
         }
         return out
     }

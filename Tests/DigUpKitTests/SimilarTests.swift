@@ -47,4 +47,25 @@ import Testing
         #expect(abs((second.cosine ?? 0) - Double(secondVector[8])) < 0.01)
         #expect((first.cosine ?? 0) > (hits.first { $0.path == "/d/decoy.txt" }?.cosine ?? -1))
     }
+    @Test func searchMergesAFilesBestWhenItsVectorRowsAreNotContiguous() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorMergeTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try IndexStore(directory: folder)
+        func file(_ path: String, _ inode: UInt64) throws -> Int64 {
+            try store.insert(Candidate(path: path, kind: .doc, size: 1, mtime: 1, inode: inode, device: 1))
+        }
+        let first = try file("/d/first.txt", 1)
+        try store.addSegment(file: first, kind: .chunk, modality: .text, vector: mixture([(0, 0.8), (2, 0.2)]))
+        let middle = try file("/d/middle.txt", 2)
+        try store.addSegment(file: middle, kind: .chunk, modality: .text, vector: unit(1))
+        // A later row of the first file, after another file's row: the best-per-file reduction must merge with the
+        // earlier row rather than overwrite it. Rows are usually contiguous, but later long-file steps need not be.
+        try store.addSegment(file: first, kind: .chunk, modality: .text, vector: unit(0))
+
+        let searcher = try Searcher(store: store)
+        let hits = try searcher.search(" ", queryVector: unit(0), zGate: 0)
+        let hit = try #require(hits.first { $0.path == "/d/first.txt" })
+        #expect(abs((hit.cosine ?? 0) - 1) < 0.002)   // float16 rounding only
+    }
+
 }

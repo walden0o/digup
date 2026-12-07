@@ -439,13 +439,19 @@ public final class Indexer {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 for job in imageJobs {
                     let screenshot = job.fileKind == .screenshot
+                    // Check before decoding: on Linux/Windows an absent JPEG would otherwise start ffmpeg first.
+                    if !FileManager.default.fileExists(atPath: job.path) {
+                        try store.markVectorJobMissing(segment: job.segment, token: job.token)
+                        missingImages += 1
+                        continue
+                    }
                     let image: ImageExtractor.Prepared
                     do {
                         image = try ImageExtractor.prepare(URL(fileURLWithPath: job.path), maxPixel: screenshot ? 1536 : 1024,
                                                            minSide: options.minImageSide, to: folder, png: screenshot)
                     } catch {
-                        // A removable drive can be away while its files stay indexed. Keep that job for the next helper
-                        // instead of losing the picture's meaning vector forever; a corrupt file still fails as before.
+                        // A removable drive can go away between the check and the decode. Keep that job for the next
+                        // helper instead of losing the picture's meaning vector forever; a corrupt file still fails.
                         if !FileManager.default.fileExists(atPath: job.path) {
                             try store.markVectorJobMissing(segment: job.segment, token: job.token)
                             missingImages += 1

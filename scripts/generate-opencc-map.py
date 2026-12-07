@@ -19,7 +19,19 @@ for line in data.splitlines():
         continue
     if len(key) != 1 or len(value) != 1:
         raise ValueError(f"expected single-character mapping: {line!r}")
-    pairs.append((ord(key), ord(value)))
+    pairs.append((key, value))
+
+# One first/default candidate is itself a traditional variant (薴 → 苧 → 苎). Search normalization wants the
+# final simplified spelling, not OpenCC's intermediate one-hop result.
+defaults = dict(pairs)
+def final(key):
+    seen = set()
+    value = key
+    while value in defaults and value not in seen:
+        seen.add(value)
+        value = defaults[value]
+    return value
+pairs = [(ord(key), ord(final(key))) for key, _ in pairs]
 
 pairs.sort()
 if len(pairs) != len({key for key, _ in pairs}):

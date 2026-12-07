@@ -222,6 +222,10 @@ public final class Searcher {
                 let file = row.int(0)
                 guard allowed(file) else { return }
                 bm25Best[file] = min(bm25Best[file] ?? .infinity, row.double(6))
+                // Files past the first hundred keyword hits never enter `words`, so they can't pass coverage or use
+                // a proximity bonus. Don't scan their whole bodies: broad benchmark queries otherwise read hundreds
+                // of segments that cannot affect the ranking at all.
+                guard seen[file] != nil || words.count < 100 else { return }
                 if let body = row.text(5), !termPieces.isEmpty,
                    let closeness = Self.proximity(of: termPieces, in: body) {
                     proximity[file] = max(proximity[file] ?? 0, closeness)

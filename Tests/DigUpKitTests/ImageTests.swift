@@ -92,6 +92,40 @@ import ImageIO
         #expect(hits.first?.segment == .ocr)   // late fusion: the better calibrated OCR vector represents the screenshot
     }
 
+
+    @Test func reindexedScreenshotKeepsOldOCRWhenRecognitionReturnsEmpty() throws {
+        guard OCR.isAvailable else {
+            #expect(ProcessInfo.processInfo.environment["CI"] == nil)
+            return
+        }
+        let shots = folder.appendingPathComponent("blank-shots")
+        try FileManager.default.createDirectory(at: shots, withIntermediateDirectories: true)
+        let shot = shots.appendingPathComponent("Screenshot 2026-01-02 at 1.00.00.png")
+        try FileManager.default.copyItem(at: Self.pictures.appendingPathComponent("blank-300.png"), to: shot)
+        let store = try IndexStore(directory: folder.appendingPathComponent("blank-index"))
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        _ = try indexer.sync([shots])
+        #expect(try indexer.run()["done"] == 1)
+        #expect(embedder.embeddedTexts.isEmpty)   // the blank screenshot genuinely has no new OCR text
+
+        var id: Int64 = 0
+        try store.db.query("SELECT id FROM files WHERE path = ?", [.text(shot.path)]) { id = $0.int(0) }
+        let preserved = "发票号码 QXTEST87231，付款期限是星期五。"
+        try store.addSegment(file: id, kind: .ocr, modality: .none, excerpt: "发票…", text: preserved)
+        try store.requeueWhenRead(id)   // as schema 11 does: the old row stays until this run commits
+        #expect(try indexer.run()["done"] == 1)
+
+        #expect(try store.indexedOCRText(of: id) == preserved)
+        var ocrRows = 0
+        try store.db.query("""
+            SELECT COUNT(*) FROM segments WHERE file = ? AND kind = 'ocr' AND modality = 'ocr' AND vec IS NOT NULL
+            """, [.int(id)]) { ocrRows = Int($0.int(0)) }
+        #expect(ocrRows == 1)
+        #expect(embedder.embeddedTexts.count == 1)
+        #expect(embedder.embeddedTexts[0].contains(preserved))
+    }
+
     @Test(arguments: ["pattern-o6.jpg", "pattern-o6.heic", "pattern-o6.webp"])
     func smallPicturesAreSkipped(_ name: String) {
         #expect(throws: ExtractError.self) {

@@ -592,6 +592,16 @@ public final class IndexStore {
                     .text(SearchText.segmented(SearchText.normalized(Self.folderText(path))))])
     }
 
+    /// A screenshot's OCR text as keyword search has it, used only when a reindex can't read that same text again.
+    func indexedOCRText(of file: Int64) throws -> String? {
+        var text: String?
+        try db.query("""
+            SELECT coalesce(fts.original, fts.body) FROM segments s JOIN fts ON fts.rowid = s.id
+            WHERE s.file = ? AND s.kind = 'ocr' ORDER BY s.id LIMIT 1
+            """, [.int(file)]) { text = $0.text(0) }
+        return text
+    }
+
     func deleteSegments(of file: Int64, keepingName: Bool) throws {
         let filter = keepingName ? "AND kind != 'name'" : ""
         try db.run("DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ? \(filter))", [.int(file)])

@@ -31,6 +31,7 @@ public struct VectorJob: Sendable {
     public let fileKind: FileKind
     public let input: VectorJobInput
     public let path: String
+    public let loc: Double
 }
 
 /// The on-disk index: one SQLite file with files, their segments (with fp16 vectors), and an FTS5 table.
@@ -677,7 +678,7 @@ public final class IndexStore {
     func vectorJobs(limit: Int, immediateOnly: Bool = false) throws -> [VectorJob] {
         var jobs: [VectorJob] = []
         try db.query("""
-            SELECT q.segment, q.file, q.modality, q.prompt, q.token, s.kind, f.kind, q.input, f.path
+            SELECT q.segment, q.file, q.modality, q.prompt, q.token, s.kind, f.kind, q.input, f.path, coalesce(s.loc, 0)
             FROM vector_queue q JOIN segments s ON s.id = q.segment JOIN files f ON f.id = q.file
             WHERE (? = 0 OR q.immediate != 0)
               AND NOT EXISTS(SELECT 1 FROM temp.missing_vector_jobs m
@@ -690,7 +691,7 @@ public final class IndexStore {
                                   kind: SegmentKind(rawValue: row.text(5) ?? "") ?? .chunk,
                                   fileKind: FileKind(rawValue: row.text(6) ?? "") ?? .doc,
                                   input: VectorJobInput(rawValue: row.text(7) ?? "") ?? .text,
-                                  path: row.text(8) ?? ""))
+                                  path: row.text(8) ?? "", loc: row.double(9)))
         }
         return jobs
     }
@@ -706,20 +707,26 @@ public final class IndexStore {
         try db.run("DELETE FROM vector_queue WHERE segment = ? AND token = ?", [.int(segment), .text(token)])
     }
 
-    /// A deferred media vector that can't be embedded: the queue must not retry it forever. The file becomes failed
-    /// (its name/OCR/keyword rows stay searchable), matching what inline embedding did when its encoder failed.
+    /// A deferred media vector that can't be embedded: the queue must not retry it forever. A standalone picture's
+    /// file becomes failed; a vector-only placeholder goes away, while a rendered PDF page's OCR/keyword row stays searchable.
     func failVectorJob(_ job: VectorJob, detail: String) throws {
         try db.transaction {
             // A stale job (the file was reindexed or deleted while the model worked) must not fail its replacement.
-            try db.run("""
-                UPDATE files SET state = 'failed', detail = ?, indexed_at = ?
-                WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
-                """, [.text(detail), .double(Date().timeIntervalSince1970), .int(job.file), .int(job.segment),
-                      .text(job.token)])
+            // A PDF page's missing meaning vector doesn't fail the PDF: inline indexing already kept the page and
+            // finished the file in that case, and a long PDF may still have later pages to read.
+            if job.kind != .pageImage {
+                try db.run("""
+                    UPDATE files SET state = 'failed', detail = ?, indexed_at = ?
+                    WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
+                    """, [.text(detail), .double(Date().timeIntervalSince1970), .int(job.file), .int(job.segment),
+                          .text(job.token)])
+            }
             try db.run("""
                 DELETE FROM segments
                 WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
-                """, [.int(job.segment), .int(job.segment), .text(job.token)])
+                  AND NOT EXISTS(SELECT 1 FROM fts WHERE rowid = ?)
+                """, [.int(job.segment), .int(job.segment), .text(job.token), .int(job.segment)])
+            try db.run("DELETE FROM vector_queue WHERE segment = ? AND token = ?", [.int(job.segment), .text(job.token)])
         }
     }
 

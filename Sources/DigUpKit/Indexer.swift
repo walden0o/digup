@@ -286,8 +286,8 @@ public final class Indexer {
         }
     }
 
-    /// Inline indexing measures extraction and embedding together under the cost's long-standing name. Only kinds
-    /// with deferred text vectors split into `.first`/`.second`; pictures, audio and video still embed in phase one.
+    /// Inline indexing measures extraction and embedding together under the cost's long-standing name. Kinds with
+    /// deferred vectors split into `.first`/`.second`; audio and video still embed in phase one.
     private func costName(_ name: String) -> String {
         guard defersVectors else { return name }
         switch name {
@@ -314,8 +314,13 @@ public final class Indexer {
             time(screenshot ? "screenshot" : "image", units: Double(ready.count))
         case .pdf(let pages, _, _, _):
             if defersVectors {
-                let vectors = pages.filter { $0.garbled != nil || $0.imagePath == nil && SearchText.hasProse($0.text) }
-                measured.addVectorShare("pdfPage", units: Double(pages.count), vectors: Double(vectors.count))
+                // A rendered page leaves its image vector for phase two too; a glyph-order page leaves that as well as
+                // the separate text vector made from its garbled layer.
+                let vectors = pages.reduce(0) { count, page in
+                    count + (page.garbled != nil ? 1 : 0) + (page.imagePath != nil ? 1 : 0)
+                        + (page.imagePath == nil && SearchText.hasProse(page.text) ? 1 : 0)
+                }
+                measured.addVectorShare("pdfPage", units: Double(pages.count), vectors: Double(vectors))
             }
             time("pdfPage", units: Double(pages.count))
         case .doc(let chunks, _, _, _, _):
@@ -454,10 +459,21 @@ public final class Indexer {
                         missingImages += 1
                         continue
                     }
-                    let image: ImageExtractor.Prepared
+                    let imagePath: String
                     do {
-                        image = try ImageExtractor.prepare(URL(fileURLWithPath: job.path), maxPixel: screenshot ? 1536 : 1024,
-                                                           minSide: options.minImageSide, to: folder, png: screenshot)
+                        if job.kind == .pageImage {
+                            // The first phase's rendered page is scratch. Re-render the same page deterministically here:
+                            // the PDF itself is the durable artifact, and 1400 is the extraction render size.
+                            let out = folder.appendingPathComponent(UUID().uuidString + ".png")
+                            try PDFExtractor.renderPage(Int(job.loc.rounded()), of: URL(fileURLWithPath: job.path),
+                                                        pixels: 1400, to: out, png: true)
+                            imagePath = out.path
+                        } else {
+                            imagePath = try ImageExtractor.prepare(URL(fileURLWithPath: job.path),
+                                                                   maxPixel: screenshot ? 1536 : 1024,
+                                                                   minSide: options.minImageSide, to: folder,
+                                                                   png: screenshot).path
+                        }
                     } catch {
                         // A removable drive can go away between the check and the decode. Keep that job for the next
                         // helper instead of losing the picture's meaning vector forever; a corrupt file still fails.
@@ -474,8 +490,9 @@ public final class Indexer {
                     let startedWorker = try embeddingWorker()
                     startupSeconds += startedWorker.startup
                     do {
-                        let embedding = try startedWorker.worker.embedImages([image.path],
-                                                               budget: screenshot ? options.screenshotBudget : options.photoBudget)
+                        let budget = job.kind == .pageImage ? options.pageBudget
+                            : screenshot ? options.screenshotBudget : options.photoBudget
+                        let embedding = try startedWorker.worker.embedImages([imagePath], budget: budget)
                         guard let vector = embedding.first?.vector else {
                             throw WorkerError.failed(embedding.first?.error ?? "embedded no vector for \(job.path)")
                         }
@@ -514,7 +531,7 @@ public final class Indexer {
             let name: String?
             switch (job.fileKind, job.kind) {
             case (.doc, .chunk): name = "docChunk"
-            case (.pdf, .page): name = "pdfPage"
+            case (.pdf, .page), (.pdf, .pageImage): name = "pdfPage"
             case (.screenshot, .ocr), (.screenshot, .image): name = "screenshot"
             case (.image, .image): name = "image"
             case (.code, .lines), (.code, .cells): name = "codeStretch"
@@ -889,17 +906,15 @@ public final class Indexer {
         var textVectors: [Int: [Float]] = [:]   // by page number
         var imageVectors: [Embedding] = []
         var garbledVectors: [[Float]] = []
-        if (!wordPages.isEmpty || !garbledPages.isEmpty) && !defersVectors || !imagePages.isEmpty {
+        if !defersVectors && (!wordPages.isEmpty || !garbledPages.isEmpty || !imagePages.isEmpty) {
             let worker = try fullWorker()
-            if !defersVectors {
-                let vectors = try worker.embedTexts(wordPages.map {
-                    Prompts.document(title: title, text: String($0.text.prefix(4000)))
-                })
-                textVectors = Dictionary(uniqueKeysWithValues: zip(wordPages.map(\.number), vectors))
-                garbledVectors = try worker.embedTexts(garbledPages.map {
-                    Prompts.document(title: title, text: String($0.garbled!.prefix(4000)))
-                })
-            }
+            let vectors = try worker.embedTexts(wordPages.map {
+                Prompts.document(title: title, text: String($0.text.prefix(4000)))
+            })
+            textVectors = Dictionary(uniqueKeysWithValues: zip(wordPages.map(\.number), vectors))
+            garbledVectors = try worker.embedTexts(garbledPages.map {
+                Prompts.document(title: title, text: String($0.garbled!.prefix(4000)))
+            })
             imageVectors = try worker.embedImages(imagePages.compactMap(\.imagePath), budget: options.pageBudget)
         }
         let wordPageNumbers = Set(wordPages.map(\.number))
@@ -923,10 +938,21 @@ public final class Indexer {
                                           prompt: Prompts.document(title: title, text: String(page.text.prefix(4000))), immediate: immediate)
                 }
             }
-            for (page, embedding) in zip(imagePages, imageVectors) {
-                try store.addSegment(file: file.id, kind: .pageImage, modality: .image, loc: Double(page.number),
-                                     excerpt: page.text.isEmpty ? nil : excerpt(page.text), text: page.text,
-                                     vector: embedding.vector)
+            if defersVectors {
+                for page in imagePages {
+                    let segment = try store.addSegment(file: file.id, kind: .pageImage, modality: .image,
+                                                       loc: Double(page.number),
+                                                       excerpt: page.text.isEmpty ? nil : excerpt(page.text),
+                                                       text: page.text)
+                    try store.queueVector(segment: segment, file: file.id, modality: .image, prompt: "",
+                                          immediate: immediate, input: .image)
+                }
+            } else {
+                for (page, embedding) in zip(imagePages, imageVectors) {
+                    try store.addSegment(file: file.id, kind: .pageImage, modality: .image, loc: Double(page.number),
+                                         excerpt: page.text.isEmpty ? nil : excerpt(page.text), text: page.text,
+                                         vector: embedding.vector)
+                }
             }
             var info = later ? try store.info(of: file.id) : [:]
             info["pages"] = "\(total)"

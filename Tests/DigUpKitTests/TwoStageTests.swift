@@ -84,6 +84,76 @@ import Testing
         #expect(try store.counts().vectors == 2)
     }
 
+    @Test func deferredPDFPageImagesCatchUpByRenderingTheOriginalPDF() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let pdf = files.appendingPathComponent("scan-like.pdf")
+        try TextPDF.write([""], to: pdf)   // no text layer: extraction renders the page as a picture
+        let store = try store("pdf-image-index")
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(embedder.texts == 0)
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try store.counts().vectors == 0)
+        let job = try #require(store.vectorJobs(limit: 1).first)
+        #expect(job.input == .image)
+        #expect(job.kind == .pageImage)
+        #expect(job.loc == 1)
+
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 1)
+        var row: (kind: String, modality: String)?
+        try store.db.query("SELECT kind, modality FROM segments WHERE kind != 'name'") {
+            row = ($0.text(0) ?? "", $0.text(1) ?? "")
+        }
+        #expect(row?.kind == "page_image")
+        #expect(row?.modality == "image")
+    }
+
+    @Test func aFailedPDFPageImageKeepsItsKeywordText() throws {
+        let store = try store("pdf-image-failure-index")
+        let file = try store.insert(Candidate(path: "/scan.pdf", kind: .pdf, size: 10, mtime: 1, inode: 1, device: 1))
+        try store.finish(file, state: "done")
+        let segment = try store.addSegment(file: file, kind: .pageImage, modality: .image, loc: 1,
+                                           text: "Invoice QXTEST87231")
+        try store.queueVector(segment: segment, file: file, modality: .image, prompt: "", immediate: false,
+                              input: .image)
+        let job = try #require(store.vectorJobs(limit: 1).first)
+
+        try store.failVectorJob(job, detail: "the encoder failed: test page failure")
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try found(store, "qxtest87231") == ["/scan.pdf"])
+        var count = 0
+        try store.db.query("SELECT COUNT(*) FROM segments WHERE kind = 'page_image'") { count = Int($0.int(0)) }
+        #expect(count == 1)
+        var state: String?
+        try store.db.query("SELECT state FROM files WHERE id = ?", [.int(file)]) { state = $0.text(0) }
+        #expect(state == "done")
+    }
+
+    @Test func aFailedPDFPageImageDoesNotStopAPartialPDF() throws {
+        let store = try store("pdf-image-partial-index")
+        let file = try store.insert(Candidate(path: "/book.pdf", kind: .pdf, size: 10, mtime: 1, inode: 1, device: 1))
+        try store.finish(file, state: "partial", detail: "read to page 30 of 100")
+        let segment = try store.addSegment(file: file, kind: .pageImage, modality: .image, loc: 1,
+                                           text: "Invoice QXTEST87231")
+        try store.queueVector(segment: segment, file: file, modality: .image, prompt: "", immediate: false,
+                              input: .image)
+        let job = try #require(store.vectorJobs(limit: 1).first)
+
+        try store.failVectorJob(job, detail: "the encoder failed: test page failure")
+        #expect(try store.vectorQueueCount() == 0)
+        var row: (state: String, detail: String?)?
+        try store.db.query("SELECT state, detail FROM files WHERE id = ?", [.int(file)]) {
+            row = ($0.text(0) ?? "", $0.text(1))
+        }
+        #expect(row?.state == "partial")
+        #expect(row?.detail == "read to page 30 of 100")
+    }
+
     @Test func immediateVectorJobsAreSeparateFromBackfill() throws {
         let first = try document(text: "The first harbor notes mention quokkaone.")
         let store = try store("immediate-index")

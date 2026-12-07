@@ -431,8 +431,13 @@ public final class Indexer {
                     }
                 }
                 if screenshot {
-                    let reads = OCR.texts(ofImagesAt: ready.map { URL(fileURLWithPath: $0.image.path) })
-                    for index in ready.indices where index < reads.count { ready[index].ocr = reads[index] }
+                    // One request per screenshot through the same resident helper. The batch files differ, unlike PDF
+                    // pages: the watchdog has to keep attributing a runaway read to the screenshot being recognized.
+                    for index in ready.indices {
+                        startReading(batch[ready[index].slot].path)
+                        let read = OCR.texts(ofImagesAt: [URL(fileURLWithPath: ready[index].image.path)])
+                        ready[index].ocr = read.first ?? ""
+                    }
                 }
                 prepared.payload = .images(screenshot: screenshot, ready: ready)
             case .pdf:

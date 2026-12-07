@@ -125,32 +125,211 @@ enum DocExtractor {
         return result + text[last...]
     }
 
-    /// Splits text into ~`size`-character pieces (~450 tokens) that overlap a little, breaking at whitespace.
-    static func chunks(_ text: String, size: Int = 1800, overlap: Int = 200, limit: Int) -> [String] {
+
+    /// Markdown headings in document character positions. Positions let chunking and embedding agree even when
+    /// one document is indexed in several steps.
+    static func markdownSections(in characters: [Character]) -> [(start: Int, end: Int, title: String)] {
+        var sections: [(start: Int, end: Int, title: String)] = []
+        var lineStart = 0
+        var fenceMarker: Character?
+        var fenceLength = 0
+        while lineStart < characters.count {
+            var lineEnd = lineStart
+            while lineEnd < characters.count, characters[lineEnd] != "\n" { lineEnd += 1 }
+            let line = String(characters[lineStart..<lineEnd])
+            let trimmed = line.drop(while: { $0 == " " })
+            if let marker = trimmed.first, marker == "`" || marker == "~" {
+                let run = trimmed.prefix(while: { $0 == marker }).count
+                if run >= 3 {
+                    if fenceMarker == nil {
+                        fenceMarker = marker
+                        fenceLength = run
+                    } else if fenceMarker == marker, run >= fenceLength {
+                        fenceMarker = nil
+                        fenceLength = 0
+                    }
+                }
+            }
+            if fenceMarker == nil, let title = markdownTitle(in: line) {
+                sections.append((lineStart, min(lineEnd + 1, characters.count), title))
+            }
+            lineStart = lineEnd < characters.count ? lineEnd + 1 : characters.count
+        }
+        return sections
+    }
+
+    /// The text of one ATX Markdown heading line (`## Heading`), nil for anything else.
+    private static func markdownTitle(in line: String) -> String? {
+        var scalars = Array(line.unicodeScalars)
+        while scalars.last?.properties.isWhitespace == true { scalars.removeLast() }
+        var hashes = 0
+        while hashes < scalars.count, scalars[hashes] == "#" { hashes += 1 }
+        guard hashes > 0, hashes <= 6, hashes < scalars.count, scalars[hashes].properties.isWhitespace else { return nil }
+        var title = String(String.UnicodeScalarView(scalars[hashes...])).trimmingCharacters(in: .whitespaces)
+        // ATX headings may close with a run of hashes after whitespace.
+        var end = title.endIndex
+        while end > title.startIndex, title[title.index(before: end)] == "#" { end = title.index(before: end) }
+        if end < title.endIndex, title[..<end].last?.isWhitespace == true {
+            var closing = title[..<end]
+            while closing.last?.isWhitespace == true { closing = closing.dropLast() }
+            title = String(closing)
+        }
+        return title.isEmpty ? nil : title
+    }
+
+    /// Splits text into sentence-aware pieces of about `tokens` estimated tokens (480 by default, inside the plan's
+    /// 400–512). Chunks end at the strongest boundary available: Markdown headings and blank paragraphs first, then
+    /// Chinese sentence punctuation, English sentence punctuation, commas and whitespace. About 15% of each chunk is
+    /// repeated at the start of the next one, in whole sentences when the text has them.
+    static func chunks(_ text: String, tokens: Int = 480, overlapTokens: Int = 72, limit: Int) -> [String] {
+        chunksWithSections(text, tokens: tokens, overlapTokens: overlapTokens, limit: limit).map(\.text)
+    }
+
+    /// `chunks` with the Markdown section each piece starts in, for the embedding prompt's context title.
+    static func chunksWithSections(_ text: String, tokens: Int = 480, overlapTokens: Int = 72, limit: Int)
+        -> [(text: String, section: String?)] {
         let clean = text
+            // Windows documents use CRLF. Boundary detection works in LF positions; the chunks already normalize
+            // repeating whitespace, so the stored text doesn't need to keep the carriage returns.
+            .replacingOccurrences(of: "\r\n?", with: "\n", options: .regularExpression)
             // A plain string, so Swift puts the real tab and no-break space in the class: ICU doesn't read \u{…}, and
             // an invalid pattern leaves the text as it is on macOS but empties it on Linux (found by the port).
             .replacingOccurrences(of: "[ \t\u{00A0}]+", with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"\n\s*\n\s*\n+"#, with: "\n\n", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        var chunks: [String] = []
-        var start = clean.startIndex
-        while start < clean.endIndex, chunks.count < limit {
-            var end = clean.index(start, offsetBy: size, limitedBy: clean.endIndex) ?? clean.endIndex
-            if end < clean.endIndex, let space = clean[start..<end].lastIndex(where: \.isWhitespace),
-               clean.distance(from: start, to: space) > size / 2 {
-                end = space
+        let characters = Array(clean)
+        let count = characters.count
+        guard count > 0, limit > 0 else { return [] }
+        let tokenBudget = max(tokens, 1)
+        let overlapBudget = min(max(overlapTokens, 0), tokenBudget / 3)
+        let sections = markdownSections(in: characters)
+        let headingStarts = Set(sections.map(\.start))
+        let headingEnds = Set(sections.map(\.end))
+
+        // Prefix sums of a deterministic estimate: Latin letters about four characters a token, CJK ideographs about
+        // 1.5, code-like ASCII punctuation about three. It doesn't need the model's tokenizer to keep chunks bounded.
+        var prefix = [Double](repeating: 0, count: count + 1)
+        for index in characters.indices {
+            prefix[index + 1] = prefix[index] + tokenCost(of: characters[index])
+        }
+        func cost(from start: Int, to end: Int) -> Double { prefix[end] - prefix[start] }
+
+        func boundaryScore(_ cut: Int) -> Int {
+            guard cut > 0, cut < count else { return 0 }
+            let previous = characters[cut - 1]
+            if headingStarts.contains(cut) { return 6 }   // a heading belongs with the section it opens
+            if headingEnds.contains(cut) || previous == "\n"
+                && ((cut > 1 && characters[cut - 2] == "\n") || characters[cut] == "\n") {
+                return 5
             }
-            let chunk = clean[start..<end].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !chunk.isEmpty { chunks.append(chunk) }
-            guard end < clean.endIndex else { break }
-            var next = clean.index(end, offsetBy: -overlap, limitedBy: start) ?? end
-            if next <= start { next = end }
-            // Start the next chunk on a word boundary.
-            while next < end, !clean[next].isWhitespace { next = clean.index(after: next) }
-            start = next < end ? next : end
+            var significant = cut - 1
+            while significant > 0, "\u{201D}\u{2019}」』）)]》》".contains(characters[significant]) {
+                significant -= 1
+            }
+            let mark = characters[significant]
+            if "。！？".contains(mark) { return 4 }
+            if ".?!".contains(mark) {
+                // A decimal point is not the end of a sentence: overlapping from it would index the fractional
+                // tail on its own ("1米" out of "2.1米") and make the shorter measurement match falsely.
+                let decimal = mark == "." && significant > 0 && significant + 1 < count
+                    && characters[significant - 1].isNumber && characters[significant + 1].isNumber
+                return decimal ? 0 : 3
+            }
+            if ",，、;；：:".contains(mark) { return 2 }
+            return previous.isWhitespace ? 1 : 0
+        }
+        func sentenceBoundary(_ cut: Int) -> Bool { boundaryScore(cut) >= 3 }
+        func overlapStart(from start: Int, to end: Int) -> Int {
+            var nearest: Int?
+            var position = end - 1
+            while position > start {
+                if sentenceBoundary(position) {
+                    if nearest == nil { nearest = position }
+                    if cost(from: position, to: end) >= Double(overlapBudget) { return position }
+                }
+                position -= 1
+            }
+            if let nearest { return nearest }
+            // Text without sentence punctuation still overlaps at a word boundary rather than losing cross-chunk
+            // context entirely.
+            position = end - 1
+            while position > start {
+                if characters[position].isWhitespace, cost(from: position, to: end) >= Double(overlapBudget) {
+                    return position
+                }
+                position -= 1
+            }
+            return end
+        }
+
+        var chunks: [(text: String, section: String?)] = []
+        var start = 0
+        var sectionIndex = 0
+        var currentSection: String?
+        while start < count, chunks.count < limit {
+            while sectionIndex < sections.count, sections[sectionIndex].start <= start {
+                currentSection = sections[sectionIndex].title
+                sectionIndex += 1
+            }
+            var hardEnd = start
+            while hardEnd < count, cost(from: start, to: hardEnd) < Double(tokenBudget) { hardEnd += 1 }
+            if hardEnd <= start { hardEnd = start + 1 }
+            var end = min(hardEnd, count)
+            if end < count {
+                let floor = Double(tokenBudget) * 0.45
+                var bestScore = 0
+                var bestCut = end
+                var cut = start + 1
+                while cut <= end {
+                    let score = boundaryScore(cut)
+                    if score > 0, cost(from: start, to: cut) >= floor,
+                       score > bestScore || (score == bestScore && cut > bestCut) {
+                        bestScore = score
+                        bestCut = cut
+                    }
+                    cut += 1
+                }
+                if bestScore > 0 {
+                    end = bestCut
+                } else {
+                    var space = end
+                    while space > start + 1, cost(from: start, to: space) > floor, !characters[space - 1].isWhitespace {
+                        space -= 1
+                    }
+                    if space > start + 1, characters[space - 1].isWhitespace { end = space }
+                }
+            }
+            let chunk = String(characters[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !chunk.isEmpty { chunks.append((chunk, currentSection)) }
+            guard end < count else { break }
+            var next = end
+            if boundaryScore(end) < 6 {   // don't bleed a section back into the chunk its heading starts
+                next = overlapStart(from: start, to: end)
+                if next <= start || next >= end { next = end }
+            }
+            start = next
         }
         return chunks
+    }
+
+    /// Estimated token cost of one Character. CJK ideographs dominate Chinese text; ASCII letters dominate prose;
+    /// ASCII punctuation dominates source snippets in documents.
+    private static func tokenCost(of character: Character) -> Double {
+        var cost = 0.0
+        for scalar in character.unicodeScalars {
+            if Script.ideographic(scalar.value) {
+                cost += 2.0 / 3.0
+            } else if scalar.value < 128, CharacterSet.alphanumerics.contains(scalar) {
+                cost += 0.25
+            } else if scalar.value < 128, !scalar.properties.isWhitespace {
+                cost += 1.0 / 3.0
+            } else if scalar.properties.isWhitespace {
+                cost += 0.1
+            } else {
+                cost += 0.5
+            }
+        }
+        return max(cost, 0.1)
     }
 }
 

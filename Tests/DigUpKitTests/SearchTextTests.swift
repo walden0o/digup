@@ -328,6 +328,20 @@ import Testing
         #expect(try searcher.search("图书馆晚上几点关门", queryVector: nil).map(\.path) == ["/docs/library.txt"])
     }
 
+    @Test func schemaNineRequeuesDocumentsWithoutLosingThem() throws {
+        let directory = folder.appendingPathComponent("schema9-\(UUID().uuidString)")
+        let store = try IndexStore(directory: directory)
+        let id = try store.insert(Candidate(path: "/docs/manual.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                            device: 1))
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "备用电池的校准电压是四十七点六伏。")
+        try store.db.execute("UPDATE files SET state = 'done'; PRAGMA user_version = 9")
+
+        let migrated = try IndexStore(directory: directory)
+        #expect(try migrated.pending(limit: nil).map(\.path) == ["/docs/manual.txt"])
+        let searcher = try Searcher(store: migrated, loadVectors: false)
+        #expect(try searcher.search("校准电压", queryVector: nil).map(\.path) == ["/docs/manual.txt"])
+    }
+
     @Test func schemaOneMigratesToTheCurrentSchema() throws {
         // An index as schema 1 made it: SQLite's default tokenizer, text as extracted, screenshots' OCR with a vector,
         // its vectors named by the llama.cpp build.
@@ -364,9 +378,9 @@ import Testing
         let searcher = try Searcher(store: store, loadVectors: false)
         #expect(try searcher.search("المكتبة", queryVector: nil).map(\.path) == ["/d/notes.txt"])
         // rent.pdf is read again as a picture (schema 2); cjk.txt is read again for its vector (schema 6: its prose
-        // never counted before, written as it is without spaces between words). notes.txt keeps its vector: prose in
-        // a spaced language was embedded all along.
-        #expect(Set(try store.pending(limit: nil).map(\.path)) == ["/d/rent.pdf", "/d/cjk.txt"])
+        // never counted before, written as it is without spaces between words). Schema 10 rechunks documents, so
+        // notes.txt is pending too; its old chunks stay searchable until that pass commits.
+        #expect(Set(try store.pending(limit: nil).map(\.path)) == ["/d/rent.pdf", "/d/cjk.txt", "/d/notes.txt"])
         // Schema 3: the screenshot's words are for keyword search only.
         var vectors = -1
         try store.db.query("SELECT COUNT(vec) FROM segments WHERE kind = 'ocr'") { vectors = Int($0.int(0)) }

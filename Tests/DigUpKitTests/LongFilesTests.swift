@@ -138,6 +138,113 @@ import Testing
         #expect(try state(store, url.path).state == "done")
     }
 
+
+    @Test func sectionContextGoesToTheEmbeddingPromptButNotKeywordText() throws {
+        let text = "# First\n" + String(repeating: "Battery calibration stays stable. ", count: 80)
+            + "\n\n# Second\n" + String(repeating: "Safety checks continue here. ", count: 100)
+        let url = files.appendingPathComponent("handbook.txt")
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        try text.write(to: url, atomically: false, encoding: .utf8)
+        let store = try store()
+        let embedder = FakeEmbedder()
+        let indexer = try indexer(store, embedder)
+        _ = try indexer.sync([files])
+        try indexer.run()
+
+        #expect(embedder.embeddedTexts.contains { $0.hasPrefix("title: handbook | First | text:") })
+        #expect(embedder.embeddedTexts.contains { $0.hasPrefix("title: handbook | Second | text:") })
+        var indexedPrompts = 0
+        try store.db.query("SELECT COUNT(*) FROM fts WHERE body LIKE '%title: handbook%' OR original LIKE '%title: handbook%'") {
+            indexedPrompts = Int($0.int(0))
+        }
+        #expect(indexedPrompts == 0)
+    }
+
+
+
+    @Test func sectionContextSurvivesDocumentSteps() throws {
+        let text = "# Guide\n" + String(repeating: "Battery calibration stays stable. ", count: 4_500)
+        let url = files.appendingPathComponent("stepped-guide.txt")
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        try text.write(to: url, atomically: false, encoding: .utf8)
+        let chunks = DocExtractor.chunks(text, limit: 10_000)
+        #expect(chunks.count > 40)
+        let store = try store()
+        let embedder = FakeEmbedder()
+        let indexer = try indexer(store, embedder)
+        _ = try indexer.sync([files])
+        try indexer.run()
+        try indexer.finishLongFiles()
+
+        #expect(embedder.embeddedTexts.count == chunks.count)
+        #expect(embedder.embeddedTexts.allSatisfy { $0.hasPrefix("title: stepped-guide | Guide | text:") })
+    }
+
+    @Test func schemaTenLongDocumentKeepsOldTextUntilReplacementFinished() throws {
+        let text = prose(characters: 150_000)
+        let url = files.appendingPathComponent("legacy-notes.txt")
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        try text.write(to: url, atomically: false, encoding: .utf8)
+        let chunks = DocExtractor.chunks(text, limit: 10_000)
+        #expect(chunks.count > 40)
+
+        let store = try store()
+        let id = try store.insert(Candidate(path: url.path, kind: .doc, size: 1, mtime: 1, inode: 1, device: 1))
+        for place in 1...80 {
+            try store.addSegment(file: id, kind: .chunk, modality: .none, loc: Double(place),
+                                 text: place == 80 ? "legacyword" : "old filler \(place)")
+        }
+        try store.db.execute("""
+            UPDATE files SET state = 'done', info = '{"chunks":"80","chars":"150000"}' WHERE id = \(id);
+            PRAGMA user_version = 9
+            """)
+        let migrated = try IndexStore(directory: folder.appendingPathComponent("index"))
+        let searcher = try Searcher(store: migrated, loadVectors: false)
+        #expect(try searcher.search("legacyword", queryVector: nil).map(\.path) == [url.path])
+
+        let indexer = try indexer(migrated, FakeEmbedder())
+        #expect(try indexer.run()["partial"] == 1)
+        // The first new step has only 40 chunks, but the old later chunk must not disappear yet.
+        #expect(try searcher.search("legacyword", queryVector: nil).map(\.path) == [url.path])
+        var during = 0
+        try migrated.db.query("SELECT COUNT(*) FROM segments WHERE file = \(id) AND kind = 'chunk'") {
+            during = Int($0.int(0))
+        }
+        #expect(during > 80)
+
+        try indexer.finishLongFiles()
+        #expect(try searcher.search("legacyword", queryVector: nil).isEmpty)
+        var after = 0
+        try migrated.db.query("SELECT COUNT(*) FROM segments WHERE file = \(id) AND kind = 'chunk'") {
+            after = Int($0.int(0))
+        }
+        #expect(after == chunks.count)
+    }
+
+    @Test func resetAllForgetsWhichSegmentsWereBeingReplaced() throws {
+        let text = prose(characters: 150_000)
+        let url = files.appendingPathComponent("reset-notes.txt")
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        try text.write(to: url, atomically: false, encoding: .utf8)
+        let chunks = DocExtractor.chunks(text, limit: 10_000)
+        let store = try store()
+        let id = try store.insert(Candidate(path: url.path, kind: .doc, size: 1, mtime: 1, inode: 1, device: 1))
+        for place in 1...80 {
+            try store.addSegment(file: id, kind: .chunk, modality: .none, loc: Double(place), text: "old filler \(place)")
+        }
+        try store.db.execute("UPDATE files SET state = 'done' WHERE id = \(id); PRAGMA user_version = 9")
+        let migrated = try IndexStore(directory: folder.appendingPathComponent("index"))
+        try migrated.resetAll()   // drops the old rows too, so their ids must not be remembered for deletion
+        let indexer = try indexer(migrated, FakeEmbedder())
+        try indexer.run()
+        try indexer.finishLongFiles()
+        var after = 0
+        try migrated.db.query("SELECT COUNT(*) FROM segments WHERE file = \(id) AND kind = 'chunk'") {
+            after = Int($0.int(0))
+        }
+        #expect(after == chunks.count)
+    }
+
     @Test func digitsGetKeywordSearchOnly() throws {
         var dump = ""
         for row in 0..<4_000 { dump += "\(row) \(row * 7919 % 100_003) \(row * 31 % 977)\n" }
@@ -204,11 +311,13 @@ import Testing
         #expect(try state(migrated, "/books/atlas.pdf").state == "partial")
         #expect(try state(migrated, "/books/atlas.pdf").info == ["pages": "463", "scanned_pages": "4", "read_to": "30",
                                                                  "read_end": "463"])
-        #expect(try state(migrated, "/notes/long.txt").state == "partial")
+        // Schema 10 rechunks documents from the start, but requeueWhenRead keeps both their old text and the
+        // long-file bookkeeping until the new first step replaces it.
+        #expect(try state(migrated, "/notes/long.txt").state == "pending")
         #expect(try state(migrated, "/notes/long.txt").info["read_to"] == "40")
         #expect(try state(migrated, "/notes/long.txt").info["read_end"] == "63")   // 100,000 characters / 1,600
-        #expect(try state(migrated, "/notes/short.txt").state == "done")
-        #expect(try migrated.unfinishedCount() == (2, 433 + 23))
+        #expect(try state(migrated, "/notes/short.txt").state == "pending")
+        #expect(try migrated.unfinishedCount() == (1, 433))
         var vectors: [String] = []
         try migrated.db.query("SELECT f.path FROM segments s JOIN files f ON f.id = s.file WHERE s.vec IS NOT NULL") {
             vectors.append($0.text(0) ?? "")

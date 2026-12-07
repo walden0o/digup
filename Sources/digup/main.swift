@@ -650,8 +650,12 @@ func percentile(_ values: [Double], _ fraction: Double) -> Double {
 }
 
 func benchmarkVector(_ seed: Int) -> [Float] {
-    var vector = (0..<VectorFormat.dimension).map { index -> Float in
-        sin(Float(index + 1) * Float(seed % 97 + 3) * 0.017) + cos(Float(index + 5) * Float(seed % 31 + 2) * 0.011)
+    var vector: [Float] = []
+    vector.reserveCapacity(VectorFormat.dimension)
+    for index in 0..<VectorFormat.dimension {
+        let first = Float(index + 1) * Float(seed % 97 + 3) * 0.017
+        let second = Float(index + 5) * Float(seed % 31 + 2) * 0.011
+        vector.append(sin(first) + cos(second))
     }
     let norm = sqrt(vector.reduce(0) { $0 + $1 * $1 })
     guard norm > 0 else { return vector }

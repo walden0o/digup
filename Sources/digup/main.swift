@@ -728,12 +728,17 @@ func bench(_ args: Arguments) throws {
 
     let searcher = try Searcher(store: store, loadVectors: false)
     let firstLoad = try timed { try searcher.reload() }
-    let reload = try timed {
-        searcher.releaseVectors()
-        try searcher.reload()
+    var reloads: [Double] = []
+    for _ in 0..<max(3, repeats) {
+        reloads.append(try timed {
+            searcher.releaseVectors()
+            try searcher.reload()
+        })
     }
     // A new connection in this process is cold in-process, but the OS may still hold the file's pages.
-    result["vector_load"] = ["first_seconds": firstLoad, "reload_seconds": reload, "os_cache": "may be warm"]
+    result["vector_load"] = ["first_seconds": firstLoad, "reload_seconds": percentile(reloads, 0.50),
+                             "reload_min_seconds": reloads.min() ?? 0, "reload_repeats": reloads.count,
+                             "os_cache": "may be warm"]
 
     var vectorTimes: [Double] = [], hybridTimes: [Double] = [], similarTimes: [Double] = []
     for index in 0..<repeats {

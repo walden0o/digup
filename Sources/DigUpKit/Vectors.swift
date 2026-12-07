@@ -1,6 +1,10 @@
 import Foundation
 #if os(Windows)
 import WinSDK
+#elseif canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
 #endif
 
 /// Public facts the developer CLI's synthetic-vector benchmark needs, without exposing the storage internals.
@@ -23,7 +27,8 @@ enum Vectors {
 ///
 /// It's mmap'd so that releasing it really frees it. Malloc keeps freed large blocks in its cache: a freed 60 MB matrix
 /// (20k vectors) stayed in the app's footprint even after `malloc_zone_pressure_relief` (measured 2026-10-07), while
-/// `munmap` returns it at once. (VirtualAlloc and VirtualFree on Windows.)
+/// `munmap` returns it at once. (VirtualAlloc and VirtualFree on Windows.) The persistent vector cache maps a file
+/// instead; search never writes the matrix, only the float32 conversion block.
 final class VectorStorage {
     static let blockRows = 1024
     let rows: Int
@@ -31,6 +36,12 @@ final class VectorStorage {
     let block: UnsafeMutablePointer<Float>      // blockRows × dimension
     private let raw: UnsafeMutableRawPointer
     private let bytes: Int
+    private let ownsBlock: Bool
+    private let mappedFile: Bool
+    #if os(Windows)
+    private let fileHandle: HANDLE?
+    private let mappingHandle: HANDLE?
+    #endif
 
     init?(rows: Int) {
         guard rows > 0 else { return nil }
@@ -48,13 +59,79 @@ final class VectorStorage {
         self.rows = rows
         halves = raw.bindMemory(to: Float16.self, capacity: rows * Vectors.dimension)
         block = (raw + halfBytes).bindMemory(to: Float.self, capacity: Self.blockRows * Vectors.dimension)
+        ownsBlock = false
+        mappedFile = false
+        #if os(Windows)
+        fileHandle = nil
+        mappingHandle = nil
+        #endif
+    }
+
+    /// Maps a persistent float16 matrix read-only. The separate conversion block is normal writable memory.
+    init?(mappingFile path: String, rows: Int) {
+        guard rows > 0 else { return nil }
+        let halfBytes = rows * Vectors.dimension * MemoryLayout<Float16>.stride
+        bytes = halfBytes
+        #if os(Windows)
+        let native = path.replacingOccurrences(of: "/", with: "\\")
+        let file = native.withCString(encodedAs: UTF16.self) {
+            CreateFileW($0, DWORD(GENERIC_READ), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
+                        DWORD(OPEN_EXISTING), DWORD(FILE_ATTRIBUTE_NORMAL), nil)
+        }
+        guard let file, file != INVALID_HANDLE_VALUE else { return nil }
+        var size = LARGE_INTEGER()
+        guard GetFileSizeEx(file, &size), size.QuadPart == Int64(halfBytes),
+              let mapping = CreateFileMappingW(file, nil, DWORD(PAGE_READONLY), 0, 0, nil)
+        else {
+            CloseHandle(file)
+            return nil
+        }
+        guard let view = MapViewOfFile(mapping, DWORD(FILE_MAP_READ), 0, 0, 0) else {
+            CloseHandle(mapping)
+            CloseHandle(file)
+            return nil
+        }
+        raw = view
+        fileHandle = file
+        mappingHandle = mapping
+        #else
+        let fd = open(path, O_RDONLY)
+        guard fd >= 0 else { return nil }
+        var info = stat()
+        guard fstat(fd, &info) == 0, Int64(info.st_size) == Int64(halfBytes) else {
+            close(fd)
+            return nil
+        }
+        guard let view = mmap(nil, halfBytes, PROT_READ, MAP_PRIVATE, fd, 0), view != MAP_FAILED else {
+            close(fd)
+            return nil
+        }
+        close(fd)
+        raw = view
+        #endif
+        self.rows = rows
+        halves = raw.bindMemory(to: Float16.self, capacity: rows * Vectors.dimension)
+        block = UnsafeMutablePointer<Float>.allocate(capacity: Self.blockRows * Vectors.dimension)
+        ownsBlock = true
+        mappedFile = true
     }
 
     deinit {
-        #if os(Windows)
-        VirtualFree(raw, 0, DWORD(MEM_RELEASE))
-        #else
-        munmap(raw, bytes)
-        #endif
+        if mappedFile {
+            #if os(Windows)
+            UnmapViewOfFile(raw)
+            if let mappingHandle { CloseHandle(mappingHandle) }
+            if let fileHandle { CloseHandle(fileHandle) }
+            #else
+            munmap(raw, bytes)
+            #endif
+        } else {
+            #if os(Windows)
+            VirtualFree(raw, 0, DWORD(MEM_RELEASE))
+            #else
+            munmap(raw, bytes)
+            #endif
+        }
+        if ownsBlock { block.deallocate() }
     }
 }

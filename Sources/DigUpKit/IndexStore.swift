@@ -43,7 +43,7 @@ public struct VectorJob: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 13
+    static let schemaVersion: Int64 = 14
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -99,13 +99,22 @@ public final class IndexStore {
         // retries them, while they don't block the rest of this helper's vector queue.
         try db.execute("CREATE TEMP TABLE IF NOT EXISTS missing_vector_jobs(segment INTEGER PRIMARY KEY, token TEXT NOT NULL)")
         try migrate()
+        VectorCache.cleanOldFiles(in: self, keeping: (try? vectorGeneration()) ?? -1)
     }
 
-    /// Bytes on disk: the database and its write-ahead log.
+    /// Bytes on disk: the database, its write-ahead log, and the persistent vector cache derived from it.
     public static func size(of file: URL) -> Int64 {
-        [file.path, file.path + "-wal"].reduce(0) { total, path in
+        var total = [file.path, file.path + "-wal"].reduce(0) { total, path in
             total + ((try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64) ?? 0)
         }
+        let stem = file.deletingPathExtension().lastPathComponent
+        let prefix = "\(stem).vectors-"
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)) ?? []
+        where name.hasPrefix(prefix) {
+            total += (try? FileManager.default.attributesOfItem(
+                atPath: file.deletingLastPathComponent().appendingPathComponent(name).path)[.size] as? Int64) ?? 0
+        }
+        return total
     }
 
     /// Schema changes ship as one migration each, and the layout below was designed to need as few as possible
@@ -144,6 +153,7 @@ public final class IndexStore {
             if (1...10).contains(version) { try migrateOCRModality() }
             if (1...11).contains(version) { try migrateVectorQueue() }
             if (1...12).contains(version) { try migrateVectorJobInputs() }
+            if (1...13).contains(version) { try migrateVectorGeneration() }
         }
     }
 
@@ -193,6 +203,26 @@ public final class IndexStore {
             );
             CREATE INDEX vector_queue_file ON vector_queue(file);
             CREATE VIRTUAL TABLE fts USING fts5(\(Self.ftsColumns));
+            INSERT INTO meta(key, value) VALUES('vector_generation', '0');
+            INSERT INTO meta(key, value) VALUES('vector_cache_id', lower(hex(randomblob(16))));
+            CREATE TRIGGER vector_generation_insert AFTER INSERT ON segments WHEN NEW.vec IS NOT NULL BEGIN
+                INSERT INTO meta(key, value) VALUES('vector_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
+            CREATE TRIGGER vector_generation_update AFTER UPDATE OF vec ON segments
+            WHEN OLD.vec IS NOT NULL OR NEW.vec IS NOT NULL BEGIN
+                INSERT INTO meta(key, value) VALUES('vector_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
+            CREATE TRIGGER vector_generation_delete AFTER DELETE ON segments WHEN OLD.vec IS NOT NULL BEGIN
+                INSERT INTO meta(key, value) VALUES('vector_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
+            CREATE TRIGGER vector_generation_file_info AFTER UPDATE OF info, kind ON files
+            WHEN json_extract(OLD.info, '$.pages') IS NOT json_extract(NEW.info, '$.pages') OR OLD.kind != NEW.kind BEGIN
+                INSERT INTO meta(key, value) VALUES('vector_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
             PRAGMA user_version = \(Self.schemaVersion);
             """)
     }
@@ -373,6 +403,43 @@ public final class IndexStore {
             try db.execute("ALTER TABLE vector_queue ADD COLUMN input TEXT NOT NULL DEFAULT 'text'")
         }
         try db.execute("PRAGMA user_version = 13")
+    }
+
+    /// Schema 13 -> 14: a generation number for the facts the persistent vector cache stores. SQLite triggers make any
+    /// vector insert, update or delete (and the long-PDF page count its calibration depends on) a new generation even
+    /// when the writer is another process.
+    private func migrateVectorGeneration() throws {
+        try db.execute("""
+            INSERT OR IGNORE INTO meta(key, value) VALUES('vector_generation', '0');
+            INSERT OR IGNORE INTO meta(key, value) VALUES('vector_cache_id', lower(hex(randomblob(16))));
+            CREATE TRIGGER IF NOT EXISTS vector_generation_insert AFTER INSERT ON segments WHEN NEW.vec IS NOT NULL BEGIN
+                INSERT INTO meta(key, value) VALUES('vector_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
+            CREATE TRIGGER IF NOT EXISTS vector_generation_update AFTER UPDATE OF vec ON segments
+            WHEN OLD.vec IS NOT NULL OR NEW.vec IS NOT NULL BEGIN
+                INSERT INTO meta(key, value) VALUES('vector_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
+            CREATE TRIGGER IF NOT EXISTS vector_generation_delete AFTER DELETE ON segments WHEN OLD.vec IS NOT NULL BEGIN
+                INSERT INTO meta(key, value) VALUES('vector_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
+            CREATE TRIGGER IF NOT EXISTS vector_generation_file_info AFTER UPDATE OF info, kind ON files
+            WHEN json_extract(OLD.info, '$.pages') IS NOT json_extract(NEW.info, '$.pages') OR OLD.kind != NEW.kind BEGIN
+                INSERT INTO meta(key, value) VALUES('vector_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
+            PRAGMA user_version = 14;
+            """)
+    }
+
+    func vectorGeneration() throws -> Int64 {
+        try meta("vector_generation").flatMap(Int64.init) ?? 0
+    }
+
+    func vectorCacheID() throws -> String {
+        try meta("vector_cache_id") ?? "missing"
     }
 
     // MARK: Meta

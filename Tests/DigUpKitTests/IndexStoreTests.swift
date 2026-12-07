@@ -36,6 +36,17 @@ import WinSDK
         #expect(names == ["a.txt", "c.txt"])
     }
 
+    @Test func cachedStatementsDoNotKeepTheDatabaseAlive() throws {
+        let path = folder.appendingPathComponent("cache-release-\(UUID().uuidString).sqlite")
+        weak var released: Database?
+        do {
+            let database = try Database(path: path.path)
+            try database.query("SELECT 1")
+            released = database
+        }
+        #expect(released == nil)
+    }
+
     @Test func pruneKeepsOnlyChosenFolders() throws {
         let store = try IndexStore(directory: folder)
         try store.insert(file("/a/x.png", inode: 1))

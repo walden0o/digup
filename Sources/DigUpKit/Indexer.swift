@@ -357,7 +357,7 @@ public final class Indexer {
     struct ReadyImage: Sendable {
         let slot: Int
         let image: ImageExtractor.Prepared
-        let ocr: String
+        var ocr: String
     }
 
     /// A batch being prepared on the preparation queue.
@@ -421,8 +421,7 @@ public final class Indexer {
                         let image = try ImageExtractor.prepare(url, maxPixel: screenshot ? 1536 : 1024,
                                                                minSide: options.minImageSide, to: folder,
                                                                png: screenshot)
-                        let ocr = screenshot ? OCR.text(ofImageAt: URL(fileURLWithPath: image.path)) : ""
-                        ready.append(ReadyImage(slot: slot, image: image, ocr: ocr))
+                        ready.append(ReadyImage(slot: slot, image: image, ocr: ""))
                     } catch let error as ExtractError {
                         if case .tooSmall = error {
                             prepared.outcomes[slot] = Outcome(state: "skipped", detail: "\(error)")
@@ -430,6 +429,10 @@ public final class Indexer {
                             prepared.outcomes[slot] = Outcome(state: "failed", detail: "\(error)")
                         }
                     }
+                }
+                if screenshot {
+                    let reads = OCR.texts(ofImagesAt: ready.map { URL(fileURLWithPath: $0.image.path) })
+                    for index in ready.indices where index < reads.count { ready[index].ocr = reads[index] }
                 }
                 prepared.payload = .images(screenshot: screenshot, ready: ready)
             case .pdf:

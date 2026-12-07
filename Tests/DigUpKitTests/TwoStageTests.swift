@@ -116,6 +116,7 @@ import Testing
     @Test func aFailedPDFPageImageKeepsItsKeywordText() throws {
         let store = try store("pdf-image-failure-index")
         let file = try store.insert(Candidate(path: "/scan.pdf", kind: .pdf, size: 10, mtime: 1, inode: 1, device: 1))
+        try store.finish(file, state: "done")
         let segment = try store.addSegment(file: file, kind: .pageImage, modality: .image, loc: 1,
                                            text: "Invoice QXTEST87231")
         try store.queueVector(segment: segment, file: file, modality: .image, prompt: "", immediate: false,
@@ -130,7 +131,27 @@ import Testing
         #expect(count == 1)
         var state: String?
         try store.db.query("SELECT state FROM files WHERE id = ?", [.int(file)]) { state = $0.text(0) }
-        #expect(state == "failed")
+        #expect(state == "done")
+    }
+
+    @Test func aFailedPDFPageImageDoesNotStopAPartialPDF() throws {
+        let store = try store("pdf-image-partial-index")
+        let file = try store.insert(Candidate(path: "/book.pdf", kind: .pdf, size: 10, mtime: 1, inode: 1, device: 1))
+        try store.finish(file, state: "partial", detail: "read to page 30 of 100")
+        let segment = try store.addSegment(file: file, kind: .pageImage, modality: .image, loc: 1,
+                                           text: "Invoice QXTEST87231")
+        try store.queueVector(segment: segment, file: file, modality: .image, prompt: "", immediate: false,
+                              input: .image)
+        let job = try #require(store.vectorJobs(limit: 1).first)
+
+        try store.failVectorJob(job, detail: "the encoder failed: test page failure")
+        #expect(try store.vectorQueueCount() == 0)
+        var row: (state: String, detail: String?)?
+        try store.db.query("SELECT state, detail FROM files WHERE id = ?", [.int(file)]) {
+            row = ($0.text(0) ?? "", $0.text(1))
+        }
+        #expect(row?.state == "partial")
+        #expect(row?.detail == "read to page 30 of 100")
     }
 
     @Test func immediateVectorJobsAreSeparateFromBackfill() throws {

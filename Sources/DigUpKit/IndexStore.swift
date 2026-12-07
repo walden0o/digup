@@ -707,16 +707,20 @@ public final class IndexStore {
         try db.run("DELETE FROM vector_queue WHERE segment = ? AND token = ?", [.int(segment), .text(token)])
     }
 
-    /// A deferred media vector that can't be embedded: the queue must not retry it forever. The file becomes failed,
-    /// and a vector-only placeholder goes away; a rendered PDF page's OCR/keyword row stays searchable.
+    /// A deferred media vector that can't be embedded: the queue must not retry it forever. A standalone picture's
+    /// file becomes failed; a vector-only placeholder goes away, while a rendered PDF page's OCR/keyword row stays searchable.
     func failVectorJob(_ job: VectorJob, detail: String) throws {
         try db.transaction {
             // A stale job (the file was reindexed or deleted while the model worked) must not fail its replacement.
-            try db.run("""
-                UPDATE files SET state = 'failed', detail = ?, indexed_at = ?
-                WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
-                """, [.text(detail), .double(Date().timeIntervalSince1970), .int(job.file), .int(job.segment),
-                      .text(job.token)])
+            // A PDF page's missing meaning vector doesn't fail the PDF: inline indexing already kept the page and
+            // finished the file in that case, and a long PDF may still have later pages to read.
+            if job.kind != .pageImage {
+                try db.run("""
+                    UPDATE files SET state = 'failed', detail = ?, indexed_at = ?
+                    WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
+                    """, [.text(detail), .double(Date().timeIntervalSince1970), .int(job.file), .int(job.segment),
+                          .text(job.token)])
+            }
             try db.run("""
                 DELETE FROM segments
                 WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)

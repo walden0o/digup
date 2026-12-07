@@ -10,6 +10,11 @@ enum ChineseTokenizer {
         guard word.unicodeScalars.contains(where: { isHan($0.value) }) else { return [word] }
         // A股, B超, X光 and U盘 are compounds, not an English letter plus an unrelated Han character. Kept whole,
         // they are long enough for keyword search; split, both halves are too short to search for.
+        // The decimal sentinel is internal indexing/query spelling: digupdecimal1米 is the indexed form of the
+        // fractional measurement 2.1米's "1米" part, not an English word followed by an unrelated character.
+        if word.hasPrefix("digupdecimal"), word.dropFirst("digupdecimal".count).first?.isNumber == true {
+            return [word]
+        }
         if word.unicodeScalars.count == 2,
            word.unicodeScalars.contains(where: { isHan($0.value) }),
            word.unicodeScalars.contains(where: { (0x30...0x39).contains($0.value) || (0x61...0x7a).contains($0.value) }) {

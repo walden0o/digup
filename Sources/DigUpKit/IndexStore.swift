@@ -22,7 +22,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 8
+    static let schemaVersion: Int64 = 9
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -107,6 +107,7 @@ public final class IndexStore {
             if (1...5).contains(version) { try migrateIdeographicProse() }
             if (1...6).contains(version) { try migrateIdeographicKeywords() }
             if (1...7).contains(version) { try migrateSimplifiedChineseKeywords() }
+            if (1...8).contains(version) { try migrateDecimalFractionKeywords() }
         }
     }
 
@@ -237,6 +238,12 @@ public final class IndexStore {
     /// rewritten in the new spelling. The original text is still kept for showing it; nothing is read or embedded again.
     private func migrateSimplifiedChineseKeywords() throws {
         try rebuildKeywordSearch(version: 8)
+    }
+
+    /// Schema 8 → 9: decimal fractions carry a sentinel token in keyword search, so "1米" is not adjacent inside
+    /// "2.1米" merely because FTS drops the point. The FTS table is rewritten from the text it already holds.
+    private func migrateDecimalFractionKeywords() throws {
+        try rebuildKeywordSearch(version: 9)
     }
 
     /// Rewrites keyword search's normalized text with the current normalizer and segmenter.

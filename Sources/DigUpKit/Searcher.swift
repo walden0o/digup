@@ -832,13 +832,33 @@ public final class Searcher {
     /// look for, not what's in it. A query that is only a kind word still searches the word itself, so "notes" can
     /// find notes.txt. Words of two letters or more count; a Bengali letter with its vowel sign ("মা") is two.
     public static func terms(_ text: String) -> [String] {
-        let words = SearchText.normalized(text).lowercased()
+        let words = decimalFractionsKeyed(SearchText.normalized(text).lowercased())
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .flatMap(ChineseTokenizer.terms(in:))
             .filter { $0.unicodeScalars.count >= 2 && !stopwords.contains($0) }
         let content = words.filter { kindWords[$0] == nil }
         var seen = Set<String>()
         return (content.isEmpty ? words : content).filter { seen.insert($0).inserted }
+    }
+
+    /// Decimal points disappear in FTS tokenization. Query-side, fold a decimal fraction into the same sentinel
+    /// token the index uses (`2.1米` → `2 digupdecimal1米`), so the exact fraction is looked up rather than its last
+    /// digit as a measurement of its own.
+    private static func decimalFractionsKeyed(_ text: String) -> String {
+        guard text.contains(".") else { return text }
+        let scalars = Array(text.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        for index in scalars.indices {
+            if scalars[index] == ".", index > 0, index + 1 < scalars.count,
+               CharacterSet.decimalDigits.contains(scalars[index - 1]),
+               CharacterSet.decimalDigits.contains(scalars[index + 1]) {
+                out.append(" ")
+                out.append(contentsOf: "digupdecimal".unicodeScalars)
+            } else {
+                out.append(scalars[index])
+            }
+        }
+        return String(out)
     }
 
     /// FTS5 patterns for the query's words: quoted, and as prefixes for the last word while it's being typed and for

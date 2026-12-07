@@ -41,10 +41,13 @@ public enum SearchText {
     /// only a prefix of itself could match. Letters and digits stay in their runs:
     /// "面团需要高筋面粉500克" → "面 团 需 要 高 筋 面 粉 500 克", and text without ideographs is unchanged.
     public static func segmented(_ text: String) -> String {
-        guard hasIdeographs(text) else { return text }
+        guard hasIdeographs(text) || hasDecimalFraction(text) else { return text }
         var out = String.UnicodeScalarView()
         var previous: Unicode.Scalar?
-        for scalar in text.unicodeScalars {
+        let scalars = text.unicodeScalars
+        var index = scalars.startIndex
+        while index != scalars.endIndex {
+            let scalar = scalars[index]
             let ideograph = Script.ideographic(scalar.value)
             let wasIdeograph = previous.map { Script.ideographic($0.value) } ?? false
             let space = previous.map { !$0.properties.isWhitespace } ?? false
@@ -52,9 +55,31 @@ public enum SearchText {
                 out.append(" ")
             }
             out.append(scalar)
+            let next = scalars.index(after: index)
+            // FTS tokenizes "2.1" as adjacent 2 and 1, so a measurement typed as "1米" would otherwise be an
+            // adjacent phrase inside "2.1米". Put a sentinel token inside decimal fractions; queries never contain
+            // it; joined to the fraction's digits, it keeps those digits from matching as tokens of their own.
+            // `original` keeps what is displayed.
+            if scalar == ".", let before = previous, CharacterSet.decimalDigits.contains(before),
+               next != scalars.endIndex, CharacterSet.decimalDigits.contains(scalars[next]) {
+                out.append(contentsOf: "digupdecimal".unicodeScalars)
+            }
             previous = scalar
+            index = next
         }
         return String(out)
+    }
+
+    private static func hasDecimalFraction(_ text: String) -> Bool {
+        let scalars = Array(text.unicodeScalars)
+        guard scalars.count >= 3 else { return false }
+        for index in 1..<scalars.count - 1 where scalars[index] == "." {
+            if CharacterSet.decimalDigits.contains(scalars[index - 1]),
+               CharacterSet.decimalDigits.contains(scalars[index + 1]) {
+                return true
+            }
+        }
+        return false
     }
 
     /// A query word as the pieces keyword search can match it by: itself when it has no ideographs, else its letters

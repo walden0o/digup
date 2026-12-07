@@ -27,6 +27,7 @@ import Testing
         #expect(SearchText.ftsPieces("高筋面粉") == ["高", "筋", "面", "粉"])
         #expect(SearchText.ftsPieces("q4预算") == ["q4", "预", "算"])
         #expect(SearchText.ftsPieces("milk") == ["milk"])
+        #expect(SearchText.segmented("长度2.1米") == "长 度 2.digupdecimal1 米")
     }
 
     let folder: URL = {
@@ -145,6 +146,34 @@ import Testing
         try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "ordinary content")
         let searcher = try Searcher(store: store, loadVectors: false)
         #expect(try searcher.search("notes", queryVector: nil).map(\.path) == ["/docs/notes.txt"])
+    }
+
+    @Test func aDecimalFractionIsNotTheShorterMeasurement() throws {
+        let store = try IndexStore(directory: folder)
+        let exact = try store.insert(Candidate(path: "/docs/exact.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                               device: 1))
+        try store.addSegment(file: exact, kind: .chunk, modality: .text, loc: 1, text: "旗杆高度是1米。")
+        let fraction = try store.insert(Candidate(path: "/docs/fraction.txt", kind: .doc, size: 1, mtime: 1, inode: 2,
+                                                  device: 1))
+        try store.addSegment(file: fraction, kind: .chunk, modality: .text, loc: 1, text: "旗杆高度是2.1米。")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        #expect(try searcher.search("1米", queryVector: nil).map(\.path) == ["/docs/exact.txt"])
+        #expect(try searcher.search("2.1米", queryVector: nil).map(\.path) == ["/docs/fraction.txt"])
+    }
+
+    @Test func schemaEightSeparatesDecimalFractionKeywords() throws {
+        let directory = folder.appendingPathComponent("schema8-\(UUID().uuidString)")
+        let store = try IndexStore(directory: directory)
+        let id = try store.insert(Candidate(path: "/docs/height.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                            device: 1))
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "旗杆高度是2.1米。")
+        try store.db.run("UPDATE fts SET body = ?, original = ? WHERE rowid = 2",
+                         [.text("旗 杆 高 度 是 2.1 米 。"), .text("旗杆高度是2.1米。")])
+        try store.db.execute("PRAGMA user_version = 8")
+
+        let migrated = try IndexStore(directory: directory)
+        let searcher = try Searcher(store: migrated, loadVectors: false)
+        #expect(try searcher.search("1米", queryVector: nil).isEmpty)
     }
 
     @Test func letterHanCompoundsAreSearchable() throws {

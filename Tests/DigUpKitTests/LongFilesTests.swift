@@ -161,6 +161,25 @@ import Testing
     }
 
 
+
+    @Test func sectionContextSurvivesDocumentSteps() throws {
+        let text = "# Guide\n" + String(repeating: "Battery calibration stays stable. ", count: 4_500)
+        let url = files.appendingPathComponent("stepped-guide.txt")
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        try text.write(to: url, atomically: false, encoding: .utf8)
+        let chunks = DocExtractor.chunks(text, limit: 10_000)
+        #expect(chunks.count > 40)
+        let store = try store()
+        let embedder = FakeEmbedder()
+        let indexer = try indexer(store, embedder)
+        _ = try indexer.sync([files])
+        try indexer.run()
+        try indexer.finishLongFiles()
+
+        #expect(embedder.embeddedTexts.count == chunks.count)
+        #expect(embedder.embeddedTexts.allSatisfy { $0.hasPrefix("title: stepped-guide | Guide | text:") })
+    }
+
     @Test func schemaTenLongDocumentKeepsOldTextUntilReplacementFinished() throws {
         let text = prose(characters: 150_000)
         let url = files.appendingPathComponent("legacy-notes.txt")

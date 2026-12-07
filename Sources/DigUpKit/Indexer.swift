@@ -257,7 +257,7 @@ public final class Indexer {
         case .images(let screenshot, let ready):
             measured.add(screenshot ? "screenshot" : "image", units: Double(ready.count), seconds: seconds)
         case .pdf(let pages, _, _, _): measured.add("pdfPage", units: Double(pages.count), seconds: seconds)
-        case .doc(let chunks, _, _, _):
+        case .doc(let chunks, _, _, _, _):
             // Chunks with a vector: a data dump's go to keyword search only and take next to nothing, which isn't
             // what a chunk of prose costs (the estimate can't tell them apart from a file's size).
             let worded = chunks.filter(SearchText.hasProse).count
@@ -348,7 +348,7 @@ public final class Indexer {
         /// `read`: the pages read (from 0) of the PDF's `total`.
         case pdf(pages: [PDFExtractor.Page], read: Range<Int>, total: Int, title: String?)
         /// `chunks`: the ones in `read` (from 0) of the document's `total` (counted up to `IndexOptions.maxChunks` + 1).
-        case doc(chunks: [String], read: Range<Int>, total: Int, characters: Int)
+        case doc(chunks: [String], sections: [String?], read: Range<Int>, total: Int, characters: Int)
         case audio(pieces: [MediaPiece], duration: Double)
         case video(frames: [MediaPiece], sound: [MediaPiece], duration: Double)
         case code(CodeExtractor.File)
@@ -452,10 +452,10 @@ public final class Indexer {
             case .doc:
                 // The chunks are cut the same way every time, so a later step goes on where the last one stopped.
                 let text = try DocExtractor.text(of: url)
-                let chunks = DocExtractor.chunks(text, limit: options.maxChunks + 1)
-                let read = (job.step ?? 0..<options.docStep).clamped(to: 0..<min(chunks.count, options.maxChunks))
-                prepared.payload = .doc(chunks: Array(chunks[read]), read: read, total: chunks.count,
-                                        characters: text.count)
+                let pieces = DocExtractor.chunksWithSections(text, limit: options.maxChunks + 1)
+                let read = (job.step ?? 0..<options.docStep).clamped(to: 0..<min(pieces.count, options.maxChunks))
+                prepared.payload = .doc(chunks: pieces[read].map(\.text), sections: pieces[read].map(\.section),
+                                        read: read, total: pieces.count, characters: text.count)
             case .audio:
                 let (window, hop) = (options.audioWindow, options.audioHop)
                 let (pieces, duration) = try runBlocking {
@@ -528,9 +528,9 @@ public final class Indexer {
                 try images(batch, screenshot: screenshot, ready: ready, results: &results)
             case .pdf(let pages, let read, let total, let title):
                 results[0] = try pdf(batch[0], pages: pages, read: read, total: total, title: title, later: later)
-            case .doc(let chunks, let read, let total, let characters):
-                results[0] = try doc(batch[0], chunks: chunks, read: read, total: total, characters: characters,
-                                     later: later)
+            case .doc(let chunks, let sections, let read, let total, let characters):
+                results[0] = try doc(batch[0], chunks: chunks, sections: sections, read: read, total: total,
+                                     characters: characters, later: later)
             case .audio(let pieces, let duration):
                 results[0] = try audio(batch[0], pieces: pieces, duration: duration)
             case .video(let frames, let sound, let duration):
@@ -653,14 +653,17 @@ public final class Indexer {
     }
 
     /// Chunks `read` of a document (all of a short one, a step of a long one), the way `pdf` reads pages.
-    private func doc(_ file: FileRecord, chunks: [String], read: Range<Int>, total: Int, characters: Int, later: Bool)
-        throws -> (String, String?) {
+    private func doc(_ file: FileRecord, chunks: [String], sections: [String?], read: Range<Int>, total: Int,
+                     characters: Int, later: Bool) throws -> (String, String?) {
         guard total > 0 else {
             try store.finish(file.id, state: "skipped", detail: "no text")
             return ("skipped", "no text")
         }
         let title = URL(fileURLWithPath: file.path).deletingPathExtension().lastPathComponent
-        let contexts = DocExtractor.contextTitles(document: title, chunks: chunks)
+        let contexts = sections.map { section in
+            guard let section else { return title }
+            return "\(title) | \(section)"
+        }
         // Text that's mostly digits (a data dump saved as .txt) gets keyword search only.
         let worded = chunks.indices.filter { SearchText.hasProse(chunks[$0]) }
         let vectors = worded.isEmpty ? [] : try fullWorker().embedTexts(worded.map {

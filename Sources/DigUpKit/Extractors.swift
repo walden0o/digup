@@ -126,18 +126,21 @@ enum DocExtractor {
     }
 
 
-    /// Embedding titles for document chunks: the file name plus the Markdown section the chunk belongs to. The
-    /// searchable text itself stays exactly as written; this context goes only into the embedding prompt.
-    static func contextTitles(document title: String, chunks: [String]) -> [String] {
-        var section: String?
-        return chunks.map { chunk in
-            if let found = chunk.split(separator: "\n", omittingEmptySubsequences: false)
-                .compactMap({ markdownTitle(in: String($0)) }).last {
-                section = found
+    /// Markdown headings in document character positions. Positions let chunking and embedding agree even when
+    /// one document is indexed in several steps.
+    static func markdownSections(in characters: [Character]) -> [(start: Int, end: Int, title: String)] {
+        var sections: [(start: Int, end: Int, title: String)] = []
+        var lineStart = 0
+        while lineStart < characters.count {
+            var lineEnd = lineStart
+            while lineEnd < characters.count, characters[lineEnd] != "\n" { lineEnd += 1 }
+            let line = String(characters[lineStart..<lineEnd])
+            if let title = markdownTitle(in: line) {
+                sections.append((lineStart, min(lineEnd + 1, characters.count), title))
             }
-            guard let section else { return title }
-            return "\(title) | \(section)"
+            lineStart = lineEnd < characters.count ? lineEnd + 1 : characters.count
         }
+        return sections
     }
 
     /// The text of one ATX Markdown heading line (`## Heading`), nil for anything else.
@@ -164,6 +167,12 @@ enum DocExtractor {
     /// Chinese sentence punctuation, English sentence punctuation, commas and whitespace. About 15% of each chunk is
     /// repeated at the start of the next one, in whole sentences when the text has them.
     static func chunks(_ text: String, tokens: Int = 480, overlapTokens: Int = 72, limit: Int) -> [String] {
+        chunksWithSections(text, tokens: tokens, overlapTokens: overlapTokens, limit: limit).map(\.text)
+    }
+
+    /// `chunks` with the Markdown section each piece starts in, for the embedding prompt's context title.
+    static func chunksWithSections(_ text: String, tokens: Int = 480, overlapTokens: Int = 72, limit: Int)
+        -> [(text: String, section: String?)] {
         let clean = text
             // Windows documents use CRLF. Boundary detection works in LF positions; the chunks already normalize
             // repeating whitespace, so the stored text doesn't need to keep the carriage returns.
@@ -178,6 +187,9 @@ enum DocExtractor {
         guard count > 0, limit > 0 else { return [] }
         let tokenBudget = max(tokens, 1)
         let overlapBudget = min(max(overlapTokens, 0), tokenBudget / 3)
+        let sections = markdownSections(in: characters)
+        let headingStarts = Set(sections.map(\.start))
+        let headingEnds = Set(sections.map(\.end))
 
         // Prefix sums of a deterministic estimate: Latin letters about four characters a token, CJK ideographs about
         // 1.5, code-like ASCII punctuation about three. It doesn't need the model's tokenizer to keep chunks bounded.
@@ -187,29 +199,11 @@ enum DocExtractor {
         }
         func cost(from start: Int, to end: Int) -> Double { prefix[end] - prefix[start] }
 
-        func markdownHeading(at position: Int) -> Bool {
-            guard position < count, characters[position] == "#", position == 0 || characters[position - 1] == "\n"
-            else { return false }
-            var index = position
-            while index < count, characters[index] == "#", index - position < 6 { index += 1 }
-            return index < count && characters[index].isWhitespace
-        }
-        func headingBoundary(_ cut: Int) -> Bool {
-            if markdownHeading(at: cut) { return true }
-            guard cut > 0, characters[cut - 1] == "\n" else { return false }
-            var lineStart = cut - 2
-            var scanned = 0
-            while lineStart >= 0, characters[lineStart] != "\n", scanned < 200 {
-                lineStart -= 1
-                scanned += 1
-            }
-            return markdownHeading(at: lineStart + 1)
-        }
         func boundaryScore(_ cut: Int) -> Int {
             guard cut > 0, cut < count else { return 0 }
             let previous = characters[cut - 1]
-            if markdownHeading(at: cut) { return 6 }   // a heading belongs with the section it opens
-            if headingBoundary(cut) || previous == "\n"
+            if headingStarts.contains(cut) { return 6 }   // a heading belongs with the section it opens
+            if headingEnds.contains(cut) || previous == "\n"
                 && ((cut > 1 && characters[cut - 2] == "\n") || characters[cut] == "\n") {
                 return 5
             }
@@ -253,9 +247,15 @@ enum DocExtractor {
             return end
         }
 
-        var chunks: [String] = []
+        var chunks: [(text: String, section: String?)] = []
         var start = 0
+        var sectionIndex = 0
+        var currentSection: String?
         while start < count, chunks.count < limit {
+            while sectionIndex < sections.count, sections[sectionIndex].start <= start {
+                currentSection = sections[sectionIndex].title
+                sectionIndex += 1
+            }
             var hardEnd = start
             while hardEnd < count, cost(from: start, to: hardEnd) < Double(tokenBudget) { hardEnd += 1 }
             if hardEnd <= start { hardEnd = start + 1 }
@@ -285,7 +285,7 @@ enum DocExtractor {
                 }
             }
             let chunk = String(characters[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !chunk.isEmpty { chunks.append(chunk) }
+            if !chunk.isEmpty { chunks.append((chunk, currentSection)) }
             guard end < count else { break }
             var next = end
             if boundaryScore(end) < 6 {   // don't bleed a section back into the chunk its heading starts

@@ -124,19 +124,10 @@ import Testing
         }
     }
 
-    @Test func markdownSectionsBecomeEmbeddingContextOnly() {
-        let chunks = [
-            "# 安装 ##\n先安装依赖。",
-            "继续安装步骤。",
-            "# 使用\n运行程序。",
-            "没有标题的前言。"
-        ]
-        #expect(DocExtractor.contextTitles(document: "handbook", chunks: chunks) == [
-            "handbook | 安装",
-            "handbook | 安装",
-            "handbook | 使用",
-            "handbook | 使用"
-        ])
+    @Test func markdownHeadingsAreReadForEmbeddingContext() {
+        let text = "# 安装 ##\n先安装依赖。\n# 使用\n运行程序。"
+        let sections = DocExtractor.markdownSections(in: Array(text))
+        #expect(sections.map(\.title) == ["安装", "使用"])
     }
 
     @Test func markdownHeadingsStartANewChunk() {

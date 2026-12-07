@@ -204,11 +204,13 @@ import Testing
         #expect(try state(migrated, "/books/atlas.pdf").state == "partial")
         #expect(try state(migrated, "/books/atlas.pdf").info == ["pages": "463", "scanned_pages": "4", "read_to": "30",
                                                                  "read_end": "463"])
-        #expect(try state(migrated, "/notes/long.txt").state == "partial")
+        // Schema 10 rechunks documents from the start, but requeueWhenRead keeps both their old text and the
+        // long-file bookkeeping until the new first step replaces it.
+        #expect(try state(migrated, "/notes/long.txt").state == "pending")
         #expect(try state(migrated, "/notes/long.txt").info["read_to"] == "40")
         #expect(try state(migrated, "/notes/long.txt").info["read_end"] == "63")   // 100,000 characters / 1,600
-        #expect(try state(migrated, "/notes/short.txt").state == "done")
-        #expect(try migrated.unfinishedCount() == (2, 433 + 23))
+        #expect(try state(migrated, "/notes/short.txt").state == "pending")
+        #expect(try migrated.unfinishedCount() == (1, 433))
         var vectors: [String] = []
         try migrated.db.query("SELECT f.path FROM segments s JOIN files f ON f.id = s.file WHERE s.vec IS NOT NULL") {
             vectors.append($0.text(0) ?? "")

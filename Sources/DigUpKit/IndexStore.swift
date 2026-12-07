@@ -22,7 +22,7 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 9
+    static let schemaVersion: Int64 = 10
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -108,6 +108,7 @@ public final class IndexStore {
             if (1...6).contains(version) { try migrateIdeographicKeywords() }
             if (1...7).contains(version) { try migrateSimplifiedChineseKeywords() }
             if (1...8).contains(version) { try migrateDecimalFractionKeywords() }
+            if (1...9).contains(version) { try migrateSentenceChunks() }
         }
     }
 
@@ -244,6 +245,17 @@ public final class IndexStore {
     /// "2.1米" merely because FTS drops the point. The FTS table is rewritten from the text it already holds.
     private func migrateDecimalFractionKeywords() throws {
         try rebuildKeywordSearch(version: 9)
+    }
+
+    /// Schema 9 → 10: document chunks are sentence-aware and smaller for CJK text. Documents are read again when
+    /// they are next reached, keeping their old chunks searchable until the replacement transaction commits.
+    private func migrateSentenceChunks() throws {
+        var files: [Int64] = []
+        try db.query("SELECT id FROM files WHERE kind = 'doc' AND state IN ('done', 'partial')") {
+            files.append($0.int(0))
+        }
+        for file in files { try requeueWhenRead(file) }
+        try db.execute("PRAGMA user_version = 10;")
     }
 
     /// Rewrites keyword search's normalized text with the current normalizer and segmenter.

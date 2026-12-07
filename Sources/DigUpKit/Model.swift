@@ -53,10 +53,10 @@ public struct IndexOptions: Sendable {
     /// rest after everything else (`Indexer.finishLongFiles`). PDFs up to `bigPDFPages` are read whole at once.
     public var bigPDFPages = 50
     public var pdfStep = 30                // pages
-    public var docStep = 40                // chunks, ~64,000 characters
+    public var docStep = 40                // chunks of one document in the first pass
     /// Only machine-made giants get this far: a file's pages or chunks past these are left out.
     public var maxPages = 5_000
-    public var maxChunks = 5_000           // ~8 million characters
+    public var maxChunks = 5_000           // chunks past this are left out
     public var minPageText = 200           // fewer characters than this: embed the rendered page instead
     public var photoBudget = 140           // vision soft tokens: 70 / 140 / 280 / 560 / 1120
     public var screenshotBudget = 280

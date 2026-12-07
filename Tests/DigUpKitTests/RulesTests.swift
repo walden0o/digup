@@ -80,11 +80,43 @@ import Testing
         #expect(Searcher.ftsQuery("notes") == "\"notes\"")
     }
 
+    @Test func chunksEndAtSentencesAndOverlapWholeSentences() {
+        let text = (1...100).map { "第\($0)次校准电压是四十七点六伏。" }.joined()
+        let chunks = DocExtractor.chunks(text, tokens: 100, overlapTokens: 15, limit: 100)
+        #expect(chunks.count > 5)
+        #expect(chunks.dropLast().allSatisfy { $0.hasSuffix("。") })
+        #expect(chunks.allSatisfy { $0.hasPrefix("第") })
+        for (current, next) in zip(chunks, chunks.dropFirst()) {
+            let repeated = String(next[...next.firstIndex(of: "。")!])
+            #expect(current.contains(repeated))
+        }
+    }
+
+
+    @Test func englishSentencesAlsoBoundChunks() {
+        let text = (1...100).map { "Sentence number \($0) ends." }.joined(separator: " ")
+        let chunks = DocExtractor.chunks(text, tokens: 100, overlapTokens: 15, limit: 100)
+        #expect(chunks.count > 5)
+        #expect(chunks.dropLast().allSatisfy { $0.hasSuffix(".") })
+        for (current, next) in zip(chunks, chunks.dropFirst()) {
+            let repeated = String(next[...next.firstIndex(of: ".")!])
+            #expect(current.contains(repeated))
+        }
+    }
+
+    @Test func markdownHeadingsStartANewChunk() {
+        let filler = String(repeating: "第一节的内容说明电池校准步骤。", count: 5)
+        let text = filler + "\n\n# 第二节\n" + String(repeating: "第二节说明安全注意事项。", count: 20)
+        let chunks = DocExtractor.chunks(text, tokens: 100, overlapTokens: 15, limit: 100)
+        #expect(chunks.first?.contains("# 第二节") == false)
+        #expect(chunks.dropFirst().first?.hasPrefix("# 第二节") == true)
+    }
+
     @Test func chunksOverlapAndRespectWords() {
         let text = (1...600).map { "word\($0)" }.joined(separator: " ")
-        let chunks = DocExtractor.chunks(text, size: 500, overlap: 100, limit: 100)
+        let chunks = DocExtractor.chunks(text, tokens: 100, overlapTokens: 20, limit: 100)
         #expect(chunks.count > 5)
-        #expect(chunks.allSatisfy { $0.count <= 500 })
+        #expect(chunks.allSatisfy { $0.count <= 520 })
         #expect(chunks.allSatisfy { $0.hasPrefix("word") })   // never starts mid-word
         #expect(chunks.last?.hasSuffix("word600") == true)
     }

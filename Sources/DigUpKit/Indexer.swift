@@ -516,7 +516,9 @@ public final class Indexer {
             if prepared.step == nil {
                 if case .nothing = prepared.payload {
                 } else {
-                    for file in batch { try store.deleteSegments(of: file.id, keepingName: true) }
+                    for file in batch where try !store.hasReplacedSegments(file.id) {
+                        try store.deleteSegments(of: file.id, keepingName: true)
+                    }
                 }
             }
             switch prepared.payload {
@@ -677,6 +679,7 @@ public final class Indexer {
             info["read_to"] = unread ? "\(read.upperBound)" : nil
             info["read_end"] = unread ? "\(end)" : nil
             let detail = unread ? "read to chunk \(read.upperBound) of \(end)" : end < total ? "the first \(end) chunks" : nil
+            if !unread, try store.hasReplacedSegments(file.id) { try store.finishReplacedSegments(of: file.id) }
             try store.finish(file.id, state: unread ? "partial" : "done", detail: detail, info: info)
         }
         let span = later ? "chunks \(read.lowerBound + 1)–\(read.upperBound) of \(end)"

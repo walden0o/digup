@@ -100,6 +100,14 @@ public final class IndexStore {
         try db.transaction {
             try db.query("PRAGMA user_version") { version = $0.int(0) }
             if version == 0 { try create() }
+            // Earlier migrations can requeue files, and replacement bookkeeping has to exist before they do.
+            try db.execute("""
+                CREATE TABLE IF NOT EXISTS replaced_segments(
+                    file INTEGER NOT NULL,
+                    segment INTEGER NOT NULL,
+                    PRIMARY KEY(file, segment)
+                );
+                """)
             if version == 1 { try migrateKeywordSearch() }
             if (1...2).contains(version) { try migrateScreenshotText() }
             if (1...3).contains(version) { try migrateVectorNames() }
@@ -141,6 +149,11 @@ public final class IndexStore {
                 vec BLOB                  -- 768 × float16, L2-normalized
             );
             CREATE INDEX segments_file ON segments(file);
+            CREATE TABLE replaced_segments(
+                file INTEGER NOT NULL,
+                segment INTEGER NOT NULL,
+                PRIMARY KEY(file, segment)
+            );
             CREATE VIRTUAL TABLE fts USING fts5(\(Self.ftsColumns));
             PRAGMA user_version = \(Self.schemaVersion);
             """)
@@ -253,6 +266,15 @@ public final class IndexStore {
         var files: [Int64] = []
         try db.query("SELECT id FROM files WHERE kind = 'doc' AND state IN ('done', 'partial')") {
             files.append($0.int(0))
+        }
+        // Remember which rows the requeued documents are replacing. The first new step of a long document can't
+        // stand in for its old later chunks yet, so those rows stay until the replacement's last step commits.
+        if !files.isEmpty {
+            let list = files.map(String.init).joined(separator: ",")
+            try db.execute("""
+                INSERT OR IGNORE INTO replaced_segments(file, segment)
+                SELECT file, id FROM segments WHERE file IN (\(list)) AND kind != 'name';
+                """)
         }
         for file in files { try requeueWhenRead(file) }
         try db.execute("PRAGMA user_version = 10;")
@@ -371,6 +393,7 @@ public final class IndexStore {
 
     public func delete(_ id: Int64) throws {
         try db.run("DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ?)", [.int(id)])
+        try db.run("DELETE FROM replaced_segments WHERE file = ?", [.int(id)])
         try db.run("DELETE FROM files WHERE id = ?", [.int(id)])
     }
 
@@ -557,6 +580,26 @@ public final class IndexStore {
         let filter = keepingName ? "AND kind != 'name'" : ""
         try db.run("DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ? \(filter))", [.int(file)])
         try db.run("DELETE FROM segments WHERE file = ? \(filter)", [.int(file)])
+        try db.run("DELETE FROM replaced_segments WHERE file = ?", [.int(file)])
+    }
+
+    /// A reindexed file whose old rows are intentionally still searchable (`migrateSentenceChunks`).
+    func hasReplacedSegments(_ file: Int64) throws -> Bool {
+        var found = false
+        try db.query("SELECT 1 FROM replaced_segments WHERE file = ? LIMIT 1", [.int(file)]) { _ in found = true }
+        return found
+    }
+
+    /// Removes the old rows a finished replacement was shadowing. Called in the same transaction as the last new
+    /// step, so a long document's later text never leaves the index between the first step and the last.
+    func finishReplacedSegments(of file: Int64) throws {
+        try db.run("""
+            DELETE FROM fts WHERE rowid IN (SELECT segment FROM replaced_segments WHERE file = ?)
+            """, [.int(file)])
+        try db.run("""
+            DELETE FROM segments WHERE id IN (SELECT segment FROM replaced_segments WHERE file = ?)
+            """, [.int(file)])
+        try db.run("DELETE FROM replaced_segments WHERE file = ?", [.int(file)])
     }
 
     /// "Screenshot 2026-10-01 at 9.41.07 PM.png" → searchable words.

@@ -22,13 +22,14 @@ public struct FileRecord: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 7
+    static let schemaVersion: Int64 = 8
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
     static let tokenizer = "porter unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
     /// Keyword search's table: words are matched in `body`, normalized (`SearchText`); `original` keeps the text as it's
-    /// written when normalizing changed it (Arabic with hamza or harakat, Bengali with joiners), for showing it.
+    /// written when normalizing changed it (Traditional Chinese, Arabic with hamza or harakat, Bengali with joiners), for
+    /// showing it.
     static let ftsColumns = "name, body, original UNINDEXED, tokenize = \"\(tokenizer)\""
 
     /// When set, `pending`, `pendingCount` and `counts` see only files under these folders: the app's helper sets the
@@ -105,6 +106,7 @@ public final class IndexStore {
             if (1...4).contains(version) { try migrateLongFiles() }
             if (1...5).contains(version) { try migrateIdeographicProse() }
             if (1...6).contains(version) { try migrateIdeographicKeywords() }
+            if (1...7).contains(version) { try migrateSimplifiedChineseKeywords() }
         }
     }
 
@@ -228,6 +230,17 @@ public final class IndexStore {
     /// word in the middle of it was never found. The FTS table is rebuilt with the text segmented; nothing is read
     /// or embedded again.
     private func migrateIdeographicKeywords() throws {
+        try rebuildKeywordSearch(version: 7)
+    }
+
+    /// Schema 7 → 8: Traditional Chinese folds to Simplified in `SearchText.normalized`, so keyword search has to be
+    /// rewritten in the new spelling. The original text is still kept for showing it; nothing is read or embedded again.
+    private func migrateSimplifiedChineseKeywords() throws {
+        try rebuildKeywordSearch(version: 8)
+    }
+
+    /// Rewrites keyword search's normalized text with the current normalizer and segmenter.
+    private func rebuildKeywordSearch(version: Int64) throws {
         try db.execute("CREATE VIRTUAL TABLE fts_new USING fts5(\(Self.ftsColumns))")
         try db.query("SELECT rowid, name, body, original FROM fts") { row in
             let text = row.text(3) ?? row.text(2) ?? ""
@@ -235,7 +248,7 @@ public final class IndexStore {
                        [.int(row.int(0)), .text(SearchText.segmented(SearchText.normalized(row.text(1) ?? "")))]
                            + Self.keywordText(text))
         }
-        try db.execute("DROP TABLE fts; ALTER TABLE fts_new RENAME TO fts; PRAGMA user_version = 7;")
+        try db.execute("DROP TABLE fts; ALTER TABLE fts_new RENAME TO fts; PRAGMA user_version = \(version);")
     }
 
     // MARK: Meta

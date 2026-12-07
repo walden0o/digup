@@ -184,6 +184,9 @@ def main():
                 "and forgive others. May you share freely, never taking more than you give.\""),
         section("stb (https://github.com/nothings/stb), reads and writes pictures", stb_license()),
         section("miniz (https://github.com/richgel999/miniz), reads docx and odt files", miniz_license()),
+        section("OpenCC TSCharacters.txt (https://github.com/BYVoid/OpenCC), Traditional Chinese single characters "
+                "folded to Simplified in keyword search",
+                need(ROOT / "scripts/licenses/apache-2.0.txt")),
         section("PP-OCRv6 Small (PaddleOCR/RapidOCR), the local OCR model, and simd-paddle-ocr-rs, its inference engine",
                 "The OCR model files are copyright Baidu and/or the PaddleOCR rights holders, distributed by RapidOCR "
                 "under the Apache License 2.0. simd-paddle-ocr-rs is also Apache-2.0; its required notice and the MIT "

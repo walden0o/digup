@@ -8,7 +8,8 @@ public enum SearchText {
     public static func normalized(_ text: String) -> String {
         let compatible = text.precomposedStringWithCompatibilityMapping
         var scalars = String.UnicodeScalarView()
-        for scalar in compatible.unicodeScalars {
+        for traditional in compatible.unicodeScalars {
+            let scalar = ChineseTraditionalMap.simplified(traditional)
             switch scalar.value {
             case 0x200B: scalars.append(" ")   // zero-width space: a word break (Thai, Khmer)
             case 0x00AD, 0x061C, 0x200C...0x200F, 0x202A...0x202E, 0x2060...0x2064, 0x2066...0x2069, 0xFEFF:
@@ -147,6 +148,17 @@ public enum SearchText {
     /// starts ("কুমির" marks all of "কুমিরের"). For marking matches on what's shown (it never splits a letter from its
     /// vowel sign).
     public static func matches(of word: String, in text: String) -> [Range<String.Index>] {
+        matched(word, in: text, markingFallback: true)
+    }
+
+    /// Where `word` is in `text` only as keyword search itself matches it: normalized, but without the stemming and
+    /// type-ahead slack that `matches` adds for marking a hit search already found. Code line lookup uses this stricter
+    /// form so it doesn't open a line the FTS match could not have come from.
+    static func exactNormalizedMatches(of word: String, in text: String) -> [Range<String.Index>] {
+        matched(word, in: text, markingFallback: false)
+    }
+
+    private static func matched(_ word: String, in text: String, markingFallback: Bool) -> [Range<String.Index>] {
         let needle = normalized(word).lowercased()
         guard !needle.isEmpty else { return [] }
         let folded = Folded(text)
@@ -203,7 +215,7 @@ public enum SearchText {
         // stemming or the type-ahead prefix (cookie hits cookies, 清除cookie hits 清除cookies), so mark the word
         // with its inflectional ending rather than open the preview at the top with nothing marked. Letters only:
         // digits don't inflect, and 预算20 is genuinely not in 预算2024.
-        if found.isEmpty, !prefix, let last = needle.last, lastIsWordEdge,
+        if markingFallback, found.isEmpty, !prefix, let last = needle.last, lastIsWordEdge,
            CharacterSet.letters.contains(last.unicodeScalars.first!) {
             return scan(extend: true, inflectionOnly: true)
         }
@@ -307,7 +319,9 @@ enum Script {
              0x4E00...0x9FFF,  // CJK unified ideographs
              0xAC00...0xD7AF,  // hangul syllables
              0xF900...0xFAFF,  // CJK compatibility ideographs
-             0xFF66...0xFF9D:  // halfwidth katakana
+             0xFF66...0xFF9D,  // halfwidth katakana
+             0x20000...0x323AF,  // CJK extensions B through H (contiguous supplementary ideograph blocks)
+             0x2F800...0x2FA1F:  // CJK compatibility supplement
             return true
         default:
             return false

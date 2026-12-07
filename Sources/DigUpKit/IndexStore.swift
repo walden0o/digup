@@ -363,10 +363,14 @@ public final class IndexStore {
     /// Schema 12 → 13: text prompts and rendered media need different second-phase inputs. Rows already queued are
     /// all text, so the default is exactly their existing meaning.
     private func migrateVectorJobInputs() throws {
-        try db.execute("""
-            ALTER TABLE vector_queue ADD COLUMN input TEXT NOT NULL DEFAULT 'text';
-            PRAGMA user_version = 13;
-            """)
+        var hasInput = false
+        try db.query("PRAGMA table_info(vector_queue)") { row in
+            if row.text(1) == "input" { hasInput = true }
+        }
+        if !hasInput {
+            try db.execute("ALTER TABLE vector_queue ADD COLUMN input TEXT NOT NULL DEFAULT 'text'")
+        }
+        try db.execute("PRAGMA user_version = 13")
     }
 
     // MARK: Meta

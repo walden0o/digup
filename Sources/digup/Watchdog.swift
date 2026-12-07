@@ -33,7 +33,10 @@ final class Watchdog: @unchecked Sendable {
                 Thread.sleep(forTimeInterval: 1)
                 let reading = Indexer.nowReading
                 if let footprint = Self.footprint(), footprint > memoryLimit {
-                    stop(reading?.path, why: "needed more than \(Self.size(memoryLimit)) of memory to read")
+                    // Footprint belongs to the whole process. With several reads in flight there is no honest way
+                    // to blame one file for it; recording the oldest would exclude a file that may be innocent.
+                    stop(reading?.active == 1 ? reading?.path : nil,
+                         why: "needed more than \(Self.size(memoryLimit)) of memory to read")
                 }
                 if let reading, Date().timeIntervalSince(reading.since) > timeLimit {
                     let limit = timeLimit >= 120 ? "\(Int(timeLimit / 60)) minutes" : "\(Int(timeLimit)) seconds"

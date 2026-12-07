@@ -8,6 +8,13 @@ enum ChineseTokenizer {
     /// alphanumeric run as `Searcher.terms` sees it, already normalized and lowercased.
     static func terms(in word: String) -> [String] {
         guard word.unicodeScalars.contains(where: { isHan($0.value) }) else { return [word] }
+        // A股, B超, X光 and U盘 are compounds, not an English letter plus an unrelated Han character. Kept whole,
+        // they are long enough for keyword search; split, both halves are too short to search for.
+        if word.unicodeScalars.count == 2,
+           word.unicodeScalars.contains(where: { isHan($0.value) }),
+           word.unicodeScalars.contains(where: { (0x30...0x39).contains($0.value) || (0x61...0x7a).contains($0.value) }) {
+            return [word]
+        }
         var terms: [String] = []
         var plain = "", han = ""
         func flushPlain() {

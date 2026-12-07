@@ -7,6 +7,8 @@ import Testing
         #expect(ChineseTokenizer.segment("图书馆晚上几点关门") == ["图书馆", "晚上", "几点", "关门"])
         #expect(ChineseTokenizer.segment("退租要提前多久通知房东") == ["退租", "要", "提前", "多久", "通知", "房东"])
         #expect(ChineseTokenizer.terms(in: "q4预算") == ["q4", "预算"])
+        #expect(ChineseTokenizer.terms(in: "a股") == ["a股"])
+        #expect(ChineseTokenizer.terms(in: "x光") == ["x光"])
     }
 
     @Test func consecutiveSingleCharactersBecomeSearchableBigrams() {

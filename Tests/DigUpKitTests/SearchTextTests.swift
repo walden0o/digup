@@ -137,6 +137,16 @@ import Testing
         #expect(Set(try searcher.search("校准宠物", queryVector: nil).map(\.path)) == ["/docs/manual.pdf", "/docs/rules.pdf"])
     }
 
+
+    @Test func letterHanCompoundsAreSearchable() throws {
+        let store = try IndexStore(directory: folder)
+        let id = try store.insert(Candidate(path: "/docs/A股笔记.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                            device: 1))
+        try store.addSegment(file: id, kind: .chunk, modality: .text, loc: 1, text: "每周复盘。")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        #expect(try searcher.search("A股", queryVector: nil).map(\.path) == ["/docs/A股笔记.txt"])
+    }
+
     @Test func traditionalChineseIsFoundByASimplifiedQuery() throws {
         let store = try IndexStore(directory: folder)
         let id = try store.insert(Candidate(path: "/docs/library.txt", kind: .doc, size: 1, mtime: 1, inode: 1, device: 1))

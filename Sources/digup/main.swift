@@ -844,8 +844,9 @@ func evaluate(_ args: Arguments) throws {
         base = testbed + eval.base.dropFirst("~/DigUpTestbed".count)
     }
     // Search hits are spelled as standardized absolute paths; an eval that reaches a shared fixture through `..`
-    // has to compare the same spelling.
-    base = URL(fileURLWithPath: base).standardizedFileURL.path
+    // has to compare the same spelling. `standardizingPath` is lexical only: unlike URL.standardizedFileURL,
+    // it does not rewrite macOS's real /private/var paths to /var.
+    base = (base as NSString).standardizingPath
     // "code: …" queries search the code index (with its prompt), the others the main one.
     let isCode = eval.queries.map { CodeQuery.text(of: $0.q) != nil }
     let texts = eval.queries.map { CodeQuery.text(of: $0.q) ?? $0.q }

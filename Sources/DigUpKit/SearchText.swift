@@ -148,6 +148,17 @@ public enum SearchText {
     /// starts ("কুমির" marks all of "কুমিরের"). For marking matches on what's shown (it never splits a letter from its
     /// vowel sign).
     public static func matches(of word: String, in text: String) -> [Range<String.Index>] {
+        matched(word, in: text, markingFallback: true)
+    }
+
+    /// Where `word` is in `text` only as keyword search itself matches it: normalized, but without the stemming and
+    /// type-ahead slack that `matches` adds for marking a hit search already found. Code line lookup uses this stricter
+    /// form so it doesn't open a line the FTS match could not have come from.
+    static func exactNormalizedMatches(of word: String, in text: String) -> [Range<String.Index>] {
+        matched(word, in: text, markingFallback: false)
+    }
+
+    private static func matched(_ word: String, in text: String, markingFallback: Bool) -> [Range<String.Index>] {
         let needle = normalized(word).lowercased()
         guard !needle.isEmpty else { return [] }
         let folded = Folded(text)
@@ -204,7 +215,7 @@ public enum SearchText {
         // stemming or the type-ahead prefix (cookie hits cookies, 清除cookie hits 清除cookies), so mark the word
         // with its inflectional ending rather than open the preview at the top with nothing marked. Letters only:
         // digits don't inflect, and 预算20 is genuinely not in 预算2024.
-        if found.isEmpty, !prefix, let last = needle.last, lastIsWordEdge,
+        if markingFallback, found.isEmpty, !prefix, let last = needle.last, lastIsWordEdge,
            CharacterSet.letters.contains(last.unicodeScalars.first!) {
             return scan(extend: true, inflectionOnly: true)
         }

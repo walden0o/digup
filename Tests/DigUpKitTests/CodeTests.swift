@@ -338,6 +338,9 @@ import Testing
         #expect(CodeLookup.firstLine(with: ["calls"], in: module + "x = calls()\n", first: 1) == 7)
         // Query words are normalized as keyword search sees them; the line itself stays as written.
         #expect(CodeLookup.firstLine(with: ["图书"], in: "// 註釋\nlet title = \"圖書館\"", first: 10) == 11)
+        // Normalization finds the word as written differently, but doesn't invent the stemming/prefix slack of FTS.
+        #expect(CodeLookup.firstLine(with: ["档案read"], in: "let a = \"檔案reader\"\nlet b = \"檔案read\"",
+                                     first: 1) == 2)
     }
 
     @Test func aStretchInOneLine() {

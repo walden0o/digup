@@ -18,6 +18,14 @@
 
 #if DIGUP_X86_64
 
+/* clang-cl defines both __clang__ and _MSC_VER. It still needs clang's per-function target attribute;
+   plain MSVC does not, because MSVC allows these intrinsics in every function and runtime dispatch gates their use. */
+#if defined(__clang__) || defined(__GNUC__)
+#define DIGUP_TARGET_AVX2 __attribute__((target("avx2,f16c")))
+#else
+#define DIGUP_TARGET_AVX2
+#endif
+
 #if defined(_MSC_VER)
 #include <intrin.h>
 static int digup_have_avx2_f16c(void) {
@@ -32,13 +40,7 @@ static int digup_have_avx2_f16c(void) {
     __cpuidex(info, 7, 0);
     return (info[1] & (1 << 5)) != 0;
 }
-#define DIGUP_TARGET_AVX2
 #else
-#if defined(__GNUC__) || defined(__clang__)
-#define DIGUP_TARGET_AVX2 __attribute__((target("avx2,f16c")))
-#else
-#define DIGUP_TARGET_AVX2
-#endif
 #if defined(__GNUC__) || defined(__clang__)
 #include <cpuid.h>
 static unsigned long long digup_xgetbv0(void) {

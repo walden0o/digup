@@ -377,6 +377,7 @@ final class VectorStoreAppender {
     }
     #endif
 
+    #if !os(Windows)
     private static func closeFD(_ fd: Int32) {
         #if canImport(Darwin)
         Darwin.close(fd)
@@ -384,6 +385,7 @@ final class VectorStoreAppender {
         Glibc.close(fd)
         #endif
     }
+    #endif
 
     /// Validates that all rows before `row` exist, then buffers that row. A row below this handle's logical end is a
     /// transaction rollback being rewritten: SQLite's generation went back with the savepoint, and the append file must

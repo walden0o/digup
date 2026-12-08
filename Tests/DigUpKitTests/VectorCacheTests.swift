@@ -118,6 +118,22 @@ import Testing
         #expect(names.contains { $0.contains("-g2") && $0.hasPrefix("index.vectors-") && $0.hasSuffix(".meta") })
     }
 
+    @Test func cacheCleanupKeepsLookalikeFilesAndDirectories() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorCacheNames-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var store: IndexStore? = try makeStore(in: folder)
+        let report = folder.appendingPathComponent("index.vectors-notes.meta")
+        try "user report".write(to: report, atomically: false, encoding: .utf8)
+        let directory = folder.appendingPathComponent("index.vectors-0123456789abcdef0123456789abcdef-g9.v2.meta")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        store = nil
+
+        _ = try makeStore(in: folder)   // opening cleans obsolete cache files
+        #expect(FileManager.default.fileExists(atPath: report.path))
+        var isDirectory: ObjCBool = false
+        #expect(FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory) && isDirectory.boolValue)
+    }
+
     @Test func schemaThirteenGainsVectorGenerationTriggers() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorMigration-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }

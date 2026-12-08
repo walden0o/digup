@@ -176,21 +176,69 @@ enum VectorCache {
         }
     }
 
+    private enum CacheFileName {
+        case final
+        case temporary
+    }
+
+    /// Exactly the cache names this version writes. Cleanup must never treat a user's lookalike report or a directory
+    /// as a derived file: the index directory is user-visible, and `removeItem` would delete a directory recursively.
+    private static func cacheFileName(_ name: String, stem: String) -> CacheFileName? {
+        let prefix = "\(stem).vectors-"
+        guard name.hasPrefix(prefix) else { return nil }
+        let rest = String(name.dropFirst(prefix.count))
+        if let temporary = rest.range(of: ".tmp-") {
+            let base = String(rest[..<temporary.lowerBound])
+            let suffix = String(rest[temporary.upperBound...])
+            return isCacheBase(base) && isTemporarySuffix(suffix) ? .temporary : nil
+        }
+        return isCacheBase(rest) ? .final : nil
+    }
+
+    private static func isCacheBase(_ base: String) -> Bool {
+        let parts = base.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[1] == "v2", parts[2] == "meta" || parts[2] == "f16",
+              let separator = parts[0].range(of: "-g") else { return false }
+        let id = parts[0][..<separator.lowerBound]
+        let generation = parts[0][separator.upperBound...]
+        return id.count == 32 && id.allSatisfy(\.isHexDigit)
+            && !generation.isEmpty && generation.allSatisfy(\.isNumber)
+    }
+
+    private static func isTemporarySuffix(_ suffix: String) -> Bool {
+        guard let dash = suffix.firstIndex(of: "-") else { return false }
+        let pid = suffix[..<dash]
+        let uuid = String(suffix[suffix.index(after: dash)...])
+        let bytes = Array(uuid.utf8)
+        let dashes = [8, 13, 18, 23]
+        return !pid.isEmpty && pid.allSatisfy(\.isNumber) && bytes.count == 36
+            && bytes.enumerated().allSatisfy { offset, byte in
+                dashes.contains(offset) ? byte == UInt8(ascii: "-")
+                    : (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9"))
+                        || (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "f"))
+                        || (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "F"))
+            }
+    }
+
+    private static func isRegularFile(_ url: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeRegular
+    }
+
     /// Removes generations this search helper no longer needs. Failure is expected on Windows when another helper has
     /// one mapped; the files are small compared with the index and are retried whenever a new generation is written.
     static func cleanOldFiles(in store: IndexStore, keeping generation: Int64) {
         let current = paths(for: store, generation: generation, id: (try? store.vectorCacheID()) ?? "missing")
-        let prefix = "\(stem(of: store)).vectors-"
+        let stem = stem(of: store)
         for name in (try? FileManager.default.contentsOfDirectory(atPath: store.directory.path)) ?? [] {
-            guard name.hasPrefix(prefix), name != current.meta.lastPathComponent, name != current.matrix.lastPathComponent
+            guard let cacheName = cacheFileName(name, stem: stem),
+                  name != current.meta.lastPathComponent, name != current.matrix.lastPathComponent
             else { continue }
             let url = store.directory.appendingPathComponent(name)
-            if name.contains(".tmp-") {
+            guard isRegularFile(url) else { continue }
+            if cacheName == .temporary {
                 // Another helper may still be writing its temporary file. Only remove one a crash clearly left behind.
                 let modified = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? nil
                 guard let modified, modified.timeIntervalSinceNow < -3600 else { continue }
-            } else {
-                guard name.hasSuffix(".meta") || name.hasSuffix(".f16") else { continue }
             }
             try? FileManager.default.removeItem(at: url)
         }

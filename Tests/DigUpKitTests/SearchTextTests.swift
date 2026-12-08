@@ -71,6 +71,58 @@ import Testing
         #expect(normalized[3] == nil)   // the weak non-candidate doesn't compress 1 vs 2 into a narrow range
     }
 
+    @Test func hybridKeywordSearchStillRanksBroaderCoverageFirst() throws {
+        let store = try IndexStore(directory: folder.appendingPathComponent("hybrid-unordered-\(UUID().uuidString)"))
+        func vector(_ value: Float) -> [Float] {
+            var vector = [Float](repeating: 0, count: Vectors.dimension)
+            vector[0] = value
+            return vector
+        }
+        let common = try store.insert(Candidate(path: "/d/common.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                                device: 1))
+        try store.addSegment(file: common, kind: .chunk, modality: .text, loc: 1, text: "commonword filler text",
+                             vector: vector(1))
+        let both = try store.insert(Candidate(path: "/d/both.txt", kind: .doc, size: 1, mtime: 1, inode: 2,
+                                              device: 1))
+        try store.addSegment(file: both, kind: .chunk, modality: .text, loc: 1,
+                             text: "commonword rareword in one answer", vector: vector(1))
+        let searcher = try Searcher(store: store)
+        #expect(try searcher.search("commonword rareword", queryVector: vector(1)).first?.path == "/d/both.txt")
+    }
+
+    @Test func hybridSearchWithoutStoredVectorsKeepsBM25Ordering() throws {
+        let store = try IndexStore(directory: folder.appendingPathComponent("hybrid-no-vectors-\(UUID().uuidString)"))
+        for index in 0..<100 {
+            let file = try store.insert(Candidate(path: "/d/common\(index).txt", kind: .doc, size: 1, mtime: 1,
+                                                  inode: UInt64(index + 1), device: 1))
+            try store.addSegment(file: file, kind: .chunk, modality: .text, loc: 1, text: "commonword filler")
+        }
+        let strongest = try store.insert(Candidate(path: "/d/strongest.txt", kind: .doc, size: 1, mtime: 1,
+                                                   inode: 101, device: 1))
+        try store.addSegment(file: strongest, kind: .chunk, modality: .text, loc: 1,
+                             text: "commonword rareword in the strongest answer")
+        var query = [Float](repeating: 0, count: Vectors.dimension)
+        query[0] = 1
+        let searcher = try Searcher(store: store)
+        #expect(try searcher.search("commonword rareword", queryVector: query).first?.path == "/d/strongest.txt")
+    }
+
+    @Test func unorderedHybridScanKeepsTheStrongerPageAsTheKeywordLocation() throws {
+        let store = try IndexStore(directory: folder.appendingPathComponent("hybrid-pages-\(UUID().uuidString)"))
+        var vector = [Float](repeating: 0, count: Vectors.dimension)
+        vector[0] = 1
+        let file = try store.insert(Candidate(path: "/d/pages.pdf", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                              device: 1))
+        try store.addSegment(file: file, kind: .page, modality: .text, loc: 1, text: "commonword filler",
+                             vector: vector)
+        let stronger = try store.addSegment(file: file, kind: .page, modality: .text, loc: 2,
+                                            text: "commonword rareword in the answer", vector: vector)
+        let searcher = try Searcher(store: store)
+        let hit = try searcher.search("commonword rareword", queryVector: vector, zGate: 100).first
+        #expect(hit?.segmentID == stronger)
+        #expect(hit?.loc == 2)
+    }
+
     @Test func rareKeywordOutranksCommonKeyword() throws {
         let store = try IndexStore(directory: folder.appendingPathComponent("idf-\(UUID().uuidString)"))
         for index in 0..<8 {

@@ -41,6 +41,33 @@ private struct VectorBatchScoringContext: @unchecked Sendable {
 }
 #endif
 
+/// One vector scan running beside independent SQLite keyword work. `@unchecked` is sound here because only the
+/// worker writes the results, the caller reads them after `wait()`, and the matrix/arrays are immutable meanwhile.
+private final class MeaningWork: @unchecked Sendable {
+    let matrix: VectorStorage?
+    let rows: Int
+    let query: [Float]
+    let modality: [Modality]
+    let setsScale: [Bool]
+    let workerLimit: Int
+    var scores: [Float] = []
+    var meaning: [Double] = []
+
+    init(matrix: VectorStorage?, rows: Int, query: [Float], modality: [Modality], setsScale: [Bool], workerLimit: Int) {
+        self.matrix = matrix
+        self.rows = rows
+        self.query = query
+        self.modality = modality
+        self.setsScale = setsScale
+        self.workerLimit = workerLimit
+    }
+
+    func run() {
+        scores = Searcher.score(matrix: matrix, rows: rows, query: query, workerLimit: workerLimit)
+        meaning = Searcher.meaning(scores, modality, setsScale: setsScale)
+    }
+}
+
 /// Hybrid search: meaning (EmbeddingGemma's vectors) + words (FTS5).
 ///
 /// Meaning is the model's cosine similarity, put on one scale per query (`meaning`): every vector is scored anyway, so
@@ -156,7 +183,7 @@ public final class Searcher {
         // generation; the next reload then maps the file instead of copying every SQLite blob again. Writing a large
         // cache whose queued vectors are about to obsolete it would cost more than it saves.
         if rowFile.count == rows, (try? store.vectorGeneration()) == generation,
-           (try? store.vectorQueueCount()) == 0 {
+           (try? store.hasVectorJobs()) == false {
             try? VectorCache.write(to: store, generation: generation, matrix: matrix,
                                    rowSegment: rowSegment, rowFile: rowFile,
                                    rowModality: rowModality, rowSetsScale: rowSetsScale)
@@ -203,7 +230,12 @@ public final class Searcher {
             return cachedKeywordSegments.map
         }
         var map = KeywordSegmentMap()
-        try store.db.query("SELECT id, file, kind FROM segments ORDER BY id") { row in
+        // Only segments present in FTS can ever be returned by the keyword scans. Reading those rows directly keeps
+        // the first broad query fast when most chunks are vector-only.
+        try store.db.query("""
+            SELECT fts.rowid, segments.file, segments.kind FROM fts
+            JOIN segments ON segments.id = fts.rowid ORDER BY fts.rowid
+            """) { row in
             map.ids.append(row.int(0))
             map.files.append(row.int(1))
             map.kinds.append(keywordSegmentKind(row.textCString(2)))
@@ -282,6 +314,18 @@ public final class Searcher {
                        zGate: Double = 2.0, wordWeight: Double? = nil, prefixLast: Bool = false) throws -> [SearchHit] {
         let wordWeight = wordWeight ?? (isCode ? Self.codeWordWeight : Self.wordWeight)
         if queryVector != nil, !vectorsLoaded { try reload() }
+        let (terms, identifier, groups, snippetTerms, paired) = try queryWords(text, prefixLast: prefixLast)
+        let patterns = groups.flatMap { $0 }
+        var meaningResult: (scores: [Float], meaning: [Double])?
+        var meaningWork: (work: MeaningWork, item: DispatchWorkItem)?
+        if !patterns.isEmpty, rowFile.count >= 4096, let query = queryVector, query.count == Vectors.dimension {
+            let work = MeaningWork(matrix: matrix, rows: rowFile.count, query: query,
+                                   modality: rowModality, setsScale: rowSetsScale,
+                                   workerLimit: max(1, ProcessInfo.processInfo.activeProcessorCount - 1))
+            let item = DispatchWorkItem { work.run() }
+            DispatchQueue.global().async(execute: item)
+            meaningWork = (work, item)
+        }
         let filteredKinds = kinds == nil ? nil : try fileKinds()
         let allowed = { (file: Int64) -> Bool in kinds == nil || filteredKinds?[file].map { kinds!.contains($0) } ?? false }
 
@@ -289,35 +333,9 @@ public final class Searcher {
         // screenshot this is also the late fusion of its picture and OCR vectors: calibrated separately by modality,
         // then the better one represents the file.
         var best: [Int64: (z: Double, cosine: Double, row: Int)] = [:]
-        if let query = queryVector, query.count == Vectors.dimension, !rowFile.isEmpty {
-            let scores = score(query)
-            let meaning = Self.meaning(scores, rowModality, setsScale: rowSetsScale)
-            // Rows come in segment order, so a file's vectors are usually contiguous. Carry the current file's best
-            // in locals and touch the dictionary only when the file changes; non-contiguous rows still merge through it.
-            let unfiltered = kinds == nil
-            var currentFile: Int64?
-            var current: (z: Double, cosine: Double, row: Int)?
-            func storeCurrent() {
-                if let currentFile, let current { best[currentFile] = current }
-            }
-            for row in 0..<scores.count {
-                let file = rowFile[row]
-                guard unfiltered || allowed(file) else { continue }
-                if file != currentFile {
-                    storeCurrent()
-                    currentFile = file
-                    current = best[file]
-                }
-                let z = meaning[row]
-                if z > (current?.z ?? -.infinity) { current = (z, Double(scores[row]), row) }
-            }
-            storeCurrent()
-        }
 
         // Words: FTS5 with Porter stemming over file names, folder names, OCR, page and document text. A name from code
         // ("quantize_row_q8_0_ref") is matched as one phrase, as it's written.
-        let (terms, identifier, groups, snippetTerms, paired) = try queryWords(text, prefixLast: prefixLast)
-        let patterns = groups.flatMap { $0 }
         var words: [(file: Int64, segment: Int64, snippet: String?)] = []
         var coverage: [Int64: Double] = [:]   // IDF-weighted share for ranking
         var coverageShare: [Int64: Double] = [:]   // unweighted share for the recall gate, as before IDF weighting
@@ -339,16 +357,31 @@ public final class Searcher {
                 return found
             }
             let initialSegmentMap = try keywordSegments()
-            try store.db.query("""
+            // With a usable meaning vector, bm25 is only a tie-break after coverage and cosine re-ranking. Scanning
+            // the first rows instead of sorting every broad hit is a deliberate approximation; exact/code lookups
+            // stay ordered because keyword rank is their primary signal. Keyword-only searches keep the old ordering.
+            let exactLookup = Self.isLookup(terms) || identifier != nil
+            var rankedInitial = queryVector?.count != Vectors.dimension || exactLookup
+            if !rankedInitial {
+                // While vectors are absent or still queued there is no semantic score that can recover a strong
+                // keyword file crowded out of the first hundred, so those transitional indexes keep bm25 ordering.
+                // Only hybrid queries pay for this existence check; pure keyword and exact lookups never need it.
+                let vectorsComplete = !rowFile.isEmpty && (try? store.hasVectorJobs()) == false
+                rankedInitial = !vectorsComplete
+            }
+            let initialSQL = """
                 SELECT fts.rowid, snippet(fts, 1, '«', '»', '…', 12), fts.original, fts.body,
                        bm25(fts, 3.0, 1.0) FROM fts
-                WHERE fts MATCH ? ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1000
-                """, [.text(patterns.joined(separator: " OR "))]) { row in
+                WHERE fts MATCH ?\(rankedInitial ? " ORDER BY bm25(fts, 3.0, 1.0)" : "") LIMIT 1000
+                """
+            try store.db.query(initialSQL, [.text(patterns.joined(separator: " OR "))]) { row in
                 let segmentID = row.int(0)
                 guard let segment = initialSegmentMap.lookup(segmentID) else { return }
                 let file = segment.file
                 guard allowed(file) else { return }
-                bm25Best[file] = min(bm25Best[file] ?? .infinity, row.double(4))
+                let rowBM25 = row.double(4)
+                let previousBM25 = bm25Best[file] ?? .infinity
+                bm25Best[file] = min(previousBM25, rowBM25)
                 // Files past the first hundred keyword hits never enter `words`, so they can't pass coverage or use
                 // a proximity bonus. Don't scan their whole bodies: broad benchmark queries otherwise read hundreds
                 // of segments that cannot affect the ranking at all.
@@ -361,6 +394,19 @@ public final class Searcher {
                 // Pairs of characters are often in a file's name too, which then ranks first; a question is answered
                 // by the file's text, so a name matched by pairs gives way to the file's best matching text.
                 if let place = seen[file] {
+                    // Unordered scans can meet a weak page of a PDF before its stronger one. Keep the strongest
+                    // scanned segment as the file's keyword location even though rows no longer arrive in rank order.
+                    if rowBM25 < previousBM25 {
+                        let snippet = row.text(2).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(1)
+                        words[place] = (file, segmentID, snippet)
+                        if paired {
+                            if isName {
+                                if try !nameHasWhole(segmentID) { namesOnly.insert(file) } else { namesOnly.remove(file) }
+                            } else {
+                                namesOnly.remove(file)
+                            }
+                        }
+                    }
                     guard paired, !isName, namesOnly.remove(file) != nil else { return }
                     let snippet = row.text(2).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(1)
                     words[place] = (file, segmentID, snippet)
@@ -440,6 +486,38 @@ public final class Searcher {
                     words[index] = (file, best.key, replacement)
                 }
             }
+        }
+
+        if let meaningWork {
+            meaningWork.item.wait()
+            meaningResult = (meaningWork.work.scores, meaningWork.work.meaning)
+        } else if let query = queryVector, query.count == Vectors.dimension, !rowFile.isEmpty {
+            let scores = Self.score(matrix: matrix, rows: rowFile.count, query: query)
+            meaningResult = (scores, Self.meaning(scores, rowModality, setsScale: rowSetsScale))
+        }
+        if let meaningResult {
+            let scores = meaningResult.scores
+            let meaning = meaningResult.meaning
+            // Rows come in segment order, so a file's vectors are usually contiguous. Carry the current file's best
+            // in locals and touch the dictionary only when the file changes; non-contiguous rows still merge through it.
+            let unfiltered = kinds == nil
+            var currentFile: Int64?
+            var current: (z: Double, cosine: Double, row: Int)?
+            func storeCurrent() {
+                if let currentFile, let current { best[currentFile] = current }
+            }
+            for row in 0..<scores.count {
+                let file = rowFile[row]
+                guard unfiltered || allowed(file) else { continue }
+                if file != currentFile {
+                    storeCurrent()
+                    currentFile = file
+                    current = best[file]
+                }
+                let z = meaning[row]
+                if z > (current?.z ?? -.infinity) { current = (z, Double(scores[row]), row) }
+            }
+            storeCurrent()
         }
 
         // A file qualifies by standing out in meaning, or by containing at least half of the query's words.
@@ -738,8 +816,7 @@ public final class Searcher {
 
     /// Cosine similarity of `query` with every stored vector (all are L2-normalized): a matrix-vector product, done a
     /// block of rows at a time, each block turned into float32 first.
-    private func score(_ query: [Float]) -> [Float] {
-        let rows = rowFile.count
+    fileprivate static func score(matrix: VectorStorage?, rows: Int, query: [Float], workerLimit: Int? = nil) -> [Float] {
         var scores = [Float](repeating: 0, count: rows)
         guard let matrix, rows > 0 else { return scores }
         query.withUnsafeBufferPointer { query in
@@ -766,7 +843,7 @@ public final class Searcher {
 
                 // Large scans split cleanly by row: every worker reads its own contiguous slice and writes disjoint
                 // scores. Below a few thousand rows the thread-pool round trip costs more than it saves.
-                let workers = min(8, ProcessInfo.processInfo.activeProcessorCount, max(1, rows / 2048))
+                let workers = min(workerLimit ?? 8, ProcessInfo.processInfo.activeProcessorCount, max(1, rows / 2048))
                 if workers == 1 {
                     scoreRows(0, rows)
                 } else {
@@ -1074,7 +1151,7 @@ public final class Searcher {
         }
         if found == nil, let queryVector, queryVector.count == Vectors.dimension {
             if !vectorsLoaded { try reload() }
-            let scores = score(queryVector)
+            let scores = Self.score(matrix: matrix, rows: rowFile.count, query: queryVector)
             let rows = rowFile.indices.filter { rowFile[$0] == file }.sorted { scores[$0] > scores[$1] }
             for row in rows where try passage(ofSegment: rowSegment[row]) != nil {
                 found = (rowSegment[row], nil)

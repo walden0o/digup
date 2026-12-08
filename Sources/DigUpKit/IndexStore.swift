@@ -890,6 +890,13 @@ public final class IndexStore {
         return count
     }
 
+    public func hasVectorJobs(immediateOnly: Bool = false) throws -> Bool {
+        var found = false
+        try db.query("SELECT 1 FROM vector_queue WHERE ? = 0 OR immediate != 0 LIMIT 1",
+                     [.int(immediateOnly ? 1 : 0)]) { _ in found = true }
+        return found
+    }
+
     public func vectorQueueCount(immediateOnly: Bool = false) throws -> Int {
         var count = 0
         try db.query("SELECT COUNT(*) FROM vector_queue WHERE ? = 0 OR immediate != 0",

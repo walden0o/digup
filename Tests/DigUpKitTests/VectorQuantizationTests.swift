@@ -63,5 +63,29 @@ import Testing
             }
             #expect(abs(scores[row] - expected) < 0.000001)
         }
+
+        var oneQueryScores = [Float](repeating: -2, count: rowCount)
+        rows.withUnsafeBufferPointer { rows in
+            flatQueries.withUnsafeBufferPointer { queries in
+                querySums.withUnsafeBufferPointer { sums in
+                    queryScales.withUnsafeBufferPointer { scales in
+                        oneQueryScores.withUnsafeMutableBufferPointer { scores in
+                            Vectors.scoresMaximum(ofInt8: rows.baseAddress!, count: rowCount,
+                                                  queries: queries.baseAddress!, querySums: sums.baseAddress!,
+                                                  queryScales: scales.baseAddress!, queryCount: 1,
+                                                  into: scores.baseAddress!)
+                        }
+                    }
+                }
+            }
+        }
+        for row in 0..<rowCount {
+            var dot: Int32 = 0
+            for index in 0..<Vectors.dimension {
+                dot += Int32(rows[row * Vectors.quantizedRowBytes + index]) * Int32(quantized[0].values[index])
+            }
+            let expected = Float(dot) * rowScales[row] * queryScales[0]
+            #expect(abs(oneQueryScores[row] - expected) < 0.000001)
+        }
     }
 }

@@ -27,9 +27,21 @@ enum Vectors {
     /// The stable key of one exact text embedding prompt. The version prefix makes a future prompt/template change
     /// unable to reuse vectors embedded for a different input.
     static func promptHash(_ prompt: String) -> String {
+        hash("text-v1", prompt, Data())
+    }
+
+    /// The stable key of one exact non-text embedding input. `detail` carries what the bytes don't say (modality,
+    /// segment kind and token budget), so the same picture embedded under another input contract can't be reused.
+    static func inputHash(kind: String, detail: String, data: Data) -> String {
+        hash("input-v1", kind + "\0" + detail, data)
+    }
+
+    private static func hash(_ version: String, _ text: String, _ data: Data) -> String {
         var sha = SHA256()
-        sha.update(data: Data("text-v1\0".utf8))
-        sha.update(data: Data(prompt.utf8))
+        sha.update(data: Data((version + "\0").utf8))
+        sha.update(data: Data(text.utf8))
+        sha.update(data: Data([0]))
+        sha.update(data: data)
         return sha.finalize().map { String(format: "%02x", $0) }.joined()
     }
 

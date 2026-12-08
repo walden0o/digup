@@ -114,6 +114,42 @@ import Testing
         #expect(row?.modality == "image")
     }
 
+    @Test func duplicateImagesReuseOnePreparedInputVector() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let sample = ImageTests.pictures.appendingPathComponent("ocr-sample.png")
+        for name in ["first-copy.png", "second-copy.png"] {
+            try FileManager.default.copyItem(at: sample, to: files.appendingPathComponent(name))
+        }
+        let store = try store("image-dedupe-index")
+        let embedder = FakeEmbedder()
+        var startups = 0
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: {
+            startups += 1
+            return embedder
+        })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 2)
+        #expect(try indexer.run() == ["done": 2])
+        #expect(try store.vectorQueueCount() == 2)
+
+        #expect(try indexer.finishQueuedVectors() == 2)
+        #expect(embedder.imageCalls == 1)
+        #expect(embedder.embeddedImagePaths.count == 1)
+        #expect(try store.counts().vectors == 2)
+        #expect(startups == 1)
+        indexer.closeWorker()
+
+        // A later identical copy reuses the persisted input hash too: it still starts an unknown external worker
+        // once for the compatibility check, but doesn't ask it to embed the picture again.
+        try FileManager.default.copyItem(at: sample, to: files.appendingPathComponent("third-copy.png"))
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(embedder.imageCalls == 1)
+        #expect(startups == 2)
+        #expect(try store.counts().vectors == 3)
+    }
+
     @Test func aFailedPDFPageImageKeepsItsKeywordText() throws {
         let store = try store("pdf-image-failure-index")
         let file = try store.insert(Candidate(path: "/scan.pdf", kind: .pdf, size: 10, mtime: 1, inode: 1, device: 1))

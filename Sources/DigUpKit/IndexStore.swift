@@ -191,7 +191,7 @@ public final class IndexStore {
                 loc_end REAL,
                 excerpt TEXT,
                 vec BLOB,                 -- 768 × float16, L2-normalized
-                prompt_hash TEXT          -- exact text prompt this vector was embedded for
+                prompt_hash TEXT          -- exact embedding-input hash (text prompt or prepared media bytes)
             );
             CREATE INDEX segments_file ON segments(file);
             CREATE INDEX segments_prompt_hash ON segments(prompt_hash) WHERE prompt_hash IS NOT NULL;
@@ -479,7 +479,7 @@ public final class IndexStore {
             """)
     }
 
-    /// Schema 15 -> 16: remember which exact text prompt produced each vector. Repeated chunks, copied files and
+    /// Schema 15 -> 16: remember which exact embedding input produced each vector. Repeated chunks, copied files and
     /// repeated PDF template pages can then reuse an already embedded vector instead of paying for the model again.
     private func migrateVectorPromptHashes() throws {
         var hasColumn = false
@@ -843,9 +843,9 @@ public final class IndexStore {
         try db.run("DELETE FROM vector_queue WHERE segment = ? AND token = ?", [.int(segment), .text(token)])
     }
 
-    /// One already embedded vector for each exact text prompt hash. Only queued text jobs use these; image and audio
-    /// inputs do not have a stable text prompt hash.
-    func cachedTextVectors(hashes: Set<String>) throws -> [String: [Float]] {
+    /// One already embedded vector for each exact embedding-input hash. Text prompts and prepared image bytes both
+    /// use versioned, namespaced keys in this column, so different input contracts cannot collide.
+    func cachedVectors(hashes: Set<String>) throws -> [String: [Float]] {
         guard !hashes.isEmpty else { return [:] }
         let ordered = Array(hashes)
         let marks = ordered.map { _ in "?" }.joined(separator: ",")

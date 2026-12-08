@@ -7,6 +7,8 @@ final class FakeEmbedder: Embedder {
                           textOnly: false, loadSeconds: nil)
     private(set) var texts = 0
     private(set) var embeddedTexts: [String] = []
+    private(set) var imageCalls = 0
+    private(set) var embeddedImagePaths: [String] = []
     var imageError: String?
 
     static func vector(for text: String) -> [Float] {
@@ -28,7 +30,9 @@ final class FakeEmbedder: Embedder {
     }
 
     func embedImages(_ paths: [String], budget: Int) throws -> [Embedding] {
-        paths.map { Embedding(vector: imageError == nil ? Self.vector(for: $0) : nil, error: imageError) }
+        imageCalls += 1
+        embeddedImagePaths.append(contentsOf: paths)
+        return paths.map { Embedding(vector: imageError == nil ? Self.vector(for: $0) : nil, error: imageError) }
     }
 
     func embedAudio(_ paths: [String]) throws -> [Embedding] {

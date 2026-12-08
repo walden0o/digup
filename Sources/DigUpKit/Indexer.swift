@@ -444,7 +444,7 @@ public final class Indexer {
             let textJobs = jobs.filter { $0.input == .text }
             if !textJobs.isEmpty {
                 let hashes = textJobs.map { Vectors.promptHash($0.prompt) }
-                let cached = try store.cachedTextVectors(hashes: Set(hashes))
+                let cached = try store.cachedVectors(hashes: Set(hashes))
                 var uniqueHashes: [String] = []
                 var prompts: [String: String] = [:]
                 var jobsByHash: [String: [VectorJob]] = [:]
@@ -498,7 +498,8 @@ public final class Indexer {
             if !imageJobs.isEmpty {
                 let started = Date()
                 var startupSeconds = 0.0
-                var embedded: [(VectorJob, [Float])] = []
+                var embedded: [(VectorJob, [Float], String?)] = []
+                var imageCache: [String: [Float]] = [:]
                 let folder = scratch.appendingPathComponent("vectors-\(UUID().uuidString)")
                 defer { try? FileManager.default.removeItem(at: folder) }
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -536,18 +537,36 @@ public final class Indexer {
                         }
                         continue
                     }
+                    let budget = job.kind == .pageImage ? options.pageBudget
+                        : screenshot ? options.screenshotBudget : options.photoBudget
+                    let key = (try? Data(contentsOf: URL(fileURLWithPath: imagePath))).map {
+                        Vectors.inputHash(kind: job.kind.rawValue,
+                                          detail: "\(job.modality.rawValue)|\(budget)", data: $0)
+                    }
+                    if let key {
+                        if imageCache[key] == nil,
+                           let cached = try store.cachedVectors(hashes: [key])[key] {
+                            imageCache[key] = cached
+                        }
+                        if let vector = imageCache[key] {
+                            // An external embedder's source is still unknown until it starts once. The cache can skip
+                            // inference, not the compatibility check that protects every other queued vector.
+                            if embedderSource == nil { startupSeconds += try embeddingWorker().startup }
+                            embedded.append((job, vector, key))
+                            continue
+                        }
+                    }
                     // Model startup is a batch-level failure: don't mistake it for this picture being corrupt,
                     // and don't count its one-off cost as per-vector work.
                     let startedWorker = try embeddingWorker()
                     startupSeconds += startedWorker.startup
                     do {
-                        let budget = job.kind == .pageImage ? options.pageBudget
-                            : screenshot ? options.screenshotBudget : options.photoBudget
                         let embedding = try startedWorker.worker.embedImages([imagePath], budget: budget)
                         guard let vector = embedding.first?.vector else {
                             throw WorkerError.failed(embedding.first?.error ?? "embedded no vector for \(job.path)")
                         }
-                        embedded.append((job, vector))
+                        if let key { imageCache[key] = vector }
+                        embedded.append((job, vector, key))
                     } catch let error as WorkerError {
                         if case .died = error { throw error }
                         if case .failed(let why) = error {
@@ -561,8 +580,9 @@ public final class Indexer {
                 }
                 let seconds = Date().timeIntervalSince(started) - startupSeconds
                 try store.db.transaction {
-                    for (job, vector) in embedded {
-                        try store.applyVector(segment: job.segment, token: job.token, vector: vector, modality: job.modality)
+                    for (job, vector, key) in embedded {
+                        try store.applyVector(segment: job.segment, token: job.token, vector: vector,
+                                              modality: job.modality, promptHash: key)
                     }
                 }
                 measureVectorJobs(embedded.map(\.0), seconds: seconds)

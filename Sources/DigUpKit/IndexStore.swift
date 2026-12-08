@@ -43,7 +43,7 @@ public struct VectorJob: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 15
+    static let schemaVersion: Int64 = 16
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -160,6 +160,7 @@ public final class IndexStore {
             if (1...12).contains(version) { try migrateVectorJobInputs() }
             if (1...13).contains(version) { try migrateVectorGeneration() }
             if (1...14).contains(version) { try migrateSegmentGeneration() }
+            if (1...15).contains(version) { try migrateVectorPromptHashes() }
         }
     }
 
@@ -189,9 +190,11 @@ public final class IndexStore {
                 loc REAL,                 -- PDF page number, or start second for audio/video
                 loc_end REAL,
                 excerpt TEXT,
-                vec BLOB                  -- 768 × float16, L2-normalized
+                vec BLOB,                 -- 768 × float16, L2-normalized
+                prompt_hash TEXT          -- exact text prompt this vector was embedded for
             );
             CREATE INDEX segments_file ON segments(file);
+            CREATE INDEX segments_prompt_hash ON segments(prompt_hash) WHERE prompt_hash IS NOT NULL;
             CREATE TABLE replaced_segments(
                 file INTEGER NOT NULL,
                 segment INTEGER NOT NULL,
@@ -476,6 +479,20 @@ public final class IndexStore {
             """)
     }
 
+    /// Schema 15 -> 16: remember which exact text prompt produced each vector. Repeated chunks, copied files and
+    /// repeated PDF template pages can then reuse an already embedded vector instead of paying for the model again.
+    private func migrateVectorPromptHashes() throws {
+        var hasColumn = false
+        try db.query("PRAGMA table_info(segments)") { row in
+            if row.text(1) == "prompt_hash" { hasColumn = true }
+        }
+        if !hasColumn { try db.execute("ALTER TABLE segments ADD COLUMN prompt_hash TEXT") }
+        try db.execute("""
+            CREATE INDEX IF NOT EXISTS segments_prompt_hash ON segments(prompt_hash) WHERE prompt_hash IS NOT NULL;
+            PRAGMA user_version = 16;
+            """)
+    }
+
     func segmentGeneration() throws -> Int64 {
         try meta("segment_generation").flatMap(Int64.init) ?? 0
     }
@@ -746,12 +763,15 @@ public final class IndexStore {
     /// Adds a segment; `text` goes into keyword search (normalized, see `SearchText`), `vector` into meaning search.
     @discardableResult
     public func addSegment(file: Int64, kind: SegmentKind, modality: Modality, loc: Double? = nil, locEnd: Double? = nil,
-                           excerpt: String? = nil, text: String? = nil, vector: [Float]? = nil) throws -> Int64 {
+                           excerpt: String? = nil, text: String? = nil, vector: [Float]? = nil,
+                           promptHash: String? = nil) throws -> Int64 {
         try db.transaction {   // the segment and its keyword text together
-            try db.run("INSERT INTO segments(file, kind, modality, loc, loc_end, excerpt, vec) VALUES(?, ?, ?, ?, ?, ?, ?)",
-                       [.int(file), .text(kind.rawValue), .text(vector == nil ? Modality.none.rawValue : modality.rawValue),
-                        .optional(loc), .optional(locEnd), .optional(excerpt),
-                        vector.map { .blob(Vectors.half($0)) } ?? .null])
+            try db.run("""
+                INSERT INTO segments(file, kind, modality, loc, loc_end, excerpt, vec, prompt_hash)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                """, [.int(file), .text(kind.rawValue), .text(vector == nil ? Modality.none.rawValue : modality.rawValue),
+                      .optional(loc), .optional(locEnd), .optional(excerpt),
+                      vector.map { .blob(Vectors.half($0)) } ?? .null, promptHash.map(SQLValue.text) ?? .null])
             if let text, !text.isEmpty {
                 try db.run("INSERT INTO fts(rowid, name, body, original) VALUES(?, '', ?, ?)",
                            [.int(db.lastInsertID)] + Self.keywordText(text))
@@ -813,12 +833,32 @@ public final class IndexStore {
     /// Applies one embedded vector and clears its queue row. Call inside one transaction for a batch. If the segment
     /// was reindexed while the model worked, its queue row went away with it; the update then affects nothing and the
     /// vector is correctly dropped.
-    func applyVector(segment: Int64, token: String, vector: [Float], modality: Modality) throws {
+    func applyVector(segment: Int64, token: String, vector: [Float], modality: Modality,
+                     promptHash: String? = nil) throws {
         try db.run("""
-            UPDATE segments SET vec = ?, modality = ?
+            UPDATE segments SET vec = ?, modality = ?, prompt_hash = coalesce(?, prompt_hash)
             WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
-            """, [.blob(Vectors.half(vector)), .text(modality.rawValue), .int(segment), .int(segment), .text(token)])
+            """, [.blob(Vectors.half(vector)), .text(modality.rawValue),
+                  promptHash.map(SQLValue.text) ?? .null, .int(segment), .int(segment), .text(token)])
         try db.run("DELETE FROM vector_queue WHERE segment = ? AND token = ?", [.int(segment), .text(token)])
+    }
+
+    /// One already embedded vector for each exact text prompt hash. Only queued text jobs use these; image and audio
+    /// inputs do not have a stable text prompt hash.
+    func cachedTextVectors(hashes: Set<String>) throws -> [String: [Float]] {
+        guard !hashes.isEmpty else { return [:] }
+        let ordered = Array(hashes)
+        let marks = ordered.map { _ in "?" }.joined(separator: ",")
+        var vectors: [String: [Float]] = [:]
+        try db.query("""
+            SELECT prompt_hash, vec FROM segments
+            WHERE prompt_hash IN (\(marks)) AND vec IS NOT NULL
+            """, ordered.map(SQLValue.text)) { row in
+            guard let hash = row.text(0), vectors[hash] == nil,
+                  let data = row.blob(1), let vector = Vectors.floats(fromHalfData: data) else { return }
+            vectors[hash] = vector
+        }
+        return vectors
     }
 
     /// Whether this exact queued generation is still live. Rowids can be reused by a reindex; the token is what

@@ -443,19 +443,51 @@ public final class Indexer {
             }
             let textJobs = jobs.filter { $0.input == .text }
             if !textJobs.isEmpty {
-                let textWorker = try embeddingWorker().worker
-                let started = Date()
-                let vectors = try textWorker.embedTexts(textJobs.map(\.prompt))
-                let seconds = Date().timeIntervalSince(started)
-                guard vectors.count == textJobs.count else {
-                    throw WorkerError.failed("embedded \(vectors.count) vectors for \(textJobs.count) prompts")
-                }
-                try store.db.transaction {
-                    for (job, vector) in zip(textJobs, vectors) {
-                        try store.applyVector(segment: job.segment, token: job.token, vector: vector, modality: job.modality)
+                let hashes = textJobs.map { Vectors.promptHash($0.prompt) }
+                let cached = try store.cachedTextVectors(hashes: Set(hashes))
+                var uniqueHashes: [String] = []
+                var prompts: [String: String] = [:]
+                var jobsByHash: [String: [VectorJob]] = [:]
+                var cacheHits: [(VectorJob, String, [Float])] = []
+                for (job, hash) in zip(textJobs, hashes) {
+                    if let vector = cached[hash] {
+                        cacheHits.append((job, hash, vector))
+                    } else if jobsByHash[hash] != nil {
+                        jobsByHash[hash]?.append(job)
+                    } else {
+                        uniqueHashes.append(hash)
+                        prompts[hash] = job.prompt
+                        jobsByHash[hash] = [job]
                     }
                 }
-                measureVectorJobs(textJobs, seconds: seconds)
+                // Cache hits cost no model time and are committed before any new embedding work, so a later failure
+                // cannot lose them. Exact duplicate prompts inside this batch are embedded once as well.
+                if !cacheHits.isEmpty {
+                    try store.db.transaction {
+                        for (job, hash, vector) in cacheHits {
+                            try store.applyVector(segment: job.segment, token: job.token, vector: vector,
+                                                  modality: job.modality, promptHash: hash)
+                        }
+                    }
+                }
+                if !uniqueHashes.isEmpty {
+                    let textWorker = try embeddingWorker().worker
+                    let started = Date()
+                    let embedded = try textWorker.embedTexts(uniqueHashes.compactMap { prompts[$0] })
+                    let seconds = Date().timeIntervalSince(started)
+                    guard embedded.count == uniqueHashes.count else {
+                        throw WorkerError.failed("embedded \(embedded.count) vectors for \(uniqueHashes.count) prompts")
+                    }
+                    try store.db.transaction {
+                        for (hash, vector) in zip(uniqueHashes, embedded) {
+                            for job in jobsByHash[hash] ?? [] {
+                                try store.applyVector(segment: job.segment, token: job.token, vector: vector,
+                                                      modality: job.modality, promptHash: hash)
+                            }
+                        }
+                    }
+                    measureVectorJobs(uniqueHashes.compactMap { jobsByHash[$0]?.first }, seconds: seconds)
+                }
             }
             let imageJobs = jobs.filter { $0.input == .image }
             var missingImages = 0
@@ -1040,8 +1072,10 @@ public final class Indexer {
                 }
                 let ocr = ocrText(at: position)
                 if !ocr.isEmpty {
+                    let vector = ocrVector[position]
                     let segment = try store.addSegment(file: file.id, kind: .ocr, modality: .ocr, excerpt: excerpt(ocr),
-                                                       text: ocr, vector: ocrVector[position])
+                                                       text: ocr, vector: vector,
+                                                       promptHash: vector == nil ? nil : Vectors.promptHash(ocrPrompt(at: position)))
                     if defersVectors, semanticOCRPositions.contains(position) {
                         try store.queueVector(segment: segment, file: file.id, modality: .ocr,
                                               prompt: ocrPrompt(at: position), immediate: immediate)
@@ -1090,18 +1124,23 @@ public final class Indexer {
         try store.db.transaction {
             // Meaning only: the garbled words are never shown or matched against what you type.
             for (offset, page) in garbledPages.enumerated() {
+                let vector: [Float]? = defersVectors ? nil : garbledVectors[offset]
                 let segment = try store.addSegment(file: file.id, kind: .page, modality: .text,
-                                                   loc: Double(page.number),
-                                                   vector: defersVectors ? nil : garbledVectors[offset])
+                                                   loc: Double(page.number), vector: vector,
+                                                   promptHash: vector == nil || page.garbled == nil ? nil : Vectors.promptHash(
+                                                    Prompts.document(title: title, text: String(page.garbled!.prefix(4000)))))
                 if defersVectors, let garbled = page.garbled {
                     try store.queueVector(segment: segment, file: file.id, modality: .text,
                                           prompt: Prompts.document(title: title, text: String(garbled.prefix(4000))), immediate: immediate)
                 }
             }
             for page in textPages {
+                let vector = textVectors[page.number]
                 let segment = try store.addSegment(file: file.id, kind: .page, modality: .text, loc: Double(page.number),
                                                    excerpt: excerpt(page.text), text: page.text,
-                                                   vector: textVectors[page.number])
+                                                   vector: vector,
+                                                   promptHash: vector == nil ? nil : Vectors.promptHash(
+                                                    Prompts.document(title: title, text: String(page.text.prefix(4000)))))
                 if defersVectors, wordPageNumbers.contains(page.number) {
                     try store.queueVector(segment: segment, file: file.id, modality: .text,
                                           prompt: Prompts.document(title: title, text: String(page.text.prefix(4000))), immediate: immediate)
@@ -1160,9 +1199,12 @@ public final class Indexer {
         let unread = read.upperBound < end
         try store.db.transaction {
             for (offset, chunk) in chunks.enumerated() {
+                let segmentVector = vector[offset]
                 let segment = try store.addSegment(file: file.id, kind: .chunk, modality: .text,
                                                    loc: Double(read.lowerBound + offset + 1), excerpt: excerpt(chunk),
-                                                   text: chunk, vector: vector[offset])
+                                                   text: chunk, vector: segmentVector,
+                                                   promptHash: segmentVector == nil ? nil : Vectors.promptHash(
+                                                    Prompts.document(title: contexts[offset], text: chunk)))
                 if defersVectors, wordedSet.contains(offset) {
                     try store.queueVector(segment: segment, file: file.id, modality: .text,
                                           prompt: Prompts.document(title: contexts[offset], text: chunk), immediate: immediate)
@@ -1197,10 +1239,13 @@ public final class Indexer {
         let wordedSet = Set(worded)
         try store.db.transaction {
             for (offset, piece) in code.pieces.enumerated() {
+                let segmentVector = vector[offset]
                 let segment = try store.addSegment(file: file.id, kind: code.cells == nil ? .lines : .cells,
                                                    modality: .text, loc: Double(piece.first), locEnd: Double(piece.last),
                                                    excerpt: CodeExtractor.summary(piece.text), text: piece.text,
-                                                   vector: vector[offset])
+                                                   vector: segmentVector,
+                                                   promptHash: segmentVector == nil ? nil : Vectors.promptHash(
+                                                    Prompts.document(title: code.title, text: piece.text)))
                 if defersVectors, wordedSet.contains(offset) {
                     try store.queueVector(segment: segment, file: file.id, modality: .text,
                                           prompt: Prompts.document(title: code.title, text: piece.text), immediate: immediate)

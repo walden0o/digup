@@ -500,6 +500,33 @@ import Testing
         #expect(imageRows == 0)
     }
 
+    @Test func duplicateTextPromptsReuseOneVector() throws {
+        let store = try store("dedup-index")
+        let file = try store.insert(Candidate(path: "/copy.txt", kind: .doc, size: 10, mtime: 1, inode: 1, device: 1))
+        try store.finish(file, state: "done")
+        let prompt = Prompts.document(title: "copy.txt", text: "Repeated harbor ledger notes with quokkacopy.")
+        var segments: [Int64] = []
+        for index in 0..<3 {
+            let segment = try store.addSegment(file: file, kind: .chunk, modality: .text, loc: Double(index),
+                                               text: "Repeated harbor ledger notes with quokkacopy.")
+            segments.append(segment)
+        }
+        for segment in segments.prefix(2) {
+            try store.queueVector(segment: segment, file: file, modality: .text, prompt: prompt, immediate: false)
+        }
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+
+        #expect(try indexer.finishQueuedVectors() == 2)
+        #expect(embedder.embeddedTexts == [prompt])
+        #expect(try store.counts().vectors == 2)
+
+        try store.queueVector(segment: segments[2], file: file, modality: .text, prompt: prompt, immediate: false)
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(embedder.embeddedTexts == [prompt])   // the persistent hash reuse: no second model call
+        #expect(try store.counts().vectors == 3)
+    }
+
     @Test func schemaTwelveTextJobsKeepTheirMeaning() throws {
         let directory = folder.appendingPathComponent("migration-twelve-index")
         var store: IndexStore? = try IndexStore(directory: directory)

@@ -1,3 +1,6 @@
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 import Foundation
 #if os(Windows)
 import WinSDK
@@ -19,6 +22,29 @@ enum Vectors {
     static func half(_ vector: [Float]) -> Data {
         let halves = vector.map { Float16($0) }
         return halves.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
+
+    /// The stable key of one exact text embedding prompt. The version prefix makes a future prompt/template change
+    /// unable to reuse vectors embedded for a different input.
+    static func promptHash(_ prompt: String) -> String {
+        var sha = SHA256()
+        sha.update(data: Data("text-v1\0".utf8))
+        sha.update(data: Data(prompt.utf8))
+        return sha.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Decodes one stored float16 vector back to float32. The conversion cost is tiny beside a model forward pass,
+    /// and the result is bit-for-bit what the original row would have searched with.
+    static func floats(fromHalfData data: Data) -> [Float]? {
+        guard data.count == dimension * MemoryLayout<Float16>.stride else { return nil }
+        let halves = UnsafeMutablePointer<Float16>.allocate(capacity: dimension)
+        defer { halves.deallocate() }
+        data.copyBytes(to: UnsafeMutableRawBufferPointer(start: halves, count: data.count))
+        var result = [Float](repeating: 0, count: dimension)
+        result.withUnsafeMutableBufferPointer { destination in
+            floats(fromHalf: halves, count: dimension, to: destination.baseAddress!)
+        }
+        return result
     }
 }
 

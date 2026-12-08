@@ -657,20 +657,20 @@ public final class Searcher {
         guard !sources.isEmpty else { return [] }
         // The file's vectors are all L2-normalized, and k-means keeps its centroids normalized: cosine is dot.
         var scores = [Float](repeating: -.infinity, count: rowFile.count)
-        var flatSources: [Float] = []
-        flatSources.reserveCapacity(sources.count * Vectors.dimension)
-        for source in sources {
-            var query = [Float](repeating: 0, count: Vectors.dimension)
-            query.withUnsafeMutableBufferPointer { target in
-                Vectors.floats(fromHalf: matrix.halves + source * Vectors.dimension, count: Vectors.dimension,
-                               to: target.baseAddress!)
-            }
-            flatSources.append(contentsOf: query)
-        }
         let representatives: [Float]
         if let cached = similarRepresentatives[file] {
             representatives = cached
         } else {
+            var flatSources: [Float] = []
+            flatSources.reserveCapacity(sources.count * Vectors.dimension)
+            for source in sources {
+                var query = [Float](repeating: 0, count: Vectors.dimension)
+                query.withUnsafeMutableBufferPointer { target in
+                    Vectors.floats(fromHalf: matrix.halves + source * Vectors.dimension, count: Vectors.dimension,
+                                   to: target.baseAddress!)
+                }
+                flatSources.append(contentsOf: query)
+            }
             representatives = Self.documentCentroids(flatSources, vectorCount: sources.count)
             if similarRepresentatives.count >= 32 { similarRepresentatives.removeAll() }
             similarRepresentatives[file] = representatives
@@ -681,10 +681,25 @@ public final class Searcher {
         let scale = zip(rowSetsScale, rowFile).map { $0 && $1 != file }
         let meaning = Self.meaning(scores, rowModality, setsScale: scale)
         var best: [Int64: (z: Double, cosine: Double, row: Int)] = [:]
-        for row in 0..<scores.count where rowFile[row] != file {
-            let z = meaning[row]
-            if z > (best[rowFile[row]]?.z ?? -.infinity) { best[rowFile[row]] = (z, Double(scores[row]), row) }
+        // Rows are usually contiguous per file. Carry that file's best in locals and touch the dictionary only at
+        // file boundaries; non-contiguous rows still merge through the dictionary exactly as before.
+        var currentFile: Int64?
+        var current: (z: Double, cosine: Double, row: Int)?
+        func storeCurrent() {
+            if let currentFile, let current { best[currentFile] = current }
         }
+        for row in 0..<scores.count {
+            let candidate = rowFile[row]
+            guard candidate != file else { continue }
+            if candidate != currentFile {
+                storeCurrent()
+                currentFile = candidate
+                current = best[candidate]
+            }
+            let z = meaning[row]
+            if z > (current?.z ?? -.infinity) { current = (z, Double(scores[row]), row) }
+        }
+        storeCurrent()
         // The z gate of search, scaled by the index the same way: in a small index nothing can stand out as far.
         let zBound = (Double(rowFile.count - sources.count) - 1) / Double(max(rowFile.count - sources.count, 1)).squareRoot()
         let gate = min(zGate, 0.8 * max(zBound, 0))

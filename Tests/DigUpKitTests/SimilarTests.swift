@@ -65,6 +65,27 @@ import Testing
         #expect((first.cosine ?? 0) > (hits.first { $0.path == "/d/decoy.txt" }?.cosine ?? -1))
     }
 
+    @Test func similarMergesAFilesBestWhenItsVectorRowsAreNotContiguous() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpSimilarMergeTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try IndexStore(directory: folder)
+        func file(_ path: String, _ inode: UInt64) throws -> Int64 {
+            try store.insert(Candidate(path: path, kind: .doc, size: 1, mtime: 1, inode: inode, device: 1))
+        }
+        let source = try file("/d/source.txt", 1)
+        try store.addSegment(file: source, kind: .chunk, modality: .text, vector: unit(0))
+        let target = try file("/d/target.txt", 2)
+        try store.addSegment(file: target, kind: .chunk, modality: .text, vector: mixture([(0, 0.2), (1, 0.8)]))
+        let middle = try file("/d/middle.txt", 3)
+        try store.addSegment(file: middle, kind: .chunk, modality: .text, vector: unit(2))
+        // The strongest target row is behind another file's row: the reduction must merge it with the earlier weak row.
+        try store.addSegment(file: target, kind: .chunk, modality: .text, vector: unit(0))
+
+        let searcher = try Searcher(store: store)
+        let hit = try #require(searcher.similar(toFile: source, zGate: 0).first { $0.path == "/d/target.txt" })
+        #expect(abs((hit.cosine ?? 0) - 1) < 0.002)   // float16 rounding only
+    }
+
     @Test func searchMergesAFilesBestWhenItsVectorRowsAreNotContiguous() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorMergeTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -529,7 +529,7 @@ import Testing
         #expect(job.prompt == "harbor notes")
         var version: Int64 = 0
         try migrated.db.query("PRAGMA user_version") { version = $0.int(0) }
-        #expect(version == 13)
+        #expect(version == IndexStore.schemaVersion)
     }
 
     @Test func schemaElevenGainsTheVectorQueueWithoutReindexing() throws {
@@ -543,7 +543,7 @@ import Testing
         let migrated = try IndexStore(directory: directory)
         var version: Int64 = 0
         try migrated.db.query("PRAGMA user_version") { version = $0.int(0) }
-        #expect(version == 13)
+        #expect(version == IndexStore.schemaVersion)
         #expect(try migrated.vectorQueueCount() == 0)
         var state: String?
         try migrated.db.query("SELECT state FROM files WHERE id = ?", [.int(file)]) { state = $0.text(0) }

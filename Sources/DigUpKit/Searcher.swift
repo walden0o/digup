@@ -54,7 +54,7 @@ public final class Searcher {
     var rowModality: [Modality] = []
     /// False for the vectors the later pass adds (`Indexer.finishLongFiles`): scored, but they don't set the scale.
     private var rowSetsScale: [Bool] = []
-    private var fileKind: [Int64: FileKind] = [:]
+    private var fileKind: [Int64: FileKind]?
     public private(set) var vectorSource: String?
     /// False after `releaseVectors()` (or `loadVectors: false`): keyword search still works, and the next search with
     /// a query vector loads them again.
@@ -76,6 +76,16 @@ public final class Searcher {
     public func reload() throws {
         releaseVectors()
         try reloadFiles()
+        let generation = try store.vectorGeneration()
+        if let cached = VectorCache.load(from: store, generation: generation) {
+            matrix = cached.matrix
+            rowSegment = cached.rowSegment
+            rowFile = cached.rowFile
+            rowModality = cached.rowModality
+            rowSetsScale = cached.rowSetsScale
+            vectorsLoaded = true
+            return
+        }
         var rows = 0
         try store.db.query("SELECT COUNT(*) FROM segments WHERE vec IS NOT NULL") { rows = Int($0.int(0)) }
         guard let matrix = VectorStorage(rows: rows) else {
@@ -103,6 +113,15 @@ public final class Searcher {
         }
         self.matrix = matrix
         vectorsLoaded = true
+        // Indexing may have committed vectors while this scan ran. Only snapshot an unchanged, fully embedded
+        // generation; the next reload then maps the file instead of copying every SQLite blob again. Writing a large
+        // cache whose queued vectors are about to obsolete it would cost more than it saves.
+        if rowFile.count == rows, (try? store.vectorGeneration()) == generation,
+           (try? store.vectorQueueCount()) == 0 {
+            try? VectorCache.write(to: store, generation: generation, matrix: matrix,
+                                   rowSegment: rowSegment, rowFile: rowFile,
+                                   rowModality: rowModality, rowSetsScale: rowSetsScale)
+        }
     }
 
     /// Frees the vectors' memory; keyword search keeps working.
@@ -116,11 +135,20 @@ public final class Searcher {
     }
 
     private func reloadFiles() throws {
-        fileKind.removeAll(keepingCapacity: true)
-        try store.db.query("SELECT id, kind FROM files") { row in
-            fileKind[row.int(0)] = FileKind(rawValue: row.text(1) ?? "")
-        }
+        fileKind = nil
         vectorSource = try store.meta("vector_source")
+    }
+
+    /// File kinds are needed only once a search filters or scores by kind. Loading them lazily keeps a large library's
+    /// vector-cache reload in the millisecond range instead of walking every file row before the first keystroke.
+    private func fileKinds() throws -> [Int64: FileKind] {
+        if let fileKind { return fileKind }
+        var kinds: [Int64: FileKind] = [:]
+        try store.db.query("SELECT id, kind FROM files") { row in
+            kinds[row.int(0)] = FileKind(rawValue: row.text(1) ?? "")
+        }
+        fileKind = kinds
+        return kinds
     }
 
     private struct FileDetails {
@@ -180,8 +208,8 @@ public final class Searcher {
                        zGate: Double = 2.0, wordWeight: Double? = nil, prefixLast: Bool = false) throws -> [SearchHit] {
         let wordWeight = wordWeight ?? (isCode ? Self.codeWordWeight : Self.wordWeight)
         if queryVector != nil, !vectorsLoaded { try reload() }
-        let fileKind = self.fileKind
-        let allowed = { (file: Int64) -> Bool in kinds == nil || fileKind[file].map { kinds!.contains($0) } ?? false }
+        let filteredKinds = kinds == nil ? nil : try fileKinds()
+        let allowed = { (file: Int64) -> Bool in kinds == nil || filteredKinds?[file].map { kinds!.contains($0) } ?? false }
 
         // Meaning: score every vector on this query's scale (`meaning`), keep each file's best segment. For a
         // screenshot this is also the late fusion of its picture and OCR vectors: calibrated separately by modality,
@@ -359,7 +387,7 @@ public final class Searcher {
             var score = meaningWeight * max(best[file]?.z ?? 0, 0) + wordsWeight * pow(coverage[file] ?? 0, 1.5)
             score += wordsWeight * 0.025 * (bm25Normalized[file] ?? 0)
             if let closeness = proximity[file] { score += wordsWeight * 0.3 * closeness * (coverage[file] ?? 0) }
-            if let kind = fileKind[file], hinted.contains(kind) { score += 1 }
+            if !hinted.isEmpty, let kind = try fileKinds()[file], hinted.contains(kind) { score += 1 }
             scored[file] = score
         }
 

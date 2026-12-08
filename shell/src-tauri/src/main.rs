@@ -50,6 +50,73 @@ const FIELD_HEIGHT: f64 = 56.0;
 /// The window's label.
 const WINDOW: &str = "main";
 
+fn vector_cache_base(base: &str) -> bool {
+    let mut parts = base.split('.');
+    let (Some(head), Some("v2"), Some(extension), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if extension != "meta" && extension != "f16" {
+        return false;
+    }
+    let Some((id, generation)) = head.split_once("-g") else {
+        return false;
+    };
+    id.len() == 32
+        && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && !generation.is_empty()
+        && generation.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn vector_cache_temporary_suffix(suffix: &str) -> bool {
+    let Some((pid, uuid)) = suffix.split_once('-') else {
+        return false;
+    };
+    let bytes = uuid.as_bytes();
+    !pid.is_empty()
+        && pid.bytes().all(|byte| byte.is_ascii_digit())
+        && bytes.len() == 36
+        && bytes.iter().enumerate().all(|(offset, byte)| {
+            if [8, 13, 18, 23].contains(&offset) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+/// Exactly the vector-cache names DigUp writes beside `stem`.sqlite. Cleanup and deletion must not treat a user's
+/// lookalike file (or a directory) as a derived cache file.
+fn vector_cache_file(stem: &str, name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(&format!("{stem}.vectors-")) else {
+        return false;
+    };
+    if let Some((base, suffix)) = rest.split_once(".tmp-") {
+        vector_cache_base(base) && vector_cache_temporary_suffix(suffix)
+    } else {
+        vector_cache_base(rest)
+    }
+}
+
+fn vector_cache_files(index: &Path, stem: &str) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(index) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            (path.is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| vector_cache_file(stem, name)))
+            .then_some(path)
+        })
+        .collect()
+}
+
 /// What the commands and events share.
 struct Shell {
     options: Options,
@@ -271,10 +338,12 @@ impl Shell {
         let Some(index) = self.options.index_folder() else {
             return Vec::new();
         };
-        ["", "-wal", "-shm"]
+        let mut files: Vec<PathBuf> = ["", "-wal", "-shm"]
             .iter()
             .map(|end| index.join(format!("code.sqlite{end}")))
-            .collect()
+            .collect();
+        files.extend(vector_cache_files(&index, "code"));
+        files
     }
 
     fn model_ready(&self) -> bool {
@@ -1683,16 +1752,22 @@ fn settings_info(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Value {
     })
 }
 
-/// Where the model and the index are, and how big the index is on disk (its database and write-ahead log).
+/// Where the model and the index are, and how big the index is on disk (database, write-ahead log and vector cache).
 fn storage(shell: &Shell) -> Value {
     let index = shell.options.index_folder();
-    let size = |name: &str| -> u64 {
+    let size = |name: &str, stem: &str| -> u64 {
         let Some(index) = &index else { return 0 };
-        ["", "-wal", "-shm"]
+        let database: u64 = ["", "-wal", "-shm"]
             .iter()
             .filter_map(|end| std::fs::metadata(index.join(format!("{name}{end}"))).ok())
             .map(|file| file.len())
-            .sum()
+            .sum();
+        let cache: u64 = vector_cache_files(index, stem)
+            .iter()
+            .filter_map(|file| std::fs::metadata(file).ok())
+            .map(|file| file.len())
+            .sum();
+        database + cache
     };
     let models = shell.options.models.clone().or_else(|| {
         if cfg!(windows) {
@@ -1710,8 +1785,8 @@ fn storage(shell: &Shell) -> Value {
     });
     json!({
         "index": index.as_ref().map(|folder| folder.display().to_string()),
-        "indexBytes": size("index.sqlite"),
-        "codeBytes": size("code.sqlite"),
+        "indexBytes": size("index.sqlite", "index"),
+        "codeBytes": size("code.sqlite", "code"),
         "models": models.map(|folder| folder.display().to_string()),
     })
 }
@@ -2696,6 +2771,23 @@ fn reload(app: &AppHandle, now: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vector_cache_names_are_exact() {
+        let base = "code.vectors-0123456789abcdef0123456789abcdef-g12.v2.meta";
+        assert!(super::vector_cache_file("code", base));
+        assert!(super::vector_cache_file(
+            "code",
+            "code.vectors-0123456789abcdef0123456789abcdef-g12.v2.f16.tmp-123-01234567-89ab-cdef-0123-456789abcdef"
+        ));
+        assert!(!super::vector_cache_file("code", "code.vectors-notes.meta"));
+        assert!(!super::vector_cache_file("code", "code.vectors-0123456789abcdef0123456789abcdef-g12.v2.meta.extra"));
+        assert!(!super::vector_cache_file("code", "index.vectors-0123456789abcdef0123456789abcdef-g12.v2.meta"));
+        assert!(!super::vector_cache_file(
+            "code",
+            "code.vectors-0123456789abcdef0123456789abcdef-g12.v2.meta.tmp-abc-01234567-89ab-cdef-0123-456789abcdef"
+        ));
+    }
+
     #[test]
     fn login_entry_exec_is_replaced() {
         let entry = "[Desktop Entry]\nType=Application\nExec=/home/me/.local/opt/digup/usr/bin/digup-shell --at-login\nName=捞起\n";

@@ -114,6 +114,13 @@ import Testing
         #expect(row?.modality == "image")
     }
 
+    @Test func textPromptHashesKeepTheirOriginalFormat() {
+        // Schema 16 already persisted keys made as SHA256("text-v1\0" + prompt); changing that spelling would
+        // throw away every text vector cached before image-input hashes existed.
+        #expect(Vectors.promptHash("title: note | text: hello")
+                == "302f179f53c5549467318f502297b92ad583cdbe3ecaf68e2f82286c9f247ab4")
+    }
+
     @Test func duplicateImagesReuseOnePreparedInputVector() throws {
         try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
         let sample = ImageTests.pictures.appendingPathComponent("ocr-sample.png")

@@ -40,8 +40,12 @@ enum Vectors {
         var sha = SHA256()
         sha.update(data: Data((version + "\0").utf8))
         sha.update(data: Data(text.utf8))
-        sha.update(data: Data([0]))
-        sha.update(data: data)
+        // A text prompt's historical key ended at its text. Keep that exact digest so schema-16 rows written
+        // before media inputs joined the cache still hit; only byte-bearing inputs need the separator.
+        if !data.isEmpty {
+            sha.update(data: Data([0]))
+            sha.update(data: data)
+        }
         return sha.finalize().map { String(format: "%02x", $0) }.joined()
     }
 

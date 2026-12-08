@@ -243,6 +243,98 @@ import Testing
         #expect(abs((hits.first?.cosine ?? 0) - 1) < 0.002)
     }
 
+    @Test func vectorStoreWritesTheExpectedSQ8Row() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorSQ8-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try makeStore(in: folder)
+        let file = try file(store, "/d/a.txt", 1)
+        var vector = [Float](repeating: 0, count: Vectors.dimension)
+        for index in vector.indices { vector[index] = Float(sin(Double(index) * 0.173) * 0.02) }
+        try store.addSegment(file: file, kind: .chunk, modality: .text, vector: vector)
+
+        let contents = try #require(VectorFileStore.load(from: store, generation: 1))
+        let quantized = try #require(contents.quantized)
+        vector = vector.map { Float(Float16($0)) }   // the persistent input is the float16 row, not the original float32
+        let peak = vector.map { abs($0) }.max() ?? 0
+        let scale = peak / 127
+        for index in vector.indices {
+            let expected = Int8(max(-127, min(127, (vector[index] / scale).rounded())))
+            #expect(quantized.raw.load(fromByteOffset: index, as: Int8.self) == expected)
+        }
+        var bits: UInt32 = 0
+        for byte in 0..<4 {
+            bits |= UInt32(quantized.raw.load(fromByteOffset: Vectors.dimension + byte, as: UInt8.self)) << UInt32(byte * 8)
+        }
+        #expect(Float(bitPattern: bits) == scale)
+    }
+
+    @Test func aTruncatedSQ8FileFallsBackAndIsRebuilt() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorSQ8Repair-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try makeStore(in: folder)
+        let file = try file(store, "/d/a.txt", 1)
+        try store.addSegment(file: file, kind: .chunk, modality: .text, vector: unit(0))
+        _ = try Searcher(store: store)
+        let quantizedName = try #require(try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .first { $0.hasPrefix("index.vstore-") && $0.hasSuffix(".i8") })
+        try FileHandle(forWritingTo: folder.appendingPathComponent(quantizedName)).truncate(atOffset: 10)
+
+        let generation = try store.vectorGeneration()
+        let fallback = try #require(VectorFileStore.load(from: store, generation: generation))
+        #expect(fallback.quantized == nil)
+        #expect(fallback.rowSegment.count == 1)
+        let repaired = try Searcher(store: store)
+        #expect(repaired.vectorCount == 1)
+        #expect(try store.meta("vector_store_epoch") == "1")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).contains {
+            $0.hasPrefix("index.vstore-") && $0.contains("-e1.") && $0.hasSuffix(".i8")
+        })
+    }
+
+    @Test func anSQ8LessEpochStillAppendsExactRows() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorSQ8Missing-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try makeStore(in: folder)
+        let file = try file(store, "/d/a.txt", 1)
+        try store.addSegment(file: file, kind: .chunk, modality: .text, vector: unit(0))
+        _ = try Searcher(store: store)
+        let quantizedName = try #require(try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .first { $0.hasPrefix("index.vstore-") && $0.hasSuffix(".i8") })
+        store.vectorStoreAppender = nil
+        try FileManager.default.removeItem(at: folder.appendingPathComponent(quantizedName))
+
+        try store.addSegment(file: file, kind: .chunk, modality: .text, vector: unit(1))
+        let generation = try store.vectorGeneration()
+        #expect(generation == 2)
+        let exact = try #require(VectorFileStore.load(from: store, generation: generation))
+        #expect(exact.rowSegment.count == 2)
+        #expect(exact.quantized == nil)
+    }
+
+    @Test func aRolledBackSQ8RowIsOverwrittenByItsReplacement() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorSQ8Rollback-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try makeStore(in: folder)
+        let firstFile = try file(store, "/d/first.txt", 1)
+        let secondFile = try file(store, "/d/second.txt", 2)
+        try store.db.transaction {
+            try store.addSegment(file: firstFile, kind: .chunk, modality: .text, vector: unit(0))
+            do {
+                try store.db.transaction {
+                    try store.addSegment(file: secondFile, kind: .chunk, modality: .text, vector: unit(1))
+                    throw Database.Failure(message: "roll back the second vector")
+                }
+            } catch {}
+            try store.addSegment(file: secondFile, kind: .chunk, modality: .text, vector: unit(2))
+        }
+
+        let contents = try #require(VectorFileStore.load(from: store, generation: 2))
+        let quantized = try #require(contents.quantized)
+        let secondRow = quantized.raw + Vectors.quantizedRowBytes
+        #expect(secondRow.load(fromByteOffset: 1, as: Int8.self) == 0)
+        #expect(secondRow.load(fromByteOffset: 2, as: Int8.self) == 127)
+    }
+
     @Test func aVersionTwoCacheIsConvertedAndRemoved() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorV2Bridge-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }

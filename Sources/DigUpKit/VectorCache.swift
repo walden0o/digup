@@ -273,51 +273,81 @@ final class VectorStoreAppender {
     private let baseRows: Int
     #if os(Windows)
     private let matrix: FileHandle
+    private let quantized: FileHandle?
     private let meta: FileHandle
     #else
     private let matrixFD: Int32
+    private let quantizedFD: Int32?
     private let metaFD: Int32
     #endif
-    private let paths: (meta: URL, matrix: URL)
+    private let paths: (meta: URL, matrix: URL, quantized: URL)
     private let rowBytes: Int
+    private let quantizedRowBytes: Int
     private let recordBytes: Int
     private let headerBytes: Int
+    private var writesQuantized: Bool
     private var matrixPending = Data()
+    private var quantizedPending = Data()
     private var metaPending = Data()
     private var pendingRows = 0
     private var matrixStart: UInt64 = 0
+    private var quantizedStart: UInt64 = 0
     private var metaStart: UInt64 = 0
     private var pendingStartRow = 0
     private var validRows: Int
     private var broken = false
     private var closed = false
 
-    init?(epoch: Int64, paths: (meta: URL, matrix: URL), baseGeneration: Int64, baseRows: Int,
+    init?(epoch: Int64, paths: (meta: URL, matrix: URL, quantized: URL), baseGeneration: Int64, baseRows: Int,
           rowBytes: Int, recordBytes: Int, headerBytes: Int) {
         self.epoch = epoch
         self.baseGeneration = baseGeneration
         self.baseRows = baseRows
         self.paths = paths
         self.rowBytes = rowBytes
+        quantizedRowBytes = Vectors.quantizedRowBytes
         self.recordBytes = recordBytes
         self.headerBytes = headerBytes
         guard let matrixBytes = VectorFileStore.size(of: paths.matrix),
               let metaBytes = VectorFileStore.size(of: paths.meta), metaBytes >= Int64(headerBytes) else { return nil }
-        validRows = min(Int(matrixBytes / Int64(rowBytes)), Int((metaBytes - Int64(headerBytes)) / Int64(recordBytes)))
+        // SQ8 is an optional derived acceleration. An epoch written before it existed can keep accepting exact
+        // fp16 rows; the next idle compaction adds the quantized matrix instead of invalidating the store.
+        validRows = min(Int(matrixBytes / Int64(rowBytes)),
+                        Int((metaBytes - Int64(headerBytes)) / Int64(recordBytes)))
+        if let quantizedBytes = VectorFileStore.size(of: paths.quantized) {
+            writesQuantized = Int(quantizedBytes / Int64(quantizedRowBytes)) >= validRows
+        } else {
+            writesQuantized = false
+        }
         guard validRows >= baseRows else { return nil }
         matrixPending.reserveCapacity(64 * rowBytes)
+        quantizedPending.reserveCapacity(64 * quantizedRowBytes)
         metaPending.reserveCapacity(64 * recordBytes)
         #if os(Windows)
         guard let matrix = try? FileHandle(forWritingTo: paths.matrix),
               let meta = try? FileHandle(forWritingTo: paths.meta) else { return nil }
+        let quantized = writesQuantized ? try? FileHandle(forWritingTo: paths.quantized) : nil
+        if writesQuantized, quantized == nil { return nil }
         self.matrix = matrix
+        self.quantized = quantized
         self.meta = meta
         #else
         matrixFD = open(paths.matrix.path, O_WRONLY)
         guard matrixFD >= 0 else { return nil }
+        if !writesQuantized {
+            quantizedFD = nil
+        } else {
+            let fd = open(paths.quantized.path, O_WRONLY)
+            guard fd >= 0 else {
+                Self.closeFD(matrixFD)
+                return nil
+            }
+            quantizedFD = fd
+        }
         metaFD = open(paths.meta.path, O_WRONLY)
         guard metaFD >= 0 else {
             Self.closeFD(matrixFD)
+            if let quantizedFD { Self.closeFD(quantizedFD) }
             return nil
         }
         #endif
@@ -368,26 +398,45 @@ final class VectorStoreAppender {
                   Int(matrixBytes / Int64(rowBytes)) >= row,
                   Int((metaBytes - Int64(headerBytes)) / Int64(recordBytes)) >= row
             else { return false }
+            if writesQuantized {
+                if let quantizedBytes = VectorFileStore.size(of: paths.quantized) {
+                    if Int(quantizedBytes / Int64(quantizedRowBytes)) < row { writesQuantized = false }
+                } else {
+                    writesQuantized = false
+                }
+            }
             validRows = row
         } else if row < validRows {
             let end = pendingStartRow + pendingRows
             if row >= pendingStartRow, row < end {
                 let keep = row - pendingStartRow
                 matrixPending.removeSubrange((keep * rowBytes)..<matrixPending.count)
+                quantizedPending.removeSubrange((keep * quantizedRowBytes)..<quantizedPending.count)
                 metaPending.removeSubrange((keep * recordBytes)..<metaPending.count)
                 pendingRows = keep
             } else {
                 // The suffix is already in the file. Rewrite this row directly; rolled-back rows after it are ignored
                 // by readers and will be overwritten if their generations are produced again.
                 guard flush() else { return false }
+                var quantizedRow: Data?
+                if writesQuantized {
+                    var rowBytes = Data(count: quantizedRowBytes)
+                    rowBytes.withUnsafeMutableBytes { buffer in
+                        Vectors.packQuantizedHalfVectorData(matrixRow, into: buffer.baseAddress!)
+                    }
+                    quantizedRow = rowBytes
+                }
                 do {
                     let matrixOffset = UInt64(row * rowBytes)
+                    let quantizedOffset = UInt64(row * quantizedRowBytes)
                     let metaOffset = UInt64(headerBytes + row * recordBytes)
                     #if os(Windows)
                     try Self.writeAll(matrix, matrixRow, at: matrixOffset)
+                    if let quantized, let quantizedRow { try Self.writeAll(quantized, quantizedRow, at: quantizedOffset) }
                     try Self.writeAll(meta, record, at: metaOffset)
                     #else
                     try Self.writeAll(matrixFD, matrixRow, at: matrixOffset)
+                    if let quantizedFD, let quantizedRow { try Self.writeAll(quantizedFD, quantizedRow, at: quantizedOffset) }
                     try Self.writeAll(metaFD, record, at: metaOffset)
                     #endif
                     validRows = row + 1
@@ -403,9 +452,15 @@ final class VectorStoreAppender {
         if pendingRows == 0 {
             pendingStartRow = row
             matrixStart = UInt64(row * rowBytes)
+            quantizedStart = UInt64(row * quantizedRowBytes)
             metaStart = UInt64(headerBytes + row * recordBytes)
         }
         matrixPending.append(matrixRow)
+        quantizedPending.append(Data(count: quantizedRowBytes))
+        let quantizedOffsetInBatch = quantizedPending.count - quantizedRowBytes
+        quantizedPending.withUnsafeMutableBytes { buffer in
+            Vectors.packQuantizedHalfVectorData(matrixRow, into: buffer.baseAddress! + quantizedOffsetInBatch)
+        }
         metaPending.append(record)
         pendingRows += 1
         validRows += 1
@@ -419,18 +474,22 @@ final class VectorStoreAppender {
         do {
             #if os(Windows)
             try Self.writeAll(matrix, matrixPending, at: matrixStart)
+            if writesQuantized, let quantized { try Self.writeAll(quantized, quantizedPending, at: quantizedStart) }
             try Self.writeAll(meta, metaPending, at: metaStart)
             #else
             try Self.writeAll(matrixFD, matrixPending, at: matrixStart)
+            if writesQuantized, let quantizedFD { try Self.writeAll(quantizedFD, quantizedPending, at: quantizedStart) }
             try Self.writeAll(metaFD, metaPending, at: metaStart)
             #endif
             matrixPending.removeAll(keepingCapacity: true)
+            quantizedPending.removeAll(keepingCapacity: true)
             metaPending.removeAll(keepingCapacity: true)
             pendingRows = 0
             return true
         } catch {
             broken = true
             matrixPending.removeAll()
+            quantizedPending.removeAll()
             metaPending.removeAll()
             pendingRows = 0
             return false
@@ -443,9 +502,11 @@ final class VectorStoreAppender {
         flush()
         #if os(Windows)
         try? matrix.close()
+        try? quantized?.close()
         try? meta.close()
         #else
         Self.closeFD(matrixFD)
+        if let quantizedFD { Self.closeFD(quantizedFD) }
         Self.closeFD(metaFD)
         #endif
     }
@@ -460,6 +521,7 @@ final class VectorStoreAppender {
 enum VectorFileStore {
     struct Contents {
         let matrix: VectorStorage
+        let quantized: MappedBytes?
         let rowSegment: [Int64]
         let rowFile: [Int64]
         let rowModality: [Modality]
@@ -475,10 +537,11 @@ enum VectorFileStore {
         store.file.deletingPathExtension().lastPathComponent
     }
 
-    private static func paths(for store: IndexStore, epoch: Int64, id: String) -> (meta: URL, matrix: URL) {
+    private static func paths(for store: IndexStore, epoch: Int64, id: String) -> (meta: URL, matrix: URL, quantized: URL) {
         let name = "\(stem(of: store)).vstore-\(id)-e\(epoch)"
         return (store.directory.appendingPathComponent(name + ".meta"),
-                store.directory.appendingPathComponent(name + ".f16"))
+                store.directory.appendingPathComponent(name + ".f16"),
+                store.directory.appendingPathComponent(name + ".i8"))
     }
 
     private static func intMeta(_ store: IndexStore, _ key: String) -> Int64? {
@@ -502,14 +565,17 @@ enum VectorFileStore {
         let epoch = nextEpoch(in: store)
         let paths = paths(for: store, epoch: epoch, id: (try? store.vectorCacheID()) ?? "missing")
         guard !FileManager.default.fileExists(atPath: paths.meta.path),
-              !FileManager.default.fileExists(atPath: paths.matrix.path) else { return }
+              !FileManager.default.fileExists(atPath: paths.matrix.path),
+              !FileManager.default.fileExists(atPath: paths.quantized.path) else { return }
         do {
             try writeRaw(Data(), to: paths.matrix)
+            try writeRaw(Data(), to: paths.quantized)
             try writeRaw(header(baseGeneration: generation, baseRows: 0), to: paths.meta)
             _ = try publish(store, epoch: epoch, generation: generation)
         } catch {
             try? FileManager.default.removeItem(at: paths.meta)
             try? FileManager.default.removeItem(at: paths.matrix)
+            try? FileManager.default.removeItem(at: paths.quantized)
         }
     }
 
@@ -560,7 +626,11 @@ enum VectorFileStore {
         }
         guard valid, let matrix = VectorStorage(mappingFile: paths.matrix.path, rows: rows, exactSize: false)
         else { return nil }
-        return Contents(matrix: matrix, rowSegment: rowSegment, rowFile: rowFile,
+        // The SQ8 file is an optional acceleration beside the authoritative fp16 rows. An older vstore epoch can
+        // still load exactly without it; the caller compacts it into a quantized epoch when indexing goes idle.
+        let quantized = MappedBytes(mappingFile: paths.quantized.path, bytes: rows * Vectors.quantizedRowBytes,
+                                    exactSize: false)
+        return Contents(matrix: matrix, quantized: quantized, rowSegment: rowSegment, rowFile: rowFile,
                         rowModality: rowModality, rowSetsScale: rowSetsScale)
     }
 
@@ -639,16 +709,20 @@ enum VectorFileStore {
         let epoch = nextEpoch(in: store)
         let paths = paths(for: store, epoch: epoch, id: (try? store.vectorCacheID()) ?? "missing")
         guard !FileManager.default.fileExists(atPath: paths.meta.path),
-              !FileManager.default.fileExists(atPath: paths.matrix.path) else { return }
+              !FileManager.default.fileExists(atPath: paths.matrix.path),
+              !FileManager.default.fileExists(atPath: paths.quantized.path) else { return }
 
         let suffix = "tmp-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)"
         let matrixTemp = paths.matrix.appendingPathExtension(suffix)
+        let quantizedTemp = paths.quantized.appendingPathExtension(suffix)
         let metaTemp = paths.meta.appendingPathExtension(suffix)
         defer {
             try? FileManager.default.removeItem(at: matrixTemp)
+            try? FileManager.default.removeItem(at: quantizedTemp)
             try? FileManager.default.removeItem(at: metaTemp)
         }
         try writeMatrix(matrix, to: matrixTemp)
+        try writeQuantizedMatrix(matrix, to: quantizedTemp)
 
         var meta = header(baseGeneration: generation, baseRows: rows)
         meta.reserveCapacity(headerBytes + rows * recordBytes)
@@ -666,7 +740,11 @@ enum VectorFileStore {
         if !FileManager.default.fileExists(atPath: paths.matrix.path) {
             try? FileManager.default.moveItem(at: matrixTemp, to: paths.matrix)
         }
+        if !FileManager.default.fileExists(atPath: paths.quantized.path) {
+            try? FileManager.default.moveItem(at: quantizedTemp, to: paths.quantized)
+        }
         guard FileManager.default.fileExists(atPath: paths.matrix.path),
+              FileManager.default.fileExists(atPath: paths.quantized.path),
               !FileManager.default.fileExists(atPath: paths.meta.path) else { return }
         try FileManager.default.moveItem(at: metaTemp, to: paths.meta)
         if try publish(store, epoch: epoch, generation: generation) {
@@ -712,6 +790,29 @@ enum VectorFileStore {
         try handle.close()
     }
 
+    private static func writeQuantizedMatrix(_ matrix: VectorStorage, to url: URL) throws {
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+            throw Database.Failure(message: "cannot create quantized vector store")
+        }
+        let handle = try FileHandle(forWritingTo: url)
+        var row = 0
+        while row < matrix.rows {
+            let count = min(64, matrix.rows - row)
+            var batch = Data(count: count * Vectors.quantizedRowBytes)
+            batch.withUnsafeMutableBytes { buffer in
+                guard let base = buffer.baseAddress else { return }
+                for item in 0..<count {
+                    Vectors.packQuantizedHalfRow(matrix.halves + (row + item) * Vectors.dimension,
+                                                 into: base + item * Vectors.quantizedRowBytes)
+                }
+            }
+            try handle.write(contentsOf: batch)
+            row += count
+        }
+        handle.synchronizeFile()
+        try handle.close()
+    }
+
     private static func writeRaw(_ data: Data, to url: URL) throws {
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
             throw Database.Failure(message: "cannot create vector store")
@@ -734,10 +835,11 @@ enum VectorFileStore {
 
     private static func parseEpoch(_ name: String, stem: String) -> Int64? {
         let prefix = "\(stem).vstore-"
-        guard name.hasPrefix(prefix), name.hasSuffix(".meta") || name.hasSuffix(".f16") else { return nil }
+        guard name.hasPrefix(prefix), name.hasSuffix(".meta") || name.hasSuffix(".f16") || name.hasSuffix(".i8") else { return nil }
         var rest = String(name.dropFirst(prefix.count))
         if let temporary = rest.range(of: ".tmp-") { rest = String(rest[..<temporary.lowerBound]) }
         rest = rest.replacingOccurrences(of: ".meta", with: "").replacingOccurrences(of: ".f16", with: "")
+            .replacingOccurrences(of: ".i8", with: "")
         guard let separator = rest.range(of: "-e") else { return nil }
         let id = rest[..<separator.lowerBound]
         let epoch = rest[separator.upperBound...]
@@ -784,7 +886,8 @@ enum VectorFileStore {
         }
         for name in (try? FileManager.default.contentsOfDirectory(atPath: store.directory.path)) ?? [] {
             guard parseEpoch(name, stem: stem) != nil,
-                  name != current?.meta.lastPathComponent, name != current?.matrix.lastPathComponent
+                  name != current?.meta.lastPathComponent, name != current?.matrix.lastPathComponent,
+                  name != current?.quantized.lastPathComponent
             else { continue }
             let url = store.directory.appendingPathComponent(name)
             guard (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeRegular

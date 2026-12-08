@@ -98,7 +98,10 @@ public final class Indexer {
     public func sync(_ roots: [URL], progress: ((CrawlProgress) -> Void)? = nil) throws -> SyncSummary {
         try store.clearMissingVectorJobs()
         let crawl = Crawler.crawl(roots, options: options, progress: progress)
-        let existing = try store.files(under: roots.map { $0.standardizedFileURL.path })
+        // Candidates carry the walk's real paths. Existing rows have to be read under the same spelling, or a root
+        // reached through a symlink/8.3 Windows name looks empty and its files are deleted and indexed again.
+        let indexedRoots = roots.map { FolderSelection.realPath($0.standardizedFileURL.path) }
+        let existing = try store.files(under: indexedRoots)
         var byPath: [String: FileRecord] = [:]
         var byInode: [String: FileRecord] = [:]
         for file in existing {
@@ -135,7 +138,7 @@ public final class Indexer {
             }
             // A root that went away while it was being walked (a drive ejected mid-crawl) looked emptier than it is:
             // keep its rows rather than take that for "deleted".
-            let vanished = roots.map { $0.standardizedFileURL.path }
+            let vanished = indexedRoots
                 .filter { !FileManager.default.fileExists(atPath: $0) }.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
             for row in existing where !seen.contains(row.path) && !movedFrom.contains(row.path)
                 && !vanished.contains(where: { row.path.hasPrefix($0) }) {

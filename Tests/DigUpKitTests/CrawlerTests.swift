@@ -5,12 +5,7 @@ import Testing
 /// The crawl's folder rules (`Crawler.crawl`).
 @Suite final class CrawlerTests {
     /// In Caches, not the temporary folder: the walk reports /private/var/… for /var/… (see LongFilesTests).
-    let folder: URL = {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let url = caches.appendingPathComponent("DigUpTests-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }()
+    let folder: URL = TestFolders.caches()
 
     deinit { try? FileManager.default.removeItem(at: folder) }
 

@@ -5,12 +5,7 @@ import Testing
 /// Two-phase indexing: document text reaches keyword search first, its meaning vectors catch up from a persistent queue.
 /// Serialized because synchronous media extraction must not fill every Swift concurrency worker at once on macOS.
 @Suite(.serialized) final class TwoStageTests {
-    let folder: URL = {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let url = caches.appendingPathComponent("DigUpTests-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }()
+    let folder: URL = TestFolders.caches()
 
     deinit {
         try? FileManager.default.removeItem(at: folder)

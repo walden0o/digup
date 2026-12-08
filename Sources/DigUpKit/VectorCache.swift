@@ -506,7 +506,7 @@ enum VectorFileStore {
         do {
             try writeRaw(Data(), to: paths.matrix)
             try writeRaw(header(baseGeneration: generation, baseRows: 0), to: paths.meta)
-            try publish(store, epoch: epoch, generation: generation)
+            _ = try publish(store, epoch: epoch, generation: generation)
         } catch {
             try? FileManager.default.removeItem(at: paths.meta)
             try? FileManager.default.removeItem(at: paths.matrix)

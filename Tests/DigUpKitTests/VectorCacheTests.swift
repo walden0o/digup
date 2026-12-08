@@ -13,8 +13,8 @@ import Testing
         try IndexStore(directory: folder)
     }
 
-    private func file(_ store: IndexStore, _ path: String, _ inode: UInt64) throws -> Int64 {
-        try store.insert(Candidate(path: path, kind: .doc, size: 1, mtime: 1, inode: inode, device: 1))
+    private func file(_ store: IndexStore, _ path: String, _ inode: UInt64, kind: FileKind = .doc) throws -> Int64 {
+        try store.insert(Candidate(path: path, kind: kind, size: 1, mtime: 1, inode: inode, device: 1))
     }
 
     @Test func vectorGenerationFollowsVectorChanges() throws {
@@ -36,11 +36,16 @@ import Testing
         try store.db.run("DELETE FROM segments WHERE id = ?", [.int(vectorSegment)])
         #expect(try store.vectorGeneration() == 2)   // already vectorless: no vector fact changed
 
-        // The cache also stores whether a long PDF page takes part in calibration, which depends on its page count.
+        // Page metadata only invalidates vector facts when the file still has vectors. Two-phase indexing writes
+        // page counts before embedding, so treating that as a vector change would invalidate an empty store needlessly.
         try store.finish(file, state: "done", info: ["pages": "100"])
+        #expect(try store.vectorGeneration() == 2)
+        _ = try store.addSegment(file: file, kind: .chunk, modality: .text, vector: unit(2))
         #expect(try store.vectorGeneration() == 3)
-        try store.finish(file, state: "done", info: ["pages": "100", "read_to": "30"])
-        #expect(try store.vectorGeneration() == 3)
+        try store.finish(file, state: "done", info: ["pages": "101"])
+        #expect(try store.vectorGeneration() == 4)
+        try store.finish(file, state: "done", info: ["pages": "101", "read_to": "30"])
+        #expect(try store.vectorGeneration() == 4)
     }
 
     @Test func persistentVectorCacheReloadsTheSameRows() throws {
@@ -55,8 +60,8 @@ import Testing
         let first = try Searcher(store: store)
         #expect(first.vectorCount == 2)
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-        #expect(names.contains { $0.contains("-g2") && $0.hasPrefix("index.vectors-") && $0.hasSuffix(".meta") })
-        #expect(names.contains { $0.contains("-g2") && $0.hasPrefix("index.vectors-") && $0.hasSuffix(".f16") })
+        #expect(names.contains { $0.hasPrefix("index.vstore-") && $0.hasSuffix(".meta") })
+        #expect(names.contains { $0.hasPrefix("index.vstore-") && $0.hasSuffix(".f16") })
 
         let second = try Searcher(store: store)
         #expect(second.vectorCount == 2)
@@ -68,7 +73,7 @@ import Testing
         #expect(abs((hit.cosine ?? 0) - 1) < 0.002)
     }
 
-    @Test func aPendingVectorQueueDoesNotWriteASoonObsoleteCache() throws {
+    @Test func aPendingVectorQueueDoesNotBlockTheAppendOnlyStore() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorCachePending-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = try makeStore(in: folder)
@@ -80,7 +85,7 @@ import Testing
         let searcher = try Searcher(store: store)
         #expect(searcher.vectorCount == 1)
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-        #expect(!names.contains { $0.hasPrefix("index.vectors-") && $0.hasSuffix(".meta") })
+        #expect(names.contains { $0.hasPrefix("index.vstore-") && $0.hasSuffix(".meta") })
     }
 
     @Test func aTruncatedCacheIsRepairedFromSQLite() throws {
@@ -91,31 +96,174 @@ import Testing
         try store.addSegment(file: file, kind: .chunk, modality: .text, vector: unit(0))
         _ = try Searcher(store: store)
         let matrix = try #require(try FileManager.default.contentsOfDirectory(atPath: folder.path)
-            .first { $0.hasPrefix("index.vectors-") && $0.hasSuffix(".f16") })
+            .first { $0.hasPrefix("index.vstore-") && $0.hasSuffix(".f16") })
         let matrixURL = folder.appendingPathComponent(matrix)
         try FileHandle(forWritingTo: matrixURL).truncate(atOffset: 10)
 
         let repaired = try Searcher(store: store)
         #expect(repaired.vectorCount == 1)
-        let size = try #require(try FileManager.default.attributesOfItem(atPath: matrixURL.path)[.size] as? Int64)
+        #expect(try store.meta("vector_store_epoch") == "1")
+        let repairedMatrix = try #require(try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .first { $0.hasPrefix("index.vstore-") && $0.contains("-e1.") && $0.hasSuffix(".f16") })
+        let size = try #require(try FileManager.default.attributesOfItem(
+            atPath: folder.appendingPathComponent(repairedMatrix).path)[.size] as? Int64)
         #expect(size == Int64(Vectors.dimension * MemoryLayout<Float16>.stride))
     }
 
-    @Test func aVectorChangeInvalidatesThePersistentCache() throws {
+    @Test func aVectorAdditionAppendsToTheVectorStore() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorCacheChange-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = try makeStore(in: folder)
         let firstFile = try file(store, "/d/first.txt", 1)
         try store.addSegment(file: firstFile, kind: .chunk, modality: .text, vector: unit(0))
-        _ = try Searcher(store: store)   // writes generation 1
+        _ = try Searcher(store: store)   // loads the appended generation-1 row
 
         let secondFile = try file(store, "/d/second.txt", 2)
         try store.addSegment(file: secondFile, kind: .chunk, modality: .text, vector: unit(1))
         #expect(try store.vectorGeneration() == 2)
         let searcher = try Searcher(store: store)
         #expect(searcher.vectorCount == 2)
+        let matrix = try #require(try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .first { $0.hasPrefix("index.vstore-") && $0.hasSuffix(".f16") })
+        let size = try #require(try FileManager.default.attributesOfItem(
+            atPath: folder.appendingPathComponent(matrix).path)[.size] as? Int64)
+        #expect(size == Int64(2 * Vectors.dimension * MemoryLayout<Float16>.stride))
+    }
+
+    @Test func aVectorDeletionCompactsTheVectorStoreOnReload() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorStoreDelete-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try makeStore(in: folder)
+        let firstFile = try file(store, "/d/first.txt", 1)
+        let secondFile = try file(store, "/d/second.txt", 2)
+        let doomed = try store.addSegment(file: firstFile, kind: .chunk, modality: .text, vector: unit(0))
+        try store.addSegment(file: secondFile, kind: .chunk, modality: .text, vector: unit(1))
+        #expect(try store.vectorGeneration() == 2)
+        #expect(VectorFileStore.load(from: store, generation: 2) != nil)
+
+        try store.db.run("DELETE FROM segments WHERE id = ?", [.int(doomed)])
+        #expect(try store.vectorGeneration() == 3)
+        #expect(VectorFileStore.load(from: store, generation: 3) == nil)
+        let searcher = try Searcher(store: store)
+        #expect(searcher.vectorCount == 1)
+        #expect(searcher.rowSegment == [doomed + 1])
+        #expect(VectorFileStore.load(from: store, generation: 3) != nil)
+        #expect(try store.meta("vector_store_epoch") == "1")
+    }
+
+    @Test func aRolledBackVectorIsOverwrittenByItsReplacement() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorRollback-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try makeStore(in: folder)
+        let firstFile = try file(store, "/d/first.txt", 1)
+        let secondFile = try file(store, "/d/second.txt", 2)
+
+        try store.db.transaction {
+            try store.addSegment(file: firstFile, kind: .chunk, modality: .text, vector: unit(0))
+            do {
+                try store.db.transaction {
+                    try store.addSegment(file: secondFile, kind: .chunk, modality: .text, vector: unit(1))
+                    throw Database.Failure(message: "roll back the second vector")
+                }
+            } catch {}
+            try store.addSegment(file: secondFile, kind: .chunk, modality: .text, vector: unit(2))
+        }
+        #expect(try store.vectorGeneration() == 2)
+        #expect(VectorFileStore.load(from: store, generation: 2) != nil)
+        let searcher = try Searcher(store: store)
+        #expect(searcher.vectorCount == 2)
+        let hits = try searcher.search(" ", queryVector: unit(2), zGate: 0)
+        let hit = try #require(hits.first { $0.path == "/d/second.txt" })
+        #expect(abs((hit.cosine ?? 0) - 1) < 0.002)
+    }
+
+    @Test func appendedLongPDFPagesKeepTheirCalibrationScope() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorScale-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try makeStore(in: folder)
+        let file = try file(store, "/d/book.pdf", 1, kind: .pdf)
+        try store.finish(file, state: "partial", info: ["pages": "100"])
+        try store.addSegment(file: file, kind: .page, modality: .text, loc: 1, vector: unit(0))
+        try store.addSegment(file: file, kind: .page, modality: .text, loc: 31, vector: unit(1))
+
+        let contents = try #require(VectorFileStore.load(from: store, generation: 2))
+        #expect(contents.rowSetsScale == [true, false])
+    }
+
+    @Test func vectorStoreBatchesAcrossFlushBoundaries() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorBatch-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try makeStore(in: folder)
+        let file = try file(store, "/d/many.txt", 1)
+        for index in 0..<70 {
+            try store.addSegment(file: file, kind: .chunk, modality: .text, loc: Double(index), vector: unit(index % 3))
+        }
+        #expect(try store.vectorGeneration() == 70)
+        let contents = try #require(VectorFileStore.load(from: store, generation: 70))
+        #expect(contents.rowSegment.count == 70)
+        #expect(contents.rowModality.allSatisfy { $0 == .text })
+    }
+
+    @Test func replayingAnAppliedVectorDoesNotDuplicateItsStoreRow() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorReplay-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try makeStore(in: folder)
+        let file = try file(store, "/d/a.txt", 1)
+        let segment = try store.addSegment(file: file, kind: .chunk, modality: .none, text: "words")
+        try store.queueVector(segment: segment, file: file, modality: .text, prompt: "words", immediate: false)
+        let token = try #require(store.vectorJobs(limit: 1).first?.token)
+        try store.applyVector(segment: segment, token: token, vector: unit(0), modality: .text)
+        try store.queueVector(segment: segment, file: file, modality: .text, prompt: "words", immediate: false)
+        try store.applyVector(segment: segment, token: token, vector: unit(0), modality: .text)
+
+        #expect(try store.vectorGeneration() == 1)
+        let contents = try #require(VectorFileStore.load(from: store, generation: 1))
+        #expect(contents.rowSegment == [segment])
+    }
+
+    @Test func aRolledBackFlushIsOverwrittenByTheNextTransaction() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorOuterRollback-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try makeStore(in: folder)
+        let file = try file(store, "/d/a.txt", 1)
+        try? store.db.transaction {
+            for index in 0..<70 {
+                try store.addSegment(file: file, kind: .chunk, modality: .text, loc: Double(index), vector: unit(index % 3))
+            }
+            throw Database.Failure(message: "roll back the batch")
+        }
+        #expect(try store.vectorGeneration() == 0)
+
+        try store.addSegment(file: file, kind: .chunk, modality: .text, vector: unit(2))
+        #expect(try store.vectorGeneration() == 1)
+        let contents = try #require(VectorFileStore.load(from: store, generation: 1))
+        #expect(contents.rowSegment.count == 1)
+        let searcher = try Searcher(store: store)
+        let hits = try searcher.search(" ", queryVector: unit(2), zGate: 0)
+        #expect(abs((hits.first?.cosine ?? 0) - 1) < 0.002)
+    }
+
+    @Test func aVersionTwoCacheIsConvertedAndRemoved() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorV2Bridge-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try makeStore(in: folder)
+        let file = try file(store, "/d/a.txt", 1)
+        let segment = try store.addSegment(file: file, kind: .chunk, modality: .text, vector: unit(0))
+        VectorFileStore.removeAll(for: store.file)
+        try store.db.run("DELETE FROM meta WHERE key IN ('vector_store_format', 'vector_store_epoch')")
+
+        let matrix = try #require(VectorStorage(rows: 1))
+        Vectors.half(unit(0)).withUnsafeBytes { bytes in
+            UnsafeMutableRawPointer(matrix.halves).copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)
+        }
+        try VectorCache.write(to: store, generation: 1, matrix: matrix, rowSegment: [segment], rowFile: [file],
+                              rowModality: [.text], rowSetsScale: [true])
+
+        let searcher = try Searcher(store: store)
+        #expect(searcher.vectorCount == 1)
+        #expect(VectorFileStore.load(from: store, generation: 1) != nil)
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-        #expect(names.contains { $0.contains("-g2") && $0.hasPrefix("index.vectors-") && $0.hasSuffix(".meta") })
+        #expect(!names.contains { $0.hasPrefix("index.vectors-") && $0.contains(".v2.") })
     }
 
     @Test func cacheCleanupKeepsLookalikeFilesAndDirectories() throws {
@@ -146,7 +294,10 @@ import Testing
 
         IndexStore.removeVectorCache(for: store.file)
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-        #expect(!names.contains { $0.hasPrefix("index.vectors-") && ($0.hasSuffix(".meta") || $0.hasSuffix(".f16")) && $0 != report.lastPathComponent })
+        #expect(!names.contains {
+            ($0.hasPrefix("index.vectors-") || $0.hasPrefix("index.vstore-"))
+                && ($0.hasSuffix(".meta") || $0.hasSuffix(".f16")) && $0 != report.lastPathComponent
+        })
         #expect(FileManager.default.fileExists(atPath: report.path))
     }
 

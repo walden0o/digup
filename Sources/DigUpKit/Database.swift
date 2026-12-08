@@ -96,8 +96,13 @@ public final class Database {
 
     public func run(_ sql: String, _ values: [SQLValue] = []) throws { try query(sql, values) }
 
+    /// Runs just before an outermost commit. The vector store uses it to flush rows batched during the transaction;
+    /// it must not touch SQLite.
+    var beforeCommit: (() -> Void)?
+
     /// Inside another transaction, a savepoint: its failure undoes only its own writes, and the outer one goes on.
     private var transactionDepth = 0
+    var inTransaction: Bool { transactionDepth > 0 }
 
     @discardableResult
     public func transaction<T>(_ body: () throws -> T) throws -> T {
@@ -108,6 +113,7 @@ public final class Database {
         try execute(depth == 0 ? "BEGIN IMMEDIATE" : "SAVEPOINT \(savepoint)")
         do {
             let result = try body()
+            if depth == 0 { beforeCommit?() }
             try execute(depth == 0 ? "COMMIT" : "RELEASE \(savepoint)")
             return result
         } catch {
@@ -122,6 +128,7 @@ public final class Database {
     }
 
     public var lastInsertID: Int64 { sqlite3_last_insert_rowid(handle) }
+    func changes() -> Int64 { sqlite3_changes64(handle) }
     var errorMessage: String { String(cString: sqlite3_errmsg(handle)) }
 }
 

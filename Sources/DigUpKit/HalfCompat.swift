@@ -53,7 +53,7 @@ struct Float16 {
         } else {
             floatBits = sign | UInt32(exponent + 112) << 23 | (fraction << 13)
         }
-        return unsafeBitCast(floatBits, to: Float.self)
+        return Float(bitPattern: floatBits)
     }
 }
 

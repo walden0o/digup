@@ -11,6 +11,11 @@ struct Float16 {
         self.bits = bits
     }
 
+    /// The spelling Swift's own Float16 uses. SQ8 code can then share one implementation across architectures.
+    init(bitPattern bits: UInt16) {
+        self.init(bits: bits)
+    }
+
     init(_ value: Float) {
         self = Self.halves([value])[0]
     }
@@ -28,6 +33,34 @@ struct Float16 {
             }
         }
         return result
+    }
+
+    /// The exact float32 value of this IEEE-754 binary16 bit pattern. Kept scalar and dependency-free because the
+    /// SQ8 fallback uses it one lane at a time on machines without a SIMD half conversion instruction.
+    var floatValue: Float {
+        let sign = UInt32(bits & 0x8000) << 16
+        let exponent = Int((bits >> 10) & 0x1f)
+        let fraction = UInt32(bits & 0x03ff)
+        if exponent == 0 {
+            guard fraction != 0 else { return sign == 0 ? 0 : -0.0 }
+            // Subnormal half: fraction / 2¹⁰ × 2⁻¹⁴. Division by a power of two is exact here.
+            let magnitude = Float(fraction) / 16_777_216.0
+            return sign == 0 ? magnitude : -magnitude
+        }
+        let floatBits: UInt32
+        if exponent == 31 {
+            floatBits = sign | 0x7f80_0000 | (fraction << 13)   // infinity or NaN
+        } else {
+            floatBits = sign | UInt32(exponent + 112) << 23 | (fraction << 13)
+        }
+        return Float(bitPattern: floatBits)
+    }
+}
+
+extension Float {
+    /// The conversion Swift's own Float16 provides on the other targets.
+    init(_ half: Float16) {
+        self = half.floatValue
     }
 }
 #endif

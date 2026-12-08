@@ -255,6 +255,10 @@ final class IndexService: @unchecked Sendable {
     /// Embeds a part's pending files (`only` some). False when indexing has to stop (the worker died, or the index was
     /// built with other settings).
     private func run(_ part: Part, only ids: Set<Int64>?) -> Bool {
+        // Phase 2 starts only after every pending file's words are committed, but the model's multi-second load does
+        // not have to wait for then: warm it while extraction and FTS writes use the machine. `SharedEmbedder`
+        // serializes the race with the first vector batch, so an already warm model is used rather than loaded twice.
+        if part.indexer.defersVectors, modelReady() { model.prewarm() }
         let started = Date()
         let isNew = ids != nil
         // Cumulative over the pass: what earlier runs did, plus everything pending now (what a sync just added too).
@@ -411,22 +415,104 @@ final class IndexService: @unchecked Sendable {
 /// get it as an `Embedder` whose `close` leaves it be, since the other may be using it.
 final class SharedEmbedder: @unchecked Sendable {
     private let make: () throws -> any Embedder
+    private let lock = NSCondition()
     private var model: (any Embedder)?
+    private var warming = false
+    private var closed = false
 
     init(_ make: @escaping () throws -> any Embedder) {
         self.make = make
     }
 
-    var isRunning: Bool { model != nil }
+    var isRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return model != nil || warming
+    }
+
+    /// Starts the model on another thread if it is not running already. A later `embedder()` waits for exactly this
+    /// load rather than starting a second copy of the model.
+    func prewarm() {
+        lock.lock()
+        guard !closed, model == nil, !warming else {
+            lock.unlock()
+            return
+        }
+        warming = true
+        lock.unlock()
+        Thread.detachNewThread { [self] in
+            do {
+                let made = try make()
+                lock.lock()
+                warming = false
+                if closed {
+                    lock.broadcast()
+                    lock.unlock()
+                    made.close()
+                } else {
+                    model = made
+                    lock.broadcast()
+                    lock.unlock()
+                }
+            } catch {
+                lock.lock()
+                warming = false
+                lock.broadcast()
+                lock.unlock()
+            }
+        }
+    }
 
     func embedder() throws -> any Embedder {
-        if model == nil { model = try make() }
-        return Kept(model!)
+        lock.lock()
+        while warming {
+            lock.wait()
+        }
+        guard !closed else {
+            lock.unlock()
+            throw WorkerError.failed("the indexing helper is closing")
+        }
+        if let model {
+            lock.unlock()
+            return Kept(model)
+        }
+        warming = true
+        lock.unlock()
+        let made: any Embedder
+        do {
+            made = try make()
+        } catch {
+            lock.lock()
+            warming = false
+            lock.broadcast()
+            lock.unlock()
+            throw error
+        }
+        lock.lock()
+        warming = false
+        if closed {
+            lock.broadcast()
+            lock.unlock()
+            made.close()
+            throw WorkerError.failed("the indexing helper is closing")
+        }
+        model = made
+        lock.broadcast()
+        lock.unlock()
+        return Kept(made)
     }
 
     func close() {
-        model?.close()
+        lock.lock()
+        closed = true
+        while warming {
+            lock.wait()
+        }
+        let current = model
         model = nil
+        lock.broadcast()
+        lock.unlock()
+        current?.close()
     }
 
     private final class Kept: Embedder {

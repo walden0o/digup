@@ -16,7 +16,24 @@ import Testing
         return vector.map { $0 / norm }
     }
 
-    @Test func similarKeepsTheBestVectorAcrossBatchedSourceGroups() throws {
+    @Test func documentCentroidsKeepDistinctTopicsInsteadOfAveragingThemAway() {
+        var flat: [Float] = []
+        for _ in 0..<10 {
+            for dimension in 0..<4 { flat.append(contentsOf: unit(dimension)) }
+        }
+        let centroids = Searcher.documentCentroids(flat, vectorCount: 40)
+        #expect(centroids.count == 4 * Vectors.dimension)
+        var peaks = Set<Int>()
+        for cluster in 0..<4 {
+            let row = Array(centroids[(cluster * Vectors.dimension)..<((cluster + 1) * Vectors.dimension)])
+            let peak = row.indices.max { row[$0] < row[$1] } ?? 0
+            peaks.insert(peak)
+            #expect(row[peak] > 0.95)
+        }
+        #expect(peaks.count == 4)
+    }
+
+    @Test func similarUsesRepresentativeCentroidsAcrossALongDocument() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpSimilarTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = try IndexStore(directory: folder)
@@ -24,18 +41,18 @@ import Testing
             try store.insert(Candidate(path: path, kind: .doc, size: 1, mtime: 1, inode: inode, device: 1))
         }
         let source = try file("/d/source.txt", 1)
-        // Nine source vectors make two scoring groups. Matches in both groups must survive the per-row maximum.
-        for dimension in 0..<9 {
-            try store.addSegment(file: source, kind: .chunk, modality: .text, loc: Double(dimension + 1),
-                                 vector: unit(dimension))
+        // Twelve pages in four recurring topics: long enough to need representative centroids, while every topic
+        // should still survive as its own cluster.
+        for page in 0..<12 {
+            try store.addSegment(file: source, kind: .chunk, modality: .text, loc: Double(page + 1),
+                                 vector: unit(page % 4))
         }
         let firstGroup = try file("/d/first-group.txt", 2)
-        let firstVector = mixture([(4, 0.95), (20, 0.05)])
+        let firstVector = mixture([(2, 0.95), (20, 0.05)])
         try store.addSegment(file: firstGroup, kind: .chunk, modality: .text, vector: firstVector)
         let secondGroup = try file("/d/second-group.txt", 3)
-        let secondVector = mixture([(8, 0.96), (20, 0.04)])
+        let secondVector = mixture([(3, 0.96), (20, 0.04)])
         try store.addSegment(file: secondGroup, kind: .chunk, modality: .text, vector: secondVector)
-        // A weaker first-group match is present too; it must not displace either stronger one.
         let decoy = try file("/d/decoy.txt", 4)
         try store.addSegment(file: decoy, kind: .chunk, modality: .text, vector: mixture([(0, 0.10), (20, 0.90)]))
 
@@ -43,10 +60,11 @@ import Testing
         let hits = try searcher.similar(toFile: source, zGate: 0)
         let first = try #require(hits.first { $0.path == "/d/first-group.txt" })
         let second = try #require(hits.first { $0.path == "/d/second-group.txt" })
-        #expect(abs((first.cosine ?? 0) - Double(firstVector[4])) < 0.01)
-        #expect(abs((second.cosine ?? 0) - Double(secondVector[8])) < 0.01)
+        #expect(abs((first.cosine ?? 0) - Double(firstVector[2])) < 0.01)
+        #expect(abs((second.cosine ?? 0) - Double(secondVector[3])) < 0.01)
         #expect((first.cosine ?? 0) > (hits.first { $0.path == "/d/decoy.txt" }?.cosine ?? -1))
     }
+
     @Test func searchMergesAFilesBestWhenItsVectorRowsAreNotContiguous() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorMergeTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }

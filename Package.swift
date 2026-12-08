@@ -10,10 +10,13 @@ let vendor = "\(Context.packageDirectory)/Vendor"
 #if os(macOS)
 let llamaModule = "Sources/CLlama"                        // static llama.cpp with Metal (scripts/build-llama.sh)
 let llamaLink: [LinkerSetting] = [.unsafeFlags(["-L\(vendor)/llama/lib"])]
-let engineDependencies: [Target.Dependency] = []
+let engineDependencies: [Target.Dependency] = ["CSimdMath"]
 let testDependencies: [Target.Dependency] = []
 let engineLink: [LinkerSetting] = []
-let portableTargets: [Target] = []
+let portableTargets: [Target] = [
+    // SQ8/fp16 vector kernels used by the shared engine on every platform.
+    .target(name: "CSimdMath"),
+]
 #else
 // llama.cpp as shared libraries: ggml's backends (CPU, and CUDA or Vulkan when the machine has them) load at run time
 // from beside the helper (`LlamaEmbedder`), so one build runs anywhere. Dev builds find them in Vendor/.

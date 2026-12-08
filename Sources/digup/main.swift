@@ -413,15 +413,27 @@ func search(_ args: Arguments) throws {
                  encoded.timeIntervalSince(started), searched.timeIntervalSince(encoded) * 1000))
 }
 
+private func isAbsoluteFilePath(_ path: String) -> Bool {
+    #if os(Windows)
+    if path.hasPrefix("/") || path.hasPrefix("\\") { return true }
+    let characters = Array(path)
+    return characters.count >= 3 && characters[0].isLetter && characters[1] == ":"
+        && (characters[2] == "/" || characters[2] == "\\")
+    #else
+    return path.hasPrefix("/")
+    #endif
+}
+
 func similar(_ args: Arguments) throws {
     let path = args.positional.joined(separator: " ")
     guard !path.isEmpty else { throw CLIError("similar to what?") }
-    // The index keeps absolute paths: resolve ./x and ~/x the way the shell means them.
+    // The index keeps absolute paths: resolve ./x and ~/x the way the shell means them. On Windows a drive path is
+    // already absolute even though it starts with a letter rather than `/`.
     var fullPath = (path as NSString).expandingTildeInPath
-    if !fullPath.hasPrefix("/") {
+    if !isAbsoluteFilePath(fullPath) {
         fullPath = FileManager.default.currentDirectoryPath + "/" + fullPath
     }
-    fullPath = (fullPath as NSString).standardizingPath
+    fullPath = FolderSelection.realPath((fullPath as NSString).standardizingPath)
     let store = try IndexStore(directory: args.indexFolder, file: IndexStore.mainFile)
     let searcher = try Searcher(store: store)
     guard let file = try searcher.fileID(ofPath: fullPath) else {

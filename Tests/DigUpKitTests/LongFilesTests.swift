@@ -6,12 +6,7 @@ import Testing
 @Suite final class LongFilesTests {
     /// In Caches, not the temporary folder: syncing a folder twice needs a path that the crawl reports as it's given,
     /// and the walk reports /private/var/… for /var/… (which no chosen folder in the app is under).
-    let folder: URL = {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let url = caches.appendingPathComponent("DigUpTests-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }()
+    let folder: URL = TestFolders.caches()
 
     deinit {
         try? FileManager.default.removeItem(at: folder)

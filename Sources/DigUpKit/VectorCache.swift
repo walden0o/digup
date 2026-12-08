@@ -67,7 +67,8 @@ enum VectorCache {
             }
             return true
         }
-        guard valid, let matrix = VectorStorage(mappingFile: paths.matrix.path, rows: rows),
+        guard valid, let mapped = VectorStorage(mappingFile: paths.matrix.path, rows: rows),
+              let matrix = VectorStorage(rows: rows),
               rowSegment.count == rows, rowFile.count == rows, rowModality.count == rows, rowSetsScale.count == rows
         else {
             // A meta file is published only after its matrix, so a bad pair is corrupt rather than half-written.
@@ -77,6 +78,9 @@ enum VectorCache {
             try? FileManager.default.removeItem(at: paths.matrix)
             return nil
         }
+        // This v2 file is only a migration bridge now. Copy it into memory so the one-time conversion below does not
+        // keep the obsolete file mapped: on Windows a delete then only marks it delete-pending, and it stays visible.
+        matrix.halves.update(from: mapped.halves, count: rows * Vectors.dimension)
         return Contents(matrix: matrix, rowSegment: rowSegment, rowFile: rowFile,
                         rowModality: rowModality, rowSetsScale: rowSetsScale)
     }

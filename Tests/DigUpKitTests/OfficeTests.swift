@@ -10,8 +10,7 @@ import Compression
 @Suite final class OfficeTests {
     /// In Caches, not the temporary folder: the walk reports /private/var/… for /var/… (see LongFilesTests).
     let folder: URL = {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let url = caches.appendingPathComponent("DigUpTests-\(UUID().uuidString)")
+        let url = TestFolders.caches()
         try? FileManager.default.createDirectory(at: url.appendingPathComponent("files"),
                                                  withIntermediateDirectories: true)
         return url

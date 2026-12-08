@@ -71,6 +71,26 @@ enum FileSystem {
     }
 
     #if os(Windows)
+    /// The spelling Win32 needs for paths that may be longer than MAX_PATH. The index still stores the ordinary
+    /// absolute path; only these native calls use the `\\?\` form, which works whether or not the machine has
+    /// LongPathsEnabled set. Extended paths are not normalized by Windows, so callers pass already standardized
+    /// absolute paths and this helper only converts separators.
+    private static func win32Path(_ path: String) -> String {
+        let native = path.replacingOccurrences(of: "/", with: "\\")
+        if native.hasPrefix("\\\\?\\") { return native }
+        if native.hasPrefix("\\\\") { return "\\\\?\\UNC\\" + String(native.dropFirst(2)) }
+        let characters = Array(native)
+        if characters.count >= 3, characters[0].isLetter, characters[1] == ":", characters[2] == "\\" {
+            return "\\\\?\\" + native
+        }
+        return native
+    }
+
+    private static func win32SearchPattern(in path: String) -> String {
+        let base = win32Path(path)
+        return base.hasSuffix("\\") ? base + "*" : base + "\\*"
+    }
+
     /// The facts `FindFirstFile`/`FindNextFile` already read for one entry. Keeping them through the walk avoids a
     /// second name lookup for every file the crawl indexes.
     struct WindowsEntryInfo: Sendable {
@@ -103,7 +123,7 @@ enum FileSystem {
         var scan = scanned
         if scan == nil {
             var found = WIN32_FIND_DATAW()
-            let search = native.withCString(encodedAs: UTF16.self) {
+            let search = win32Path(native).withCString(encodedAs: UTF16.self) {
                 FindFirstFileExW($0, FindExInfoBasic, &found, FindExSearchNameMatch, nil, 0)
             }
             guard let search, search != INVALID_HANDLE_VALUE else { return nil }
@@ -114,7 +134,7 @@ enum FileSystem {
         // The file's id on its volume stands in for the inode: it's what lets a moved file keep its vectors.
         var (inode, device): (UInt64, UInt64) = (0, 0)
         if identity, scan.isRegular, !scan.dataless {
-            let handle = native.withCString(encodedAs: UTF16.self) {
+            let handle = win32Path(native).withCString(encodedAs: UTF16.self) {
                 CreateFileW($0, 0, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
                             DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil)
             }
@@ -154,7 +174,7 @@ enum FileSystem {
     static func entries(in folder: URL) -> [WindowsEntry] {
         // Even asking Foundation only for directory/hidden flags reads the file size internally and can
         // trap when its low DWORD does not fit Int32 (swift-foundation#2096). Keep the whole walk native.
-        let pattern = folder.path.replacingOccurrences(of: "/", with: "\\") + "\\*"
+        let pattern = win32SearchPattern(in: folder.path)
         var found = WIN32_FIND_DATAW()
         let search = pattern.withCString(encodedAs: UTF16.self) {
             // FIND_FIRST_EX_LARGE_FETCH: one kernel/network round trip can return many entries.
@@ -187,7 +207,7 @@ enum FileSystem {
     /// The folder opens for listing. Cheaper than listing it: a cloud folder's top level can hold thousands of entries.
     static func canList(_ path: String) -> Bool {
         #if os(Windows)
-        let pattern = path.replacingOccurrences(of: "/", with: "\\") + "\\*"
+        let pattern = win32SearchPattern(in: path)
         var found = WIN32_FIND_DATAW()
         let search = pattern.withCString(encodedAs: UTF16.self) {
             // FIND_FIRST_EX_LARGE_FETCH: one kernel/network round trip can return many entries.

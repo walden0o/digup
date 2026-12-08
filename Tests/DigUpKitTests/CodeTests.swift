@@ -5,12 +5,7 @@ import Testing
 /// The code index: what's read in code folders, how code is cut into stretches of lines, and where it ends up.
 @Suite final class CodeTests {
     /// In Caches, not the temporary folder (see `LongFilesTests.folder`).
-    let folder: URL = {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let url = caches.appendingPathComponent("DigUpTests-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }()
+    let folder: URL = TestFolders.caches()
 
     deinit {
         try? FileManager.default.removeItem(at: folder)

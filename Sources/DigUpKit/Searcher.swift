@@ -357,12 +357,11 @@ public final class Searcher {
                 return found
             }
             let initialSegmentMap = try keywordSegments()
-            // With a usable meaning vector in a large index, bm25 is only a tie-break after coverage and cosine
-            // re-ranking. Scanning the first rows instead of sorting every broad hit is a deliberate approximation;
-            // exact/code lookups stay ordered because keyword rank is their primary signal. Keyword-only searches
-            // keep the old ordering too.
+            // With a usable meaning vector, bm25 is only a tie-break after coverage and cosine re-ranking. Scanning
+            // the first rows instead of sorting every broad hit is a deliberate approximation; exact/code lookups
+            // stay ordered because keyword rank is their primary signal. Keyword-only searches keep the old ordering.
             let exactLookup = Self.isLookup(terms) || identifier != nil
-            let rankedInitial = queryVector?.count != Vectors.dimension || exactLookup || rowFile.count < 4096
+            let rankedInitial = queryVector?.count != Vectors.dimension || exactLookup
             let initialSQL = """
                 SELECT fts.rowid, snippet(fts, 1, '«', '»', '…', 12), fts.original, fts.body,
                        bm25(fts, 3.0, 1.0) FROM fts
@@ -373,7 +372,9 @@ public final class Searcher {
                 guard let segment = initialSegmentMap.lookup(segmentID) else { return }
                 let file = segment.file
                 guard allowed(file) else { return }
-                bm25Best[file] = min(bm25Best[file] ?? .infinity, row.double(4))
+                let rowBM25 = row.double(4)
+                let previousBM25 = bm25Best[file] ?? .infinity
+                bm25Best[file] = min(previousBM25, rowBM25)
                 // Files past the first hundred keyword hits never enter `words`, so they can't pass coverage or use
                 // a proximity bonus. Don't scan their whole bodies: broad benchmark queries otherwise read hundreds
                 // of segments that cannot affect the ranking at all.
@@ -386,6 +387,19 @@ public final class Searcher {
                 // Pairs of characters are often in a file's name too, which then ranks first; a question is answered
                 // by the file's text, so a name matched by pairs gives way to the file's best matching text.
                 if let place = seen[file] {
+                    // Unordered scans can meet a weak page of a PDF before its stronger one. Keep the strongest
+                    // scanned segment as the file's keyword location even though rows no longer arrive in rank order.
+                    if rowBM25 < previousBM25 {
+                        let snippet = row.text(2).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(1)
+                        words[place] = (file, segmentID, snippet)
+                        if paired {
+                            if isName {
+                                if try !nameHasWhole(segmentID) { namesOnly.insert(file) } else { namesOnly.remove(file) }
+                            } else {
+                                namesOnly.remove(file)
+                            }
+                        }
+                    }
                     guard paired, !isName, namesOnly.remove(file) != nil else { return }
                     let snippet = row.text(2).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(1)
                     words[place] = (file, segmentID, snippet)

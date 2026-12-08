@@ -90,6 +90,22 @@ import Testing
         #expect(try searcher.search("commonword rareword", queryVector: vector(1)).first?.path == "/d/both.txt")
     }
 
+    @Test func unorderedHybridScanKeepsTheStrongerPageAsTheKeywordLocation() throws {
+        let store = try IndexStore(directory: folder.appendingPathComponent("hybrid-pages-\(UUID().uuidString)"))
+        var vector = [Float](repeating: 0, count: Vectors.dimension)
+        vector[0] = 1
+        let file = try store.insert(Candidate(path: "/d/pages.pdf", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                              device: 1))
+        try store.addSegment(file: file, kind: .page, modality: .text, loc: 1, text: "commonword filler",
+                             vector: vector)
+        let stronger = try store.addSegment(file: file, kind: .page, modality: .text, loc: 2,
+                                            text: "commonword rareword in the answer", vector: vector)
+        let searcher = try Searcher(store: store)
+        let hit = try searcher.search("commonword rareword", queryVector: vector, zGate: 100).first
+        #expect(hit?.segmentID == stronger)
+        #expect(hit?.loc == 2)
+    }
+
     @Test func rareKeywordOutranksCommonKeyword() throws {
         let store = try IndexStore(directory: folder.appendingPathComponent("idf-\(UUID().uuidString)"))
         for index in 0..<8 {

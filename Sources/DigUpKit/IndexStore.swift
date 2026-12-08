@@ -43,7 +43,7 @@ public struct VectorJob: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 14
+    static let schemaVersion: Int64 = 15
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -159,6 +159,7 @@ public final class IndexStore {
             if (1...11).contains(version) { try migrateVectorQueue() }
             if (1...12).contains(version) { try migrateVectorJobInputs() }
             if (1...13).contains(version) { try migrateVectorGeneration() }
+            if (1...14).contains(version) { try migrateSegmentGeneration() }
         }
     }
 
@@ -207,6 +208,7 @@ public final class IndexStore {
                 queued_at REAL NOT NULL
             );
             CREATE INDEX vector_queue_file ON vector_queue(file);
+            CREATE INDEX segments_keyword_map ON segments(id, file, kind);
             CREATE VIRTUAL TABLE fts USING fts5(\(Self.ftsColumns));
             INSERT INTO meta(key, value) VALUES('vector_generation', '0');
             INSERT INTO meta(key, value) VALUES('vector_cache_id', lower(hex(randomblob(16))));
@@ -226,6 +228,19 @@ public final class IndexStore {
             CREATE TRIGGER vector_generation_file_info AFTER UPDATE OF info, kind ON files
             WHEN json_extract(OLD.info, '$.pages') IS NOT json_extract(NEW.info, '$.pages') OR OLD.kind != NEW.kind BEGIN
                 INSERT INTO meta(key, value) VALUES('vector_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
+            INSERT INTO meta(key, value) VALUES('segment_generation', '0');
+            CREATE TRIGGER segment_generation_insert AFTER INSERT ON segments BEGIN
+                INSERT INTO meta(key, value) VALUES('segment_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
+            CREATE TRIGGER segment_generation_update AFTER UPDATE OF file, kind ON segments BEGIN
+                INSERT INTO meta(key, value) VALUES('segment_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
+            CREATE TRIGGER segment_generation_delete AFTER DELETE ON segments BEGIN
+                INSERT INTO meta(key, value) VALUES('segment_generation', '1')
                 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
             END;
             PRAGMA user_version = \(Self.schemaVersion);
@@ -437,6 +452,32 @@ public final class IndexStore {
             END;
             PRAGMA user_version = 14;
             """)
+    }
+
+    /// Schema 14 -> 15: a generation number for the segment-id-to-file mapping keyword search keeps in memory.
+    /// Unlike vector generation it changes on every segment insert or delete, not only embedded rows.
+    private func migrateSegmentGeneration() throws {
+        try db.execute("""
+            INSERT OR IGNORE INTO meta(key, value) VALUES('segment_generation', '0');
+            CREATE INDEX IF NOT EXISTS segments_keyword_map ON segments(id, file, kind);
+            CREATE TRIGGER IF NOT EXISTS segment_generation_insert AFTER INSERT ON segments BEGIN
+                INSERT INTO meta(key, value) VALUES('segment_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
+            CREATE TRIGGER IF NOT EXISTS segment_generation_update AFTER UPDATE OF file, kind ON segments BEGIN
+                INSERT INTO meta(key, value) VALUES('segment_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
+            CREATE TRIGGER IF NOT EXISTS segment_generation_delete AFTER DELETE ON segments BEGIN
+                INSERT INTO meta(key, value) VALUES('segment_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
+            PRAGMA user_version = 15;
+            """)
+    }
+
+    func segmentGeneration() throws -> Int64 {
+        try meta("segment_generation").flatMap(Int64.init) ?? 0
     }
 
     func vectorGeneration() throws -> Int64 {

@@ -134,6 +134,22 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory) && isDirectory.boolValue)
     }
 
+    @Test func removingAnIndexesVectorCacheKeepsLookalikeFiles() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorCacheRemove-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try makeStore(in: folder)
+        let file = try file(store, "/d/a.txt", 1)
+        try store.addSegment(file: file, kind: .chunk, modality: .text, vector: unit(0))
+        _ = try Searcher(store: store)
+        let report = folder.appendingPathComponent("index.vectors-notes.meta")
+        try "user report".write(to: report, atomically: false, encoding: .utf8)
+
+        IndexStore.removeVectorCache(for: store.file)
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        #expect(!names.contains { $0.hasPrefix("index.vectors-") && ($0.hasSuffix(".meta") || $0.hasSuffix(".f16")) && $0 != report.lastPathComponent })
+        #expect(FileManager.default.fileExists(atPath: report.path))
+    }
+
     @Test func schemaThirteenGainsVectorGenerationTriggers() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DigUpVectorMigration-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }

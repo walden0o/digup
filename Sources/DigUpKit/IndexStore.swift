@@ -102,6 +102,11 @@ public final class IndexStore {
         VectorCache.cleanOldFiles(in: self, keeping: (try? vectorGeneration()) ?? -1)
     }
 
+    /// Deletes the derived vector cache beside a database that is itself being deleted.
+    public static func removeVectorCache(for file: URL) {
+        VectorCache.removeAll(for: file)
+    }
+
     /// Bytes on disk: the database, its write-ahead log, and the persistent vector cache derived from it.
     public static func size(of file: URL) -> Int64 {
         var total = [file.path, file.path + "-wal"].reduce(0) { total, path in

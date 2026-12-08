@@ -358,6 +358,7 @@ nonisolated final class Engine: @unchecked Sendable {
         for path in [file.path, file.path + "-wal", file.path + "-shm"] where FileManager.default.fileExists(atPath: path) {
             try? FileManager.default.removeItem(atPath: path)
         }
+        IndexStore.removeVectorCache(for: file)
         log("code search off: the code index was deleted")
     }
 

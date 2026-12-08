@@ -224,6 +224,18 @@ enum VectorCache {
         (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeRegular
     }
 
+    /// Removes every cache file derived from `file` (used when its database itself is deleted). Exact-name matching is
+    /// deliberately the same as cleanup's: a lookalike user file is not ours to delete.
+    static func removeAll(for file: URL) {
+        let directory = file.deletingLastPathComponent()
+        let stem = file.deletingPathExtension().lastPathComponent
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] {
+            let url = directory.appendingPathComponent(name)
+            guard cacheFileName(name, stem: stem) != nil, isRegularFile(url) else { continue }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     /// Removes generations this search helper no longer needs. Failure is expected on Windows when another helper has
     /// one mapped; the files are small compared with the index and are retried whenever a new generation is written.
     static func cleanOldFiles(in store: IndexStore, keeping generation: Int64) {

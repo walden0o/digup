@@ -41,6 +41,33 @@ private struct VectorBatchScoringContext: @unchecked Sendable {
 }
 #endif
 
+/// One vector scan running beside independent SQLite keyword work. `@unchecked` is sound here because only the
+/// worker writes the results, the caller reads them after `wait()`, and the matrix/arrays are immutable meanwhile.
+private final class MeaningWork: @unchecked Sendable {
+    let matrix: VectorStorage?
+    let rows: Int
+    let query: [Float]
+    let modality: [Modality]
+    let setsScale: [Bool]
+    let workerLimit: Int
+    var scores: [Float] = []
+    var meaning: [Double] = []
+
+    init(matrix: VectorStorage?, rows: Int, query: [Float], modality: [Modality], setsScale: [Bool], workerLimit: Int) {
+        self.matrix = matrix
+        self.rows = rows
+        self.query = query
+        self.modality = modality
+        self.setsScale = setsScale
+        self.workerLimit = workerLimit
+    }
+
+    func run() {
+        scores = Searcher.score(matrix: matrix, rows: rows, query: query, workerLimit: workerLimit)
+        meaning = Searcher.meaning(scores, modality, setsScale: setsScale)
+    }
+}
+
 /// Hybrid search: meaning (EmbeddingGemma's vectors) + words (FTS5).
 ///
 /// Meaning is the model's cosine similarity, put on one scale per query (`meaning`): every vector is scored anyway, so
@@ -282,6 +309,18 @@ public final class Searcher {
                        zGate: Double = 2.0, wordWeight: Double? = nil, prefixLast: Bool = false) throws -> [SearchHit] {
         let wordWeight = wordWeight ?? (isCode ? Self.codeWordWeight : Self.wordWeight)
         if queryVector != nil, !vectorsLoaded { try reload() }
+        let (terms, identifier, groups, snippetTerms, paired) = try queryWords(text, prefixLast: prefixLast)
+        let patterns = groups.flatMap { $0 }
+        var meaningResult: (scores: [Float], meaning: [Double])?
+        var meaningWork: (work: MeaningWork, item: DispatchWorkItem)?
+        if !patterns.isEmpty, rowFile.count >= 4096, let query = queryVector, query.count == Vectors.dimension {
+            let work = MeaningWork(matrix: matrix, rows: rowFile.count, query: query,
+                                   modality: rowModality, setsScale: rowSetsScale,
+                                   workerLimit: max(1, ProcessInfo.processInfo.activeProcessorCount - 1))
+            let item = DispatchWorkItem { work.run() }
+            DispatchQueue.global().async(execute: item)
+            meaningWork = (work, item)
+        }
         let filteredKinds = kinds == nil ? nil : try fileKinds()
         let allowed = { (file: Int64) -> Bool in kinds == nil || filteredKinds?[file].map { kinds!.contains($0) } ?? false }
 
@@ -289,35 +328,9 @@ public final class Searcher {
         // screenshot this is also the late fusion of its picture and OCR vectors: calibrated separately by modality,
         // then the better one represents the file.
         var best: [Int64: (z: Double, cosine: Double, row: Int)] = [:]
-        if let query = queryVector, query.count == Vectors.dimension, !rowFile.isEmpty {
-            let scores = score(query)
-            let meaning = Self.meaning(scores, rowModality, setsScale: rowSetsScale)
-            // Rows come in segment order, so a file's vectors are usually contiguous. Carry the current file's best
-            // in locals and touch the dictionary only when the file changes; non-contiguous rows still merge through it.
-            let unfiltered = kinds == nil
-            var currentFile: Int64?
-            var current: (z: Double, cosine: Double, row: Int)?
-            func storeCurrent() {
-                if let currentFile, let current { best[currentFile] = current }
-            }
-            for row in 0..<scores.count {
-                let file = rowFile[row]
-                guard unfiltered || allowed(file) else { continue }
-                if file != currentFile {
-                    storeCurrent()
-                    currentFile = file
-                    current = best[file]
-                }
-                let z = meaning[row]
-                if z > (current?.z ?? -.infinity) { current = (z, Double(scores[row]), row) }
-            }
-            storeCurrent()
-        }
 
         // Words: FTS5 with Porter stemming over file names, folder names, OCR, page and document text. A name from code
         // ("quantize_row_q8_0_ref") is matched as one phrase, as it's written.
-        let (terms, identifier, groups, snippetTerms, paired) = try queryWords(text, prefixLast: prefixLast)
-        let patterns = groups.flatMap { $0 }
         var words: [(file: Int64, segment: Int64, snippet: String?)] = []
         var coverage: [Int64: Double] = [:]   // IDF-weighted share for ranking
         var coverageShare: [Int64: Double] = [:]   // unweighted share for the recall gate, as before IDF weighting
@@ -440,6 +453,38 @@ public final class Searcher {
                     words[index] = (file, best.key, replacement)
                 }
             }
+        }
+
+        if let meaningWork {
+            meaningWork.item.wait()
+            meaningResult = (meaningWork.work.scores, meaningWork.work.meaning)
+        } else if let query = queryVector, query.count == Vectors.dimension, !rowFile.isEmpty {
+            let scores = Self.score(matrix: matrix, rows: rowFile.count, query: query)
+            meaningResult = (scores, Self.meaning(scores, rowModality, setsScale: rowSetsScale))
+        }
+        if let meaningResult {
+            let scores = meaningResult.scores
+            let meaning = meaningResult.meaning
+            // Rows come in segment order, so a file's vectors are usually contiguous. Carry the current file's best
+            // in locals and touch the dictionary only when the file changes; non-contiguous rows still merge through it.
+            let unfiltered = kinds == nil
+            var currentFile: Int64?
+            var current: (z: Double, cosine: Double, row: Int)?
+            func storeCurrent() {
+                if let currentFile, let current { best[currentFile] = current }
+            }
+            for row in 0..<scores.count {
+                let file = rowFile[row]
+                guard unfiltered || allowed(file) else { continue }
+                if file != currentFile {
+                    storeCurrent()
+                    currentFile = file
+                    current = best[file]
+                }
+                let z = meaning[row]
+                if z > (current?.z ?? -.infinity) { current = (z, Double(scores[row]), row) }
+            }
+            storeCurrent()
         }
 
         // A file qualifies by standing out in meaning, or by containing at least half of the query's words.
@@ -738,8 +783,7 @@ public final class Searcher {
 
     /// Cosine similarity of `query` with every stored vector (all are L2-normalized): a matrix-vector product, done a
     /// block of rows at a time, each block turned into float32 first.
-    private func score(_ query: [Float]) -> [Float] {
-        let rows = rowFile.count
+    fileprivate static func score(matrix: VectorStorage?, rows: Int, query: [Float], workerLimit: Int? = nil) -> [Float] {
         var scores = [Float](repeating: 0, count: rows)
         guard let matrix, rows > 0 else { return scores }
         query.withUnsafeBufferPointer { query in
@@ -766,7 +810,7 @@ public final class Searcher {
 
                 // Large scans split cleanly by row: every worker reads its own contiguous slice and writes disjoint
                 // scores. Below a few thousand rows the thread-pool round trip costs more than it saves.
-                let workers = min(8, ProcessInfo.processInfo.activeProcessorCount, max(1, rows / 2048))
+                let workers = min(workerLimit ?? 8, ProcessInfo.processInfo.activeProcessorCount, max(1, rows / 2048))
                 if workers == 1 {
                     scoreRows(0, rows)
                 } else {
@@ -1074,7 +1118,7 @@ public final class Searcher {
         }
         if found == nil, let queryVector, queryVector.count == Vectors.dimension {
             if !vectorsLoaded { try reload() }
-            let scores = score(queryVector)
+            let scores = Self.score(matrix: matrix, rows: rowFile.count, query: queryVector)
             let rows = rowFile.indices.filter { rowFile[$0] == file }.sorted { scores[$0] > scores[$1] }
             for row in rows where try passage(ofSegment: rowSegment[row]) != nil {
                 found = (rowSegment[row], nil)

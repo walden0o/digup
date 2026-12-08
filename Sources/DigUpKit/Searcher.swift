@@ -41,6 +41,8 @@ private struct VectorBatchScoringContext: @unchecked Sendable {
 }
 #endif
 
+private struct InitialScanComplete: Error {}
+
 /// One vector scan running beside independent SQLite keyword work. `@unchecked` is sound here because only the
 /// worker writes the results, the caller reads them after `wait()`, and the matrix/arrays are immutable meanwhile.
 private final class MeaningWork: @unchecked Sendable {
@@ -101,6 +103,16 @@ public final class Searcher {
                 directFiles[id] = files[index]
                 directKinds[id] = kinds[index]
             }
+        }
+
+        /// Greatest FTS rowid belonging to any of `files`. FTS scans can then stop at that rowid: it is an exact
+        /// upper bound for every segment that can pass coverage, not an approximate cutoff.
+        func maximumID(for files: Set<Int64>) -> Int64? {
+            var maximum: Int64?
+            for index in ids.indices where files.contains(self.files[index]) {
+                maximum = max(maximum ?? 0, ids[index])
+            }
+            return maximum
         }
 
         func lookup(_ id: Int64) -> (file: Int64, kind: SegmentKind)? {
@@ -374,51 +386,60 @@ public final class Searcher {
                        bm25(fts, 3.0, 1.0) FROM fts
                 WHERE fts MATCH ?\(rankedInitial ? " ORDER BY bm25(fts, 3.0, 1.0)" : "") LIMIT 1000
                 """
-            try store.db.query(initialSQL, [.text(patterns.joined(separator: " OR "))]) { row in
-                let segmentID = row.int(0)
-                guard let segment = initialSegmentMap.lookup(segmentID) else { return }
-                let file = segment.file
-                guard allowed(file) else { return }
-                let rowBM25 = row.double(4)
-                let previousBM25 = bm25Best[file] ?? .infinity
-                bm25Best[file] = min(previousBM25, rowBM25)
-                // Files past the first hundred keyword hits never enter `words`, so they can't pass coverage or use
-                // a proximity bonus. Don't scan their whole bodies: broad benchmark queries otherwise read hundreds
-                // of segments that cannot affect the ranking at all.
-                guard seen[file] != nil || words.count < 100 else { return }
-                if let body = row.text(3), !termPieces.isEmpty,
-                   let closeness = Self.proximity(of: termPieces, in: body) {
-                    proximity[file] = max(proximity[file] ?? 0, closeness)
-                }
-                let isName = segment.kind == .name
-                // Pairs of characters are often in a file's name too, which then ranks first; a question is answered
-                // by the file's text, so a name matched by pairs gives way to the file's best matching text.
-                if let place = seen[file] {
-                    // Unordered scans can meet a weak page of a PDF before its stronger one. Keep the strongest
-                    // scanned segment as the file's keyword location even though rows no longer arrive in rank order.
-                    if rowBM25 < previousBM25 {
-                        let snippet = row.text(2).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(1)
-                        words[place] = (file, segmentID, snippet)
-                        if paired {
-                            if isName {
-                                if try !nameHasWhole(segmentID) { namesOnly.insert(file) } else { namesOnly.remove(file) }
-                            } else {
-                                namesOnly.remove(file)
+            var unseenAfterFull = 0
+            do {
+                try store.db.query(initialSQL, [.text(patterns.joined(separator: " OR "))]) { row in
+                    let segmentID = row.int(0)
+                    guard let segment = initialSegmentMap.lookup(segmentID) else { return }
+                    let file = segment.file
+                    guard allowed(file) else { return }
+                    let rowBM25 = row.double(4)
+                    let previousBM25 = bm25Best[file] ?? .infinity
+                    bm25Best[file] = min(previousBM25, rowBM25)
+                    // Files past the first hundred keyword hits never enter `words`, so they can't pass coverage or use
+                    // a proximity bonus. Scan only a small horizon past that point: rows for a file already in `words`
+                    // can still improve its page choice, but run after run of new files cannot affect the ranking.
+                    // Only the unordered hybrid scan stops early: an ordered scan has already paid to sort every hit.
+                    if seen[file] == nil && words.count >= 100 {
+                        unseenAfterFull += 1
+                        if !rankedInitial && unseenAfterFull >= 50 { throw InitialScanComplete() }
+                        return
+                    }
+                    unseenAfterFull = 0
+                    if let body = row.text(3), !termPieces.isEmpty,
+                       let closeness = Self.proximity(of: termPieces, in: body) {
+                        proximity[file] = max(proximity[file] ?? 0, closeness)
+                    }
+                    let isName = segment.kind == .name
+                    // Pairs of characters are often in a file's name too, which then ranks first; a question is answered
+                    // by the file's text, so a name matched by pairs gives way to the file's best matching text.
+                    if let place = seen[file] {
+                        // Unordered scans can meet a weak page of a PDF before its stronger one. Keep the strongest
+                        // scanned segment as the file's keyword location even though rows no longer arrive in rank order.
+                        if rowBM25 < previousBM25 {
+                            let snippet = row.text(2).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(1)
+                            words[place] = (file, segmentID, snippet)
+                            if paired {
+                                if isName {
+                                    if try !nameHasWhole(segmentID) { namesOnly.insert(file) } else { namesOnly.remove(file) }
+                                } else {
+                                    namesOnly.remove(file)
+                                }
                             }
                         }
+                        guard paired, !isName, namesOnly.remove(file) != nil else { return }
+                        let snippet = row.text(2).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(1)
+                        words[place] = (file, segmentID, snippet)
+                        return
                     }
-                    guard paired, !isName, namesOnly.remove(file) != nil else { return }
+                    guard words.count < 100 else { return }
+                    // Text that normalizing changed is quoted as it's written (with its hamza, harakat, joiners).
                     let snippet = row.text(2).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(1)
-                    words[place] = (file, segmentID, snippet)
-                    return
+                    seen[file] = words.count
+                    if paired, isName, try !nameHasWhole(segmentID) { namesOnly.insert(file) }
+                    words.append((file, segmentID, snippet))
                 }
-                guard words.count < 100 else { return }
-                // Text that normalizing changed is quoted as it's written (with its hamza, harakat, joiners).
-                let snippet = row.text(2).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(1)
-                seen[file] = words.count
-                if paired, isName, try !nameHasWhole(segmentID) { namesOnly.insert(file) }
-                words.append((file, segmentID, snippet))
-            }
+            } catch is InitialScanComplete {}
             if !words.isEmpty {
                 // Counted, then divided once: adding 1/12 six times comes to just under the half a file needs.
                 // All patterns go in one compound statement: a long Chinese question otherwise costs one FTS query
@@ -429,19 +450,22 @@ public final class Searcher {
                 }
                 var matched: [Int64: Set<Int>] = [:]   // file → flat patterns it has
                 var matchedSegments: [Int64: (file: Int64, kind: String, groups: Set<Int>)] = [:]
+                let segmentMap = try keywordSegments()
+                let candidateFiles = Set(words.map(\.file))
+                // Read only the posting lists here. Filtering by file in SQL made SQLite look up every matching
+                // row in `segments`; for a broad term that join costs several times more than the FTS scan. The
+                // rowid ceiling is exact: every segment of every candidate file is at or below their greatest rowid.
+                let coverageCeiling = segmentMap.maximumID(for: candidateFiles) ?? 0
                 // SQLite caps compound SELECTs, so very long queries go in batches; a normal question is one statement.
                 for batchStart in stride(from: 0, to: patternsFlat.count, by: 100) {
                     let batch = Array(patternsFlat[batchStart..<min(batchStart + 100, patternsFlat.count)])
                     let matches = batch.enumerated().map { index, _ in
-                        "SELECT \(batchStart + index) AS pattern, rowid AS segment FROM fts WHERE fts MATCH ?"
+                        "SELECT \(batchStart + index) AS pattern, rowid AS segment FROM fts WHERE fts MATCH ? AND rowid <= ?"
                     }.joined(separator: " UNION ALL ")
-                    let segmentMap = try keywordSegments()
-                    let candidateFiles = Set(words.map(\.file))
-                    // Read only the posting lists here. Filtering by file in SQL made SQLite look up every matching
-                    // row in `segments`; for a broad term that join costs several times more than the FTS scan.
+                    let bindings: [SQLValue] = batch.flatMap { [.text($0.pattern), .int(coverageCeiling)] }
                     try store.db.query("""
                         SELECT matches.pattern, matches.segment FROM (\(matches)) matches
-                        """, batch.map { .text($0.pattern) }) { row in
+                        """, bindings) { row in
                         let flat = Int(row.int(0))
                         let segment = row.int(1)
                         guard let details = segmentMap.lookup(segment), candidateFiles.contains(details.file) else { return }

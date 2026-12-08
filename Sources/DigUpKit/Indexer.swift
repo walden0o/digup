@@ -460,6 +460,10 @@ public final class Indexer {
                         jobsByHash[hash] = [job]
                     }
                 }
+                // An external embedder's source is unknown until it starts. Even a fully cached batch has to make
+                // that check once: otherwise a worker change could be missed precisely because no prompt needs
+                // inference. llama.cpp is checked ahead of time through `embedderSource`, so it keeps the savings.
+                if !cacheHits.isEmpty, embedderSource == nil { _ = try embeddingWorker() }
                 // Cache hits cost no model time and are committed before any new embedding work, so a later failure
                 // cannot lose them. Exact duplicate prompts inside this batch are embedded once as well.
                 if !cacheHits.isEmpty {

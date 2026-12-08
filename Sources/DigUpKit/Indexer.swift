@@ -1146,6 +1146,16 @@ public final class Indexer {
         }
         let wordPageNumbers = Set(wordPages.map(\.number))
         try store.db.transaction {
+            var info = later ? try store.info(of: file.id) : [:]
+            info["pages"] = "\(total)"
+            info["scanned_pages"] = "\((info["scanned_pages"].flatMap(Int.init) ?? 0) + imagePages.count)"
+            info["read_to"] = unread ? "\(read.upperBound)" : nil
+            info["read_end"] = unread ? "\(end)" : nil
+            let detail = unread ? "read to page \(read.upperBound) of \(total)"
+                : end < total ? "the first \(end) of \(total) pages" : nil
+            // Vectors written below use the page count to decide whether they take part in score calibration.
+            try store.finish(file.id, state: unread ? "partial" : "done", detail: detail, info: info)
+
             // Meaning only: the garbled words are never shown or matched against what you type.
             for (offset, page) in garbledPages.enumerated() {
                 let vector: [Float]? = defersVectors ? nil : garbledVectors[offset]
@@ -1186,14 +1196,6 @@ public final class Indexer {
                                          vector: embedding.vector)
                 }
             }
-            var info = later ? try store.info(of: file.id) : [:]
-            info["pages"] = "\(total)"
-            info["scanned_pages"] = "\((info["scanned_pages"].flatMap(Int.init) ?? 0) + imagePages.count)"
-            info["read_to"] = unread ? "\(read.upperBound)" : nil
-            info["read_end"] = unread ? "\(end)" : nil
-            let detail = unread ? "read to page \(read.upperBound) of \(total)"
-                : end < total ? "the first \(end) of \(total) pages" : nil
-            try store.finish(file.id, state: unread ? "partial" : "done", detail: detail, info: info)
         }
         let ocr = pages.filter(\.ocr).count
         let span = later ? "pages \(read.lowerBound + 1)–\(read.upperBound) of \(total)" : "\(pages.count)/\(total) pages"

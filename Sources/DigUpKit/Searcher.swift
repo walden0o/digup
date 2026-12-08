@@ -155,6 +155,15 @@ public final class Searcher {
         releaseVectors()
         try reloadFiles()
         let generation = try store.vectorGeneration()
+        if let stored = VectorFileStore.load(from: store, generation: generation) {
+            matrix = stored.matrix
+            rowSegment = stored.rowSegment
+            rowFile = stored.rowFile
+            rowModality = stored.rowModality
+            rowSetsScale = stored.rowSetsScale
+            vectorsLoaded = true
+            return
+        }
         if let cached = VectorCache.load(from: store, generation: generation) {
             matrix = cached.matrix
             rowSegment = cached.rowSegment
@@ -162,6 +171,13 @@ public final class Searcher {
             rowModality = cached.rowModality
             rowSetsScale = cached.rowSetsScale
             vectorsLoaded = true
+            // Version-2 caches are only a compatibility bridge now. Convert an idle one once so later vectors can
+            // append to the store; while indexing is still producing vectors, wait rather than copy a soon-stale matrix.
+            if (try? store.hasVectorJobs()) == false {
+                try? VectorFileStore.writeSnapshot(to: store, generation: generation, matrix: cached.matrix,
+                                                   rowSegment: cached.rowSegment, rowFile: cached.rowFile,
+                                                   rowModality: cached.rowModality, rowSetsScale: cached.rowSetsScale)
+            }
             return
         }
         var rows = 0
@@ -196,9 +212,9 @@ public final class Searcher {
         // cache whose queued vectors are about to obsolete it would cost more than it saves.
         if rowFile.count == rows, (try? store.vectorGeneration()) == generation,
            (try? store.hasVectorJobs()) == false {
-            try? VectorCache.write(to: store, generation: generation, matrix: matrix,
-                                   rowSegment: rowSegment, rowFile: rowFile,
-                                   rowModality: rowModality, rowSetsScale: rowSetsScale)
+            try? VectorFileStore.writeSnapshot(to: store, generation: generation, matrix: matrix,
+                                               rowSegment: rowSegment, rowFile: rowFile,
+                                               rowModality: rowModality, rowSetsScale: rowSetsScale)
         }
     }
 
@@ -636,7 +652,9 @@ public final class Searcher {
     public func similar(toFile file: Int64, limit: Int = 20, zGate: Double = 2.0) throws -> [SearchHit] {
         if !vectorsLoaded { try reload() }
         guard let matrix, !rowFile.isEmpty else { return [] }
-        let sources = rowFile.indices.filter { rowFile[$0] == file }
+        // Append-only vector files are ordered by vector generation rather than segment id. Feed centroids in
+        // segment order so compacting or incrementally extending the store does not change this approximation.
+        let sources = rowFile.indices.filter { rowFile[$0] == file }.sorted { rowSegment[$0] < rowSegment[$1] }
         guard !sources.isEmpty else { return [] }
         // The file's vectors are all L2-normalized, and k-means keeps its centroids normalized: cosine is dot.
         var scores = [Float](repeating: -.infinity, count: rowFile.count)

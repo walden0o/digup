@@ -43,7 +43,7 @@ public struct VectorJob: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 16
+    static let schemaVersion: Int64 = 17
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -89,22 +89,32 @@ public final class IndexStore {
     public static let codeFile = "code.sqlite"
 
     public let file: URL
+    var vectorStoreAppender: VectorStoreAppender?
 
     public init(directory: URL, file name: String = IndexStore.mainFile) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         self.directory = directory
         file = directory.appendingPathComponent(name)
         db = try Database(path: file.path)
+        db.beforeCommit = { [weak self] in _ = self?.vectorStoreAppender?.flush() }
         // Missing removable-drive files are skipped only by this open helper: a new connection (or the next sync)
         // retries them, while they don't block the rest of this helper's vector queue.
         try db.execute("CREATE TEMP TABLE IF NOT EXISTS missing_vector_jobs(segment INTEGER PRIMARY KEY, token TEXT NOT NULL)")
         try migrate()
+        VectorFileStore.initializeIfEmpty(in: self)
         VectorCache.cleanOldFiles(in: self, keeping: (try? vectorGeneration()) ?? -1)
+        VectorFileStore.cleanOldFiles(in: self, keepingEpoch: VectorFileStore.currentEpoch(in: self))
+    }
+
+    deinit {
+        vectorStoreAppender?.close()
+        vectorStoreAppender = nil
     }
 
     /// Deletes the derived vector cache beside a database that is itself being deleted.
     public static func removeVectorCache(for file: URL) {
         VectorCache.removeAll(for: file)
+        VectorFileStore.removeAll(for: file)
     }
 
     /// Bytes on disk: the database, its write-ahead log, and the persistent vector cache derived from it.
@@ -113,9 +123,9 @@ public final class IndexStore {
             total + ((try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64) ?? 0)
         }
         let stem = file.deletingPathExtension().lastPathComponent
-        let prefix = "\(stem).vectors-"
+        let prefixes = ["\(stem).vectors-", "\(stem).vstore-"]
         for name in (try? FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)) ?? []
-        where name.hasPrefix(prefix) {
+        where prefixes.contains(where: { name.hasPrefix($0) }) {
             total += (try? FileManager.default.attributesOfItem(
                 atPath: file.deletingLastPathComponent().appendingPathComponent(name).path)[.size] as? Int64) ?? 0
         }
@@ -161,6 +171,7 @@ public final class IndexStore {
             if (1...13).contains(version) { try migrateVectorGeneration() }
             if (1...14).contains(version) { try migrateSegmentGeneration() }
             if (1...15).contains(version) { try migrateVectorPromptHashes() }
+            if (1...16).contains(version) { try migrateVectorFileInfoTrigger() }
         }
     }
 
@@ -229,7 +240,8 @@ public final class IndexStore {
                 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
             END;
             CREATE TRIGGER vector_generation_file_info AFTER UPDATE OF info, kind ON files
-            WHEN json_extract(OLD.info, '$.pages') IS NOT json_extract(NEW.info, '$.pages') OR OLD.kind != NEW.kind BEGIN
+            WHEN (json_extract(OLD.info, '$.pages') IS NOT json_extract(NEW.info, '$.pages') OR OLD.kind != NEW.kind)
+              AND EXISTS(SELECT 1 FROM segments WHERE file = NEW.id AND vec IS NOT NULL) BEGIN
                 INSERT INTO meta(key, value) VALUES('vector_generation', '1')
                 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
             END;
@@ -449,7 +461,8 @@ public final class IndexStore {
                 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
             END;
             CREATE TRIGGER IF NOT EXISTS vector_generation_file_info AFTER UPDATE OF info, kind ON files
-            WHEN json_extract(OLD.info, '$.pages') IS NOT json_extract(NEW.info, '$.pages') OR OLD.kind != NEW.kind BEGIN
+            WHEN (json_extract(OLD.info, '$.pages') IS NOT json_extract(NEW.info, '$.pages') OR OLD.kind != NEW.kind)
+              AND EXISTS(SELECT 1 FROM segments WHERE file = NEW.id AND vec IS NOT NULL) BEGIN
                 INSERT INTO meta(key, value) VALUES('vector_generation', '1')
                 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
             END;
@@ -490,6 +503,22 @@ public final class IndexStore {
         try db.execute("""
             CREATE INDEX IF NOT EXISTS segments_prompt_hash ON segments(prompt_hash) WHERE prompt_hash IS NOT NULL;
             PRAGMA user_version = 16;
+            """)
+    }
+
+    /// Schema 16 -> 17: file metadata only invalidates vector facts when that file has vectors. Two-phase indexing
+    /// writes a PDF's page count before its pages are embedded; invalidating the vector store then would make its
+    /// first appended generation unreachable for no semantic reason.
+    private func migrateVectorFileInfoTrigger() throws {
+        try db.execute("""
+            DROP TRIGGER IF EXISTS vector_generation_file_info;
+            CREATE TRIGGER vector_generation_file_info AFTER UPDATE OF info, kind ON files
+            WHEN (json_extract(OLD.info, '$.pages') IS NOT json_extract(NEW.info, '$.pages') OR OLD.kind != NEW.kind)
+              AND EXISTS(SELECT 1 FROM segments WHERE file = NEW.id AND vec IS NOT NULL) BEGIN
+                INSERT INTO meta(key, value) VALUES('vector_generation', '1')
+                ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
+            END;
+            PRAGMA user_version = 17;
             """)
     }
 
@@ -760,23 +789,52 @@ public final class IndexStore {
 
     // MARK: Segments
 
+    /// Whether this segment's vector takes part in z-score calibration. This mirrors the row selection in
+    /// `Searcher.reload`, computed here so an appended vector-store row need not be recalculated on every load.
+    private func vectorSetsScale(file: Int64, kind: SegmentKind, loc: Double?) -> Bool {
+        var fileKind = ""
+        var pages = 0
+        do {
+            try db.query("""
+                SELECT kind, CAST(json_extract(info, '$.pages') AS INTEGER) FROM files WHERE id = ?
+                """, [.int(file)]) { row in
+                fileKind = row.text(0) ?? ""
+                pages = Int(row.int(1))
+            }
+        } catch { return true }
+        let steps = IndexOptions()
+        let place = Int(loc ?? 0)
+        let later = fileKind == FileKind.pdf.rawValue
+            ? kind != .chunk && pages > steps.bigPDFPages && place > steps.pdfStep
+            : kind == .chunk && place > steps.docStep
+        return !later
+    }
+
     /// Adds a segment; `text` goes into keyword search (normalized, see `SearchText`), `vector` into meaning search.
     @discardableResult
     public func addSegment(file: Int64, kind: SegmentKind, modality: Modality, loc: Double? = nil, locEnd: Double? = nil,
                            excerpt: String? = nil, text: String? = nil, vector: [Float]? = nil,
                            promptHash: String? = nil) throws -> Int64 {
-        try db.transaction {   // the segment and its keyword text together
+        let setsScale = vector == nil ? true : vectorSetsScale(file: file, kind: kind, loc: loc)
+        let halfVector = vector.map(Vectors.half)
+        return try db.transaction {   // the segment and its keyword text together
+            let generationBefore = try vectorGeneration()
             try db.run("""
                 INSERT INTO segments(file, kind, modality, loc, loc_end, excerpt, vec, prompt_hash)
                 VALUES(?, ?, ?, ?, ?, ?, ?, ?)
                 """, [.int(file), .text(kind.rawValue), .text(vector == nil ? Modality.none.rawValue : modality.rawValue),
                       .optional(loc), .optional(locEnd), .optional(excerpt),
-                      vector.map { .blob(Vectors.half($0)) } ?? .null, promptHash.map(SQLValue.text) ?? .null])
+                      halfVector.map(SQLValue.blob) ?? .null, promptHash.map(SQLValue.text) ?? .null])
+            let id = db.lastInsertID
+            if let halfVector {
+                VectorFileStore.append(to: self, expectedGeneration: generationBefore, segment: id, file: file,
+                                       modality: modality, setsScale: setsScale, halfVector: halfVector)
+            }
             if let text, !text.isEmpty {
                 try db.run("INSERT INTO fts(rowid, name, body, original) VALUES(?, '', ?, ?)",
-                           [.int(db.lastInsertID)] + Self.keywordText(text))
+                           [.int(id)] + Self.keywordText(text))
             }
-            return db.lastInsertID
+            return id
         }
     }
 
@@ -835,11 +893,27 @@ public final class IndexStore {
     /// vector is correctly dropped.
     func applyVector(segment: Int64, token: String, vector: [Float], modality: Modality,
                      promptHash: String? = nil) throws {
+        let generationBefore = try vectorGeneration()
+        let halfVector = Vectors.half(vector)
         try db.run("""
             UPDATE segments SET vec = ?, modality = ?, prompt_hash = coalesce(?, prompt_hash)
-            WHERE id = ? AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
-            """, [.blob(Vectors.half(vector)), .text(modality.rawValue),
+            WHERE id = ? AND vec IS NULL AND EXISTS(SELECT 1 FROM vector_queue WHERE segment = ? AND token = ?)
+            """, [.blob(halfVector), .text(modality.rawValue),
                   promptHash.map(SQLValue.text) ?? .null, .int(segment), .int(segment), .text(token)])
+        if db.changes() > 0 {
+            var facts: (file: Int64, kind: SegmentKind, loc: Double)?
+            try db.query("""
+                SELECT s.file, s.kind, coalesce(s.loc, 0) FROM segments s WHERE s.id = ?
+                """, [.int(segment)]) { row in
+                facts = (row.int(0), SegmentKind(rawValue: row.text(1) ?? "") ?? .chunk, row.double(2))
+            }
+            if let facts {
+                VectorFileStore.append(to: self, expectedGeneration: generationBefore, segment: segment,
+                                       file: facts.file, modality: modality,
+                                       setsScale: vectorSetsScale(file: facts.file, kind: facts.kind, loc: facts.loc),
+                                       halfVector: halfVector)
+            }
+        }
         try db.run("DELETE FROM vector_queue WHERE segment = ? AND token = ?", [.int(segment), .text(token)])
     }
 

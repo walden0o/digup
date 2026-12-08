@@ -110,7 +110,7 @@ final class VectorStorage {
     }
 
     /// Maps a persistent float16 matrix read-only. The separate conversion block is normal writable memory.
-    init?(mappingFile path: String, rows: Int) {
+    init?(mappingFile path: String, rows: Int, exactSize: Bool = true) {
         guard rows > 0 else { return nil }
         let halfBytes = rows * Vectors.dimension * MemoryLayout<Float16>.stride
         bytes = halfBytes
@@ -122,13 +122,13 @@ final class VectorStorage {
         }
         guard let file, file != INVALID_HANDLE_VALUE else { return nil }
         var size = LARGE_INTEGER()
-        guard GetFileSizeEx(file, &size), size.QuadPart == Int64(halfBytes),
+        guard GetFileSizeEx(file, &size), exactSize ? size.QuadPart == Int64(halfBytes) : size.QuadPart >= Int64(halfBytes),
               let mapping = CreateFileMappingW(file, nil, DWORD(PAGE_READONLY), 0, 0, nil)
         else {
             CloseHandle(file)
             return nil
         }
-        guard let view = MapViewOfFile(mapping, DWORD(FILE_MAP_READ), 0, 0, 0) else {
+        guard let view = MapViewOfFile(mapping, DWORD(FILE_MAP_READ), 0, 0, exactSize ? 0 : SIZE_T(halfBytes)) else {
             CloseHandle(mapping)
             CloseHandle(file)
             return nil
@@ -140,7 +140,7 @@ final class VectorStorage {
         let fd = open(path, O_RDONLY)
         guard fd >= 0 else { return nil }
         var info = stat()
-        guard fstat(fd, &info) == 0, Int64(info.st_size) == Int64(halfBytes) else {
+        guard fstat(fd, &info) == 0, exactSize ? Int64(info.st_size) == Int64(halfBytes) : Int64(info.st_size) >= Int64(halfBytes) else {
             close(fd)
             return nil
         }

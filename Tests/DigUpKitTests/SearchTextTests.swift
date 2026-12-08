@@ -123,6 +123,26 @@ import Testing
         #expect(hit?.loc == 2)
     }
 
+    @Test func coverageReadsCandidateSegmentsBeyondTheFirstMatchingRows() throws {
+        let store = try IndexStore(directory: folder.appendingPathComponent("coverage-ceiling-\(UUID().uuidString)"))
+        var fillers: [Int64] = []
+        for index in 0..<20 {
+            fillers.append(try store.insert(Candidate(path: "/d/filler\(index).txt", kind: .doc, size: 1, mtime: 1,
+                                                      inode: UInt64(index + 1), device: 1)))
+        }
+        let target = try store.insert(Candidate(path: "/d/target.txt", kind: .doc, size: 1, mtime: 1,
+                                                inode: 100, device: 1))
+        try store.addSegment(file: target, kind: .chunk, modality: .text, loc: 1, text: "alphazeta filler text")
+        for file in fillers {
+            try store.addSegment(file: file, kind: .chunk, modality: .text, loc: 1, text: "alphazeta filler text")
+        }
+        // Interleaving other files before this segment keeps the target's rows non-contiguous. Coverage still has
+        // to reach it: the rowid ceiling is the target file's greatest FTS row, not merely its first matching row.
+        try store.addSegment(file: target, kind: .chunk, modality: .text, loc: 2, text: "betazeta filler text")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        #expect(try searcher.search("alphazeta betazeta", queryVector: nil).first?.path == "/d/target.txt")
+    }
+
     @Test func rareKeywordOutranksCommonKeyword() throws {
         let store = try IndexStore(directory: folder.appendingPathComponent("idf-\(UUID().uuidString)"))
         for index in 0..<8 {

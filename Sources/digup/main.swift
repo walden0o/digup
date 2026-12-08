@@ -741,6 +741,9 @@ func bench(_ args: Arguments) throws {
                              "os_cache": "may be warm"]
 
     var vectorTimes: [Double] = [], hybridTimes: [Double] = [], similarTimes: [Double] = []
+    // The first similar lookup pays for the document's k-means representatives; later lookups reuse them while this
+    // searcher's vectors stay loaded. Report both instead of hiding the one-time cost in a warm P50.
+    let firstSimilar = try timed { _ = try searcher.similar(toFile: 1, limit: 20, zGate: 0) }
     for index in 0..<repeats {
         let query = bases[index % bases.count]
         vectorTimes.append(try timed { _ = try searcher.search(" ", queryVector: query, limit: 20) })
@@ -757,6 +760,7 @@ func bench(_ args: Arguments) throws {
     result["vector_search"] = timings(vectorTimes)
     result["hybrid_search"] = timings(hybridTimes)
     var similarResult = timings(similarTimes)
+    similarResult["first_ms"] = firstSimilar * 1000
     similarResult["source_vectors"] = min(200, vectorCount)
     result["similar_search"] = similarResult
 

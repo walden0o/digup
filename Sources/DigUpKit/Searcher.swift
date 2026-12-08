@@ -54,6 +54,9 @@ public final class Searcher {
     var rowModality: [Modality] = []
     /// False for the vectors the later pass adds (`Indexer.finishLongFiles`): scored, but they don't set the scale.
     private var rowSetsScale: [Bool] = []
+    /// K-means representatives derived from the loaded matrix, cleared with it. A long document's clustering cost is
+    /// paid once per loaded vector generation rather than on every repeated Find Similar.
+    private var similarRepresentatives: [Int64: [Float]] = [:]
     private var fileKind: [Int64: FileKind]?
     public private(set) var vectorSource: String?
     /// False after `releaseVectors()` (or `loadVectors: false`): keyword search still works, and the next search with
@@ -131,6 +134,7 @@ public final class Searcher {
         rowSegment = []
         rowModality = []
         rowSetsScale = []
+        similarRepresentatives = [:]
         vectorsLoaded = false
     }
 
@@ -446,15 +450,17 @@ public final class Searcher {
         return hits
     }
 
-    /// Files like `file`, by meaning alone: every vector scored against the file's own vectors, the best pair
-    /// counts. A picture finds pictures that look like it, a document the documents about the same thing, a video
-    /// what's like its frames or its sound. The file itself is out. Words play no part: there's no query to have any.
+    /// Files like `file`, by meaning alone. A long file's hundreds of page vectors are reduced to a few
+    /// document-level centroids (up to four clusters, not one average that dilutes every topic), those are scored
+    /// as one batch, and the strongest match counts. A picture finds pictures that look like it, a document the
+    /// documents about the same thing, a video what's like its frames or its sound. The file itself is out. Words play
+    /// no part: there's no query to have any.
     public func similar(toFile file: Int64, limit: Int = 20, zGate: Double = 2.0) throws -> [SearchHit] {
         if !vectorsLoaded { try reload() }
         guard let matrix, !rowFile.isEmpty else { return [] }
         let sources = rowFile.indices.filter { rowFile[$0] == file }
         guard !sources.isEmpty else { return [] }
-        // The strongest pair of one of the file's vectors and each row. (They're all L2-normalized: cosine is dot.)
+        // The file's vectors are all L2-normalized, and k-means keeps its centroids normalized: cosine is dot.
         var scores = [Float](repeating: -.infinity, count: rowFile.count)
         var flatSources: [Float] = []
         flatSources.reserveCapacity(sources.count * Vectors.dimension)
@@ -466,14 +472,16 @@ public final class Searcher {
             }
             flatSources.append(contentsOf: query)
         }
-        // A long PDF can have hundreds of source vectors. Score them in small groups: exact answers don't change,
-        // but the matrix is read once a group instead of once a page.
-        for first in stride(from: 0, to: sources.count, by: 8) {
-            let count = min(8, sources.count - first)
-            let group = Array(flatSources[(first * Vectors.dimension)..<((first + count) * Vectors.dimension)])
-            scoreMaximum(queries: group, queryCount: count, into: &scores)
+        let representatives: [Float]
+        if let cached = similarRepresentatives[file] {
+            representatives = cached
+        } else {
+            representatives = Self.documentCentroids(flatSources, vectorCount: sources.count)
+            if similarRepresentatives.count >= 32 { similarRepresentatives.removeAll() }
+            similarRepresentatives[file] = representatives
         }
-        // The scale is the other files': the file's own vectors score a perfect 1 against themselves, which
+        scoreMaximum(queries: representatives, queryCount: representatives.count / Vectors.dimension, into: &scores)
+        // The scale is the other files': the file's own vectors match its document centroids unusually well, which
         // would pull the mean up and the deviation wide, and the best match's z down under the gate.
         let scale = zip(rowSetsScale, rowFile).map { $0 && $1 != file }
         let meaning = Self.meaning(scores, rowModality, setsScale: scale)
@@ -502,6 +510,105 @@ public final class Searcher {
                                   info: file.info, focus: nil))
         }
         return hits
+    }
+
+    /// A small set of document-level representative vectors for `similar`. Deterministic k-means keeps as many as
+    /// four centroids, so a long PDF costs one small batched matrix scan rather than one scan for every few pages.
+    /// Inputs and outputs are query-major contiguous vectors of `Vectors.dimension` normalized floats.
+    static func documentCentroids(_ flatVectors: [Float], vectorCount: Int, maximum: Int = 4) -> [Float] {
+        let dimension = Vectors.dimension
+        let clusterCount = min(maximum, vectorCount)
+        guard vectorCount > 0, clusterCount > 0, flatVectors.count == vectorCount * dimension else { return [] }
+        guard vectorCount > maximum else { return flatVectors }
+
+        @inline(__always)
+        func dot(_ first: [Float], _ firstRow: Int, _ second: [Float], _ secondRow: Int) -> Float {
+            let firstOffset = firstRow * dimension, secondOffset = secondRow * dimension
+            var total: Float = 0
+            for index in 0..<dimension { total += first[firstOffset + index] * second[secondOffset + index] }
+            return total
+        }
+        func normalize(_ centroid: inout [Float], at cluster: Int) -> Bool {
+            let offset = cluster * dimension
+            var squares: Float = 0
+            for index in 0..<dimension { squares += centroid[offset + index] * centroid[offset + index] }
+            guard squares > 1e-12 else { return false }
+            let scale = 1 / squares.squareRoot()
+            for index in 0..<dimension { centroid[offset + index] *= scale }
+            return true
+        }
+
+        var mean = [Float](repeating: 0, count: dimension)
+        for row in 0..<vectorCount {
+            let offset = row * dimension
+            for index in 0..<dimension { mean[index] += flatVectors[offset + index] }
+        }
+        var centroids = [Float](repeating: 0, count: clusterCount * dimension)
+        var chosen = Set<Int>()
+        var first = 0
+        var strongest = -Float.infinity
+        for row in 0..<vectorCount {
+            let offset = row * dimension
+            var similarity: Float = 0
+            for index in 0..<dimension { similarity += flatVectors[offset + index] * mean[index] }
+            if similarity > strongest {
+                strongest = similarity
+                first = row
+            }
+        }
+
+        var nearest = [Float](repeating: -.infinity, count: vectorCount)   // each vector's closest chosen centroid
+        func addCentroid(_ row: Int, cluster: Int) {
+            chosen.insert(row)
+            let source = row * dimension, target = cluster * dimension
+            for index in 0..<dimension { centroids[target + index] = flatVectors[source + index] }
+            for item in 0..<vectorCount {
+                let similarity = dot(flatVectors, item, centroids, cluster)
+                nearest[item] = max(nearest[item], similarity)
+            }
+        }
+        addCentroid(first, cluster: 0)
+        for cluster in 1..<clusterCount {
+            var farthest = 0
+            var lowest = Float.infinity
+            for row in 0..<vectorCount where !chosen.contains(row) {
+                if nearest[row] < lowest {
+                    lowest = nearest[row]
+                    farthest = row
+                }
+            }
+            addCentroid(farthest, cluster: cluster)
+        }
+
+        // Three Lloyd iterations are enough here: the input is already normalized page/frame/chunk vectors, and the
+        // objective is a stable small set of topic representatives rather than a converged clustering model.
+        for _ in 0..<3 {
+            var sums = [Float](repeating: 0, count: clusterCount * dimension)
+            var counts = [Int](repeating: 0, count: clusterCount)
+            for row in 0..<vectorCount {
+                var best = 0
+                var strongest = -Float.infinity
+                for cluster in 0..<clusterCount {
+                    let similarity = dot(flatVectors, row, centroids, cluster)
+                    if similarity > strongest {
+                        strongest = similarity
+                        best = cluster
+                    }
+                }
+                counts[best] += 1
+                let source = row * dimension, target = best * dimension
+                for index in 0..<dimension { sums[target + index] += flatVectors[source + index] }
+            }
+            for cluster in 0..<clusterCount where counts[cluster] > 0 {
+                // Opposed vectors can cancel exactly; keep that cluster's previous nonzero centroid rather than
+                // turning the representative into a zero vector.
+                if normalize(&sums, at: cluster) {
+                    let source = cluster * dimension
+                    for index in 0..<dimension { centroids[source + index] = sums[source + index] }
+                }
+            }
+        }
+        return centroids
     }
 
     /// The file's id by its path, for `similar`: nil when it isn't in the index.

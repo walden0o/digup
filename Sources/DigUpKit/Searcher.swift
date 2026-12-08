@@ -361,7 +361,10 @@ public final class Searcher {
             // the first rows instead of sorting every broad hit is a deliberate approximation; exact/code lookups
             // stay ordered because keyword rank is their primary signal. Keyword-only searches keep the old ordering.
             let exactLookup = Self.isLookup(terms) || identifier != nil
-            let rankedInitial = queryVector?.count != Vectors.dimension || exactLookup
+            // While vectors are absent or still queued there is no semantic score that can recover a strong keyword
+            // file crowded out of the first hundred, so those transitional indexes keep exact bm25 ordering.
+            let vectorsComplete = !rowFile.isEmpty && (try? store.vectorQueueCount()) == 0
+            let rankedInitial = queryVector?.count != Vectors.dimension || exactLookup || !vectorsComplete
             let initialSQL = """
                 SELECT fts.rowid, snippet(fts, 1, '«', '»', '…', 12), fts.original, fts.body,
                        bm25(fts, 3.0, 1.0) FROM fts

@@ -90,6 +90,23 @@ import Testing
         #expect(try searcher.search("commonword rareword", queryVector: vector(1)).first?.path == "/d/both.txt")
     }
 
+    @Test func hybridSearchWithoutStoredVectorsKeepsBM25Ordering() throws {
+        let store = try IndexStore(directory: folder.appendingPathComponent("hybrid-no-vectors-\(UUID().uuidString)"))
+        for index in 0..<100 {
+            let file = try store.insert(Candidate(path: "/d/common\(index).txt", kind: .doc, size: 1, mtime: 1,
+                                                  inode: UInt64(index + 1), device: 1))
+            try store.addSegment(file: file, kind: .chunk, modality: .text, loc: 1, text: "commonword filler")
+        }
+        let strongest = try store.insert(Candidate(path: "/d/strongest.txt", kind: .doc, size: 1, mtime: 1,
+                                                   inode: 101, device: 1))
+        try store.addSegment(file: strongest, kind: .chunk, modality: .text, loc: 1,
+                             text: "commonword rareword in the strongest answer")
+        var query = [Float](repeating: 0, count: Vectors.dimension)
+        query[0] = 1
+        let searcher = try Searcher(store: store)
+        #expect(try searcher.search("commonword rareword", queryVector: query).first?.path == "/d/strongest.txt")
+    }
+
     @Test func unorderedHybridScanKeepsTheStrongerPageAsTheKeywordLocation() throws {
         let store = try IndexStore(directory: folder.appendingPathComponent("hybrid-pages-\(UUID().uuidString)"))
         var vector = [Float](repeating: 0, count: Vectors.dimension)

@@ -398,7 +398,8 @@ public final class Searcher {
                     bm25Best[file] = min(previousBM25, rowBM25)
                     // Files past the first hundred keyword hits never enter `words`, so they can't pass coverage or use
                     // a proximity bonus. Scan only a small horizon past that point: rows for a file already in `words`
-                    // can still improve its page choice, but run after run of new files cannot affect the ranking.
+                    // can still improve its page choice. New files can't enter coverage there; skipping long runs of
+                    // them only gives up their small bm25 tie-break, a deliberate unordered-hybrid approximation.
                     // Only the unordered hybrid scan stops early: an ordered scan has already paid to sort every hit.
                     if seen[file] == nil && words.count >= 100 {
                         unseenAfterFull += 1

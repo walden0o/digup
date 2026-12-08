@@ -741,8 +741,12 @@ func bench(_ args: Arguments) throws {
                              "os_cache": "may be warm"]
 
     var vectorTimes: [Double] = [], hybridTimes: [Double] = [], similarTimes: [Double] = []
-    // The first similar lookup pays for the document's k-means representatives; later lookups reuse them while this
-    // searcher's vectors stay loaded. Report both instead of hiding the one-time cost in a warm P50.
+    // Cold one-time costs are reported separately, then excluded from the steady-state distribution. The first hybrid
+    // search builds the keyword row map; the first similar lookup pays for the document's k-means representatives.
+    let firstVector = try timed { _ = try searcher.search(" ", queryVector: bases[0], limit: 20) }
+    let firstHybrid = try timed {
+        _ = try searcher.search("benchmark alpha searchable", queryVector: bases[0], limit: 20)
+    }
     let firstSimilar = try timed { _ = try searcher.similar(toFile: 1, limit: 20, zGate: 0) }
     for index in 0..<repeats {
         let query = bases[index % bases.count]
@@ -754,11 +758,16 @@ func bench(_ args: Arguments) throws {
         similarTimes.append(try timed { _ = try searcher.similar(toFile: 1, limit: 20, zGate: 0) })
     }
     func timings(_ values: [Double]) -> [String: Any] {
-        ["p50_ms": percentile(values, 0.50) * 1000, "p99_ms": percentile(values, 0.99) * 1000,
+        ["p50_ms": percentile(values, 0.50) * 1000, "p95_ms": percentile(values, 0.95) * 1000,
+         "p99_ms": percentile(values, 0.99) * 1000,
          "min_ms": (values.min() ?? 0) * 1000, "repeats": values.count]
     }
-    result["vector_search"] = timings(vectorTimes)
-    result["hybrid_search"] = timings(hybridTimes)
+    var vectorResult = timings(vectorTimes)
+    vectorResult["first_ms"] = firstVector * 1000
+    result["vector_search"] = vectorResult
+    var hybridResult = timings(hybridTimes)
+    hybridResult["first_ms"] = firstHybrid * 1000
+    result["hybrid_search"] = hybridResult
     var similarResult = timings(similarTimes)
     similarResult["first_ms"] = firstSimilar * 1000
     similarResult["source_vectors"] = min(200, vectorCount)
@@ -814,8 +823,9 @@ func bench(_ args: Arguments) throws {
     }
     for (name, key) in [("vector search", "vector_search"), ("hybrid search", "hybrid_search"), ("similar search", "similar_search")] {
         if let times = result[key] as? [String: Any] {
-            print(String(format: "%@: P50 %.2f ms, P99 %.2f ms", name,
-                         times["p50_ms"] as? Double ?? 0, times["p99_ms"] as? Double ?? 0))
+            print(String(format: "%@: P50 %.2f ms, P95 %.2f ms, P99 %.2f ms, first %.2f ms", name,
+                         times["p50_ms"] as? Double ?? 0, times["p95_ms"] as? Double ?? 0,
+                         times["p99_ms"] as? Double ?? 0, times["first_ms"] as? Double ?? 0))
         }
     }
     if let ocr = result["ocr"] as? [String: Any] {

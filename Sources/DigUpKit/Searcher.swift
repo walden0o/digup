@@ -183,7 +183,7 @@ public final class Searcher {
         // generation; the next reload then maps the file instead of copying every SQLite blob again. Writing a large
         // cache whose queued vectors are about to obsolete it would cost more than it saves.
         if rowFile.count == rows, (try? store.vectorGeneration()) == generation,
-           (try? store.vectorQueueCount()) == 0 {
+           (try? store.hasVectorJobs()) == false {
             try? VectorCache.write(to: store, generation: generation, matrix: matrix,
                                    rowSegment: rowSegment, rowFile: rowFile,
                                    rowModality: rowModality, rowSetsScale: rowSetsScale)
@@ -361,10 +361,14 @@ public final class Searcher {
             // the first rows instead of sorting every broad hit is a deliberate approximation; exact/code lookups
             // stay ordered because keyword rank is their primary signal. Keyword-only searches keep the old ordering.
             let exactLookup = Self.isLookup(terms) || identifier != nil
-            // While vectors are absent or still queued there is no semantic score that can recover a strong keyword
-            // file crowded out of the first hundred, so those transitional indexes keep exact bm25 ordering.
-            let vectorsComplete = !rowFile.isEmpty && (try? store.vectorQueueCount()) == 0
-            let rankedInitial = queryVector?.count != Vectors.dimension || exactLookup || !vectorsComplete
+            var rankedInitial = queryVector?.count != Vectors.dimension || exactLookup
+            if !rankedInitial {
+                // While vectors are absent or still queued there is no semantic score that can recover a strong
+                // keyword file crowded out of the first hundred, so those transitional indexes keep bm25 ordering.
+                // Only hybrid queries pay for this existence check; pure keyword and exact lookups never need it.
+                let vectorsComplete = !rowFile.isEmpty && (try? store.hasVectorJobs()) == false
+                rankedInitial = !vectorsComplete
+            }
             let initialSQL = """
                 SELECT fts.rowid, snippet(fts, 1, '«', '»', '…', 12), fts.original, fts.body,
                        bm25(fts, 3.0, 1.0) FROM fts

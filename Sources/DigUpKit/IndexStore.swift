@@ -43,7 +43,7 @@ public struct VectorJob: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 17
+    static let schemaVersion: Int64 = 18
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -172,6 +172,7 @@ public final class IndexStore {
             if (1...14).contains(version) { try migrateSegmentGeneration() }
             if (1...15).contains(version) { try migrateVectorPromptHashes() }
             if (1...16).contains(version) { try migrateVectorFileInfoTrigger() }
+            if (1...17).contains(version) { try migrateKeywordSegments() }
         }
     }
 
@@ -222,8 +223,12 @@ public final class IndexStore {
                 queued_at REAL NOT NULL
             );
             CREATE INDEX vector_queue_file ON vector_queue(file);
-            CREATE INDEX segments_keyword_map ON segments(id, file, kind);
             CREATE VIRTUAL TABLE fts USING fts5(\(Self.ftsColumns));
+            CREATE TABLE keyword_segments(
+                segment INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+                file INTEGER NOT NULL,
+                kind TEXT NOT NULL
+            ) WITHOUT ROWID;
             INSERT INTO meta(key, value) VALUES('vector_generation', '0');
             INSERT INTO meta(key, value) VALUES('vector_cache_id', lower(hex(randomblob(16))));
             CREATE TRIGGER vector_generation_insert AFTER INSERT ON segments WHEN NEW.vec IS NOT NULL BEGIN
@@ -519,6 +524,24 @@ public final class IndexStore {
                 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
             END;
             PRAGMA user_version = 17;
+            """)
+    }
+
+    /// Schema 17 -> 18: keyword search's in-memory rowid map is kept in its own clustered table. Scanning that table
+    /// avoids an FTS-rowid-to-segment primary-key lookup for every row when a search process builds the map.
+    private func migrateKeywordSegments() throws {
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS keyword_segments(
+                segment INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+                file INTEGER NOT NULL,
+                kind TEXT NOT NULL
+            ) WITHOUT ROWID;
+            DELETE FROM keyword_segments;
+            INSERT INTO keyword_segments(segment, file, kind)
+            SELECT fts.rowid, segments.file, segments.kind FROM fts
+            JOIN segments ON segments.id = fts.rowid ORDER BY fts.rowid;
+            DROP INDEX IF EXISTS segments_keyword_map;
+            PRAGMA user_version = 18;
             """)
     }
 
@@ -833,6 +856,8 @@ public final class IndexStore {
             if let text, !text.isEmpty {
                 try db.run("INSERT INTO fts(rowid, name, body, original) VALUES(?, '', ?, ?)",
                            [.int(id)] + Self.keywordText(text))
+                try db.run("INSERT INTO keyword_segments(segment, file, kind) VALUES(?, ?, ?)",
+                           [.int(id), .int(file), .text(kind.rawValue)])
             }
             return id
         }
@@ -848,9 +873,11 @@ public final class IndexStore {
 
     private func addNameRow(file: Int64, path: String) throws {
         try db.run("INSERT INTO segments(file, kind, modality) VALUES(?, 'name', 'none')", [.int(file)])
+        let segment = db.lastInsertID
         try db.run("INSERT INTO fts(rowid, name, body) VALUES(?, ?, ?)",
-                   [.int(db.lastInsertID), .text(SearchText.segmented(SearchText.normalized(Self.nameText(path)))),
+                   [.int(segment), .text(SearchText.segmented(SearchText.normalized(Self.nameText(path)))),
                     .text(SearchText.segmented(SearchText.normalized(Self.folderText(path))))])
+        try db.run("INSERT INTO keyword_segments(segment, file, kind) VALUES(?, ?, 'name')", [.int(segment), .int(file)])
     }
 
     /// Queues a segment for the second indexing phase. The row references the segment with `ON DELETE CASCADE`:

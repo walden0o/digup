@@ -261,8 +261,7 @@ public final class Searcher {
         // Only segments present in FTS can ever be returned by the keyword scans. Reading those rows directly keeps
         // the first broad query fast when most chunks are vector-only.
         try store.db.query("""
-            SELECT fts.rowid, segments.file, segments.kind FROM fts
-            JOIN segments ON segments.id = fts.rowid ORDER BY fts.rowid
+            SELECT segment, file, kind FROM keyword_segments ORDER BY segment
             """) { row in
             map.ids.append(row.int(0))
             map.files.append(row.int(1))

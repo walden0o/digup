@@ -600,6 +600,33 @@ extension SearchTextTests {
 }
 
 extension SearchTextTests {
+    @Test func keywordSegmentRowsAreRebuiltAndCascadeWithTheirSegments() throws {
+        let directory = folder.appendingPathComponent("keyword-segments-\(UUID().uuidString)")
+        var fileID: Int64 = 0
+        do {
+            let store = try IndexStore(directory: directory)
+            fileID = try store.insert(Candidate(path: "/d/answer.txt", kind: .doc, size: 1, mtime: 1, inode: 1, device: 1))
+            try store.addSegment(file: fileID, kind: .chunk, modality: .none, text: "the answer words")
+            var rows = 0
+            try store.db.query("SELECT COUNT(*) FROM keyword_segments") { rows = Int($0.int(0)) }
+            #expect(rows == 2)   // the file name row and the text chunk
+            // Simulate a schema-17 index: the facts are in fts/segments, but the clustered map table does not exist yet.
+            try store.db.execute("DROP TABLE keyword_segments; PRAGMA user_version = 17")
+        }
+
+        let migrated = try IndexStore(directory: directory)
+        var rows = 0
+        try migrated.db.query("SELECT COUNT(*) FROM keyword_segments") { rows = Int($0.int(0)) }
+        #expect(rows == 2)
+        #expect(try Searcher(store: migrated).search("answer words", queryVector: nil).first?.path == "/d/answer.txt")
+
+        try migrated.delete(fileID)
+        try migrated.db.query("SELECT COUNT(*) FROM keyword_segments") { rows = Int($0.int(0)) }
+        #expect(rows == 0)
+    }
+}
+
+extension SearchTextTests {
     @Test func aContinuousChineseSnippetStaysAroundItsMatch() {
         let text = String(repeating: "一般记录。", count: 400) + "备用电池的电压是 47.6 伏。"
         let snippet = SearchText.snippet(text, terms: ["备用", "电池", "电压"])

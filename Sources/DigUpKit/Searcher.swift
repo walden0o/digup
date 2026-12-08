@@ -230,7 +230,12 @@ public final class Searcher {
             return cachedKeywordSegments.map
         }
         var map = KeywordSegmentMap()
-        try store.db.query("SELECT id, file, kind FROM segments ORDER BY id") { row in
+        // Only segments present in FTS can ever be returned by the keyword scans. Reading those rows directly keeps
+        // the first broad query fast when most chunks are vector-only.
+        try store.db.query("""
+            SELECT fts.rowid, segments.file, segments.kind FROM fts
+            JOIN segments ON segments.id = fts.rowid ORDER BY fts.rowid
+            """) { row in
             map.ids.append(row.int(0))
             map.files.append(row.int(1))
             map.kinds.append(keywordSegmentKind(row.textCString(2)))
@@ -352,11 +357,18 @@ public final class Searcher {
                 return found
             }
             let initialSegmentMap = try keywordSegments()
-            try store.db.query("""
+            // With a usable meaning vector in a large index, bm25 is only a tie-break after coverage and cosine
+            // re-ranking. Scanning the first rows instead of sorting every broad hit is a deliberate approximation;
+            // exact/code lookups stay ordered because keyword rank is their primary signal. Keyword-only searches
+            // keep the old ordering too.
+            let exactLookup = Self.isLookup(terms) || identifier != nil
+            let rankedInitial = queryVector?.count != Vectors.dimension || exactLookup || rowFile.count < 4096
+            let initialSQL = """
                 SELECT fts.rowid, snippet(fts, 1, '«', '»', '…', 12), fts.original, fts.body,
                        bm25(fts, 3.0, 1.0) FROM fts
-                WHERE fts MATCH ? ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1000
-                """, [.text(patterns.joined(separator: " OR "))]) { row in
+                WHERE fts MATCH ?\(rankedInitial ? " ORDER BY bm25(fts, 3.0, 1.0)" : "") LIMIT 1000
+                """
+            try store.db.query(initialSQL, [.text(patterns.joined(separator: " OR "))]) { row in
                 let segmentID = row.int(0)
                 guard let segment = initialSegmentMap.lookup(segmentID) else { return }
                 let file = segment.file

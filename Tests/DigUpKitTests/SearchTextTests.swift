@@ -71,6 +71,25 @@ import Testing
         #expect(normalized[3] == nil)   // the weak non-candidate doesn't compress 1 vs 2 into a narrow range
     }
 
+    @Test func hybridKeywordSearchStillRanksBroaderCoverageFirst() throws {
+        let store = try IndexStore(directory: folder.appendingPathComponent("hybrid-unordered-\(UUID().uuidString)"))
+        func vector(_ value: Float) -> [Float] {
+            var vector = [Float](repeating: 0, count: Vectors.dimension)
+            vector[0] = value
+            return vector
+        }
+        let common = try store.insert(Candidate(path: "/d/common.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                                device: 1))
+        try store.addSegment(file: common, kind: .chunk, modality: .text, loc: 1, text: "commonword filler text",
+                             vector: vector(1))
+        let both = try store.insert(Candidate(path: "/d/both.txt", kind: .doc, size: 1, mtime: 1, inode: 2,
+                                              device: 1))
+        try store.addSegment(file: both, kind: .chunk, modality: .text, loc: 1,
+                             text: "commonword rareword in one answer", vector: vector(1))
+        let searcher = try Searcher(store: store)
+        #expect(try searcher.search("commonword rareword", queryVector: vector(1)).first?.path == "/d/both.txt")
+    }
+
     @Test func rareKeywordOutranksCommonKeyword() throws {
         let store = try IndexStore(directory: folder.appendingPathComponent("idf-\(UUID().uuidString)"))
         for index in 0..<8 {

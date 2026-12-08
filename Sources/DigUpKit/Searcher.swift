@@ -39,7 +39,17 @@ private struct VectorBatchScoringContext: @unchecked Sendable {
     let queryCount: Int
     let scores: UnsafeMutablePointer<Float>
 }
+
 #endif
+
+private struct Int8BatchScoringContext: @unchecked Sendable {
+    let matrix: UnsafePointer<Int8>
+    let queries: UnsafePointer<Int8>
+    let querySums: UnsafePointer<Int32>
+    let queryScales: UnsafePointer<Float>
+    let queryCount: Int
+    let scores: UnsafeMutablePointer<Float>
+}
 
 private struct InitialScanComplete: Error {}
 
@@ -78,6 +88,7 @@ private final class MeaningWork: @unchecked Sendable {
 public final class Searcher {
     let store: IndexStore
     var matrix: VectorStorage?   // rows × 768 float16, row-major
+    private var quantizedMatrix: MappedBytes?   // same rows as packed persistent SQ8, when the store has them
     var rowFile: [Int64] = []
     var rowSegment: [Int64] = []
     var rowModality: [Modality] = []
@@ -157,11 +168,17 @@ public final class Searcher {
         let generation = try store.vectorGeneration()
         if let stored = VectorFileStore.load(from: store, generation: generation) {
             matrix = stored.matrix
+            quantizedMatrix = stored.quantized
             rowSegment = stored.rowSegment
             rowFile = stored.rowFile
             rowModality = stored.rowModality
             rowSetsScale = stored.rowSetsScale
             vectorsLoaded = true
+            if stored.quantized == nil, (try? store.hasVectorJobs()) == false {
+                try? VectorFileStore.writeSnapshot(to: store, generation: generation, matrix: stored.matrix,
+                                                   rowSegment: stored.rowSegment, rowFile: stored.rowFile,
+                                                   rowModality: stored.rowModality, rowSetsScale: stored.rowSetsScale)
+            }
             return
         }
         if let cached = VectorCache.load(from: store, generation: generation) {
@@ -226,6 +243,7 @@ public final class Searcher {
         rowModality = []
         rowSetsScale = []
         similarRepresentatives = [:]
+        quantizedMatrix = nil
         vectorsLoaded = false
     }
 
@@ -643,6 +661,83 @@ public final class Searcher {
         return hits
     }
 
+    /// Each file's strongest vector row for one meaning scan. Rows are usually contiguous per file; non-contiguous
+    /// rows still merge through the dictionary.
+    private func bestRowsByFile(_ scores: [Float],
+                                _ calibration: (meanBySlot: [Double], mean: Double, deviation: Double),
+                                excluding file: Int64) -> [Int64: (z: Double, cosine: Double, row: Int)] {
+        var best: [Int64: (z: Double, cosine: Double, row: Int)] = [:]
+        var currentFile: Int64?
+        var current: (z: Double, cosine: Double, row: Int)?
+        func storeCurrent() {
+            if let currentFile, let current { best[currentFile] = current }
+        }
+        for row in 0..<scores.count {
+            let candidate = rowFile[row]
+            guard candidate != file else { continue }
+            if candidate != currentFile {
+                storeCurrent()
+                currentFile = candidate
+                current = best[candidate]
+            }
+            let value = Double(scores[row]) - calibration.meanBySlot[Self.modalitySlot(rowModality[row])]
+            let z = (value - calibration.mean) / calibration.deviation
+            if z > (current?.z ?? -.infinity) { current = (z, Double(scores[row]), row) }
+        }
+        storeCurrent()
+        return best
+    }
+
+    /// Row-parallel persistent SQ8 scan. Coarse scores only choose candidates; exact fp16 rescoring below decides
+    /// the final order and reported cosine.
+    private func scoreMaximumInt8(queries: [Float], queryCount: Int, into scores: inout [Float]) {
+        let rows = rowFile.count
+        guard rows > 0, queryCount > 1, let quantizedMatrix else { return }
+        var quantizedQueries: [Int8] = []
+        var querySums: [Int32] = []
+        var queryScales: [Float] = []
+        quantizedQueries.reserveCapacity(queryCount * Vectors.dimension)
+        querySums.reserveCapacity(queryCount)
+        queryScales.reserveCapacity(queryCount)
+        for queryIndex in 0..<queryCount {
+            let start = queryIndex * Vectors.dimension
+            let quantized = Vectors.quantizedQuery(queries[start..<(start + Vectors.dimension)])
+            quantizedQueries.append(contentsOf: quantized.values)
+            querySums.append(quantized.sum)
+            queryScales.append(quantized.scale)
+        }
+        quantizedQueries.withUnsafeBufferPointer { queries in
+            querySums.withUnsafeBufferPointer { querySums in
+                queryScales.withUnsafeBufferPointer { queryScales in
+                    scores.withUnsafeMutableBufferPointer { scores in
+                        let context = Int8BatchScoringContext(matrix: quantizedMatrix.int8s,
+                                                              queries: queries.baseAddress!,
+                                                              querySums: querySums.baseAddress!,
+                                                              queryScales: queryScales.baseAddress!,
+                                                              queryCount: queryCount,
+                                                              scores: scores.baseAddress!)
+                        @Sendable func scoreRows(_ first: Int, _ end: Int) {
+                            guard end > first else { return }
+                            Vectors.scoresMaximum(ofInt8: context.matrix + first * Vectors.quantizedRowBytes,
+                                                  count: end - first,
+                                                  queries: context.queries, querySums: context.querySums,
+                                                  queryScales: context.queryScales,
+                                                  queryCount: context.queryCount, into: context.scores + first)
+                        }
+                        let workers = min(8, ProcessInfo.processInfo.activeProcessorCount, max(1, rows / 2048))
+                        if workers == 1 {
+                            scoreRows(0, rows)
+                        } else {
+                            DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                                scoreRows(rows * worker / workers, rows * (worker + 1) / workers)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Files like `file`, by meaning alone. A long file's hundreds of page vectors are reduced to a few
     /// document-level centroids (up to four clusters, not one average that dilutes every topic), those are scored
     /// as one batch, and the strongest match counts. A picture finds pictures that look like it, a document the
@@ -675,31 +770,114 @@ public final class Searcher {
             if similarRepresentatives.count >= 32 { similarRepresentatives.removeAll() }
             similarRepresentatives[file] = representatives
         }
-        scoreMaximum(queries: representatives, queryCount: representatives.count / Vectors.dimension, into: &scores)
+        let representativeCount = representatives.count / Vectors.dimension
+        var int8Coarse = false
+        // Below 50k rows the exact fp16 scan is already only a few milliseconds. Single-representation files stay
+        // exact too; the approximation is for the long-document scans whose cost this phase of the plan targets.
+        if representativeCount > 1, rowFile.count >= 50_000, quantizedMatrix != nil,
+           ProcessInfo.processInfo.environment["DIGUP_SIMILAR_INT8"] != "0" {
+            scoreMaximumInt8(queries: representatives, queryCount: representativeCount, into: &scores)
+            int8Coarse = true
+        } else {
+            scoreMaximum(queries: representatives, queryCount: representativeCount, into: &scores)
+        }
         // The scale is the other files': the file's own vectors match its document centroids unusually well, which
         // would pull the mean up and the deviation wide, and the best match's z down under the gate.
         let scale = zip(rowSetsScale, rowFile).map { $0 && $1 != file }
-        let meaning = Self.meaning(scores, rowModality, setsScale: scale)
-        var best: [Int64: (z: Double, cosine: Double, row: Int)] = [:]
-        // Rows are usually contiguous per file. Carry that file's best in locals and touch the dictionary only at
-        // file boundaries; non-contiguous rows still merge through the dictionary exactly as before.
-        var currentFile: Int64?
-        var current: (z: Double, cosine: Double, row: Int)?
-        func storeCurrent() {
-            if let currentFile, let current { best[currentFile] = current }
-        }
-        for row in 0..<scores.count {
-            let candidate = rowFile[row]
-            guard candidate != file else { continue }
-            if candidate != currentFile {
-                storeCurrent()
-                currentFile = candidate
-                current = best[candidate]
+        let best: [Int64: (z: Double, cosine: Double, row: Int)]
+        if int8Coarse {
+            let calibration = Self.meaningScale(scores, rowModality, setsScale: scale)
+            // Keep the best fixed-size set of vector rows while scanning. Rows rather than files are the coarse
+            // candidates: quantization may make a file's second-best exact row its best SQ8 row.
+            let candidateCount = max(limit * 10, 100)
+            var heap: [(z: Double, row: Int)] = []
+            heap.reserveCapacity(candidateCount)
+            func worseThan(_ first: (z: Double, row: Int), _ second: (z: Double, row: Int)) -> Bool {
+                first.z < second.z || (first.z == second.z && first.row > second.row)
             }
-            let z = meaning[row]
-            if z > (current?.z ?? -.infinity) { current = (z, Double(scores[row]), row) }
+            func betterThan(_ first: (z: Double, row: Int), _ second: (z: Double, row: Int)) -> Bool {
+                first.z > second.z || (first.z == second.z && first.row < second.row)
+            }
+            func bubbleUp(_ start: Int) {
+                var child = start
+                while child > 0 {
+                    let parent = (child - 1) / 2
+                    guard worseThan(heap[child], heap[parent]) else { return }
+                    heap.swapAt(child, parent)
+                    child = parent
+                }
+            }
+            func bubbleDown(_ start: Int) {
+                var parent = start
+                while true {
+                    let left = parent * 2 + 1, right = left + 1
+                    guard left < heap.count else { return }
+                    let child = right < heap.count && worseThan(heap[right], heap[left]) ? right : left
+                    guard worseThan(heap[child], heap[parent]) else { return }
+                    heap.swapAt(child, parent)
+                    parent = child
+                }
+            }
+            for row in 0..<scores.count where rowFile[row] != file {
+                let value = Double(scores[row]) - calibration.meanBySlot[Self.modalitySlot(rowModality[row])]
+                let element = (z: (value - calibration.mean) / calibration.deviation, row: row)
+                if heap.count < candidateCount {
+                    heap.append(element)
+                    bubbleUp(heap.count - 1)
+                } else if betterThan(element, heap[0]) {
+                    heap[0] = element
+                    bubbleDown(0)
+                }
+            }
+            // SQ8 chooses a small row candidate set cheaply. Rescore those rows from the exact fp16 matrix, so the
+            // reported cosine and final order are exact within that candidate set.
+            var exactBest: [Int64: (z: Double, cosine: Double, row: Int)] = [:]
+            let candidateRows = heap.map(\.row)
+            var exact = [Float](repeating: -.infinity, count: candidateRows.count)
+            #if !canImport(Accelerate)
+            // Batch the sparse fp16 candidates together. Calling the row kernel once per candidate costs more than
+            // copying this small candidate matrix, because every call repeats horizontal reduction setup.
+            if !candidateRows.isEmpty {
+                var exactRows = [Float16](repeating: 0, count: candidateRows.count * Vectors.dimension)
+                exactRows.withUnsafeMutableBufferPointer { destination in
+                    for (index, row) in candidateRows.enumerated() {
+                        UnsafeMutableRawPointer(destination.baseAddress! + index * Vectors.dimension).copyMemory(
+                            from: matrix.halves + row * Vectors.dimension,
+                            byteCount: Vectors.dimension * MemoryLayout<Float16>.stride)
+                    }
+                }
+                exactRows.withUnsafeBufferPointer { rows in
+                    representatives.withUnsafeBufferPointer { queries in
+                        exact.withUnsafeMutableBufferPointer { exact in
+                            Vectors.scoresMaximum(ofHalf: rows.baseAddress!, count: candidateRows.count,
+                                                  queries: queries.baseAddress!, queryCount: representativeCount,
+                                                  into: exact.baseAddress!)
+                        }
+                    }
+                }
+            }
+            #else
+            for (index, row) in candidateRows.enumerated() {
+                var one = [Float](repeating: -.infinity, count: 1)
+                scoreMaximum(queries: representatives, queryCount: representativeCount, into: &one,
+                             startingRow: row, rowCount: 1)
+                exact[index] = one[0]
+            }
+            #endif
+            for (index, row) in candidateRows.enumerated() {
+                scores[row] = exact[index]
+                let value = Double(scores[row]) - calibration.meanBySlot[Self.modalitySlot(rowModality[row])]
+                let z = (value - calibration.mean) / calibration.deviation
+                let candidate = rowFile[row]
+                if z > (exactBest[candidate]?.z ?? -.infinity)
+                    || (z == exactBest[candidate]?.z && row < (exactBest[candidate]?.row ?? .max)) {
+                    exactBest[candidate] = (z, Double(scores[row]), row)
+                }
+            }
+            best = exactBest
+        } else {
+            best = bestRowsByFile(scores, Self.meaningScale(scores, rowModality, setsScale: scale), excluding: file)
         }
-        storeCurrent()
         // The z gate of search, scaled by the index the same way: in a small index nothing can stand out as far.
         let zBound = (Double(rowFile.count - sources.count) - 1) / Double(max(rowFile.count - sources.count, 1)).squareRoot()
         let gate = min(zGate, 0.8 * max(zBound, 0))
@@ -916,9 +1094,11 @@ public final class Searcher {
 
     /// Adds a small group of query vectors to `scores`, keeping only each row's maximum. `queries` is query-major:
     /// `queryCount` contiguous vectors of `Vectors.dimension` floats.
-    private func scoreMaximum(queries: [Float], queryCount: Int, into scores: inout [Float]) {
-        let rows = rowFile.count
+    private func scoreMaximum(queries: [Float], queryCount: Int, into scores: inout [Float],
+                              startingRow: Int = 0, rowCount: Int? = nil) {
+        let rows = rowCount ?? rowFile.count
         guard let matrix, rows > 0, queryCount > 0 else { return }
+        let matrixStart = matrix.halves + startingRow * Vectors.dimension
         queries.withUnsafeBufferPointer { queries in
             scores.withUnsafeMutableBufferPointer { scores in
                 #if canImport(Accelerate)
@@ -936,7 +1116,7 @@ public final class Searcher {
                         var row = 0
                         while row < rows {
                             let count = min(VectorStorage.blockRows, rows - row)
-                            Vectors.floats(fromHalf: matrix.halves + row * Vectors.dimension,
+                            Vectors.floats(fromHalf: matrixStart + row * Vectors.dimension,
                                            count: count * Vectors.dimension, to: matrix.block)
                             Vectors.scores(of: matrix.block, count: count, queriesTransposed: transposed.baseAddress!,
                                            queryCount: queryCount, into: products.baseAddress!)
@@ -952,7 +1132,7 @@ public final class Searcher {
                     }
                 }
                 #else
-                let context = VectorBatchScoringContext(matrix: matrix.halves, queries: queries.baseAddress!,
+                let context = VectorBatchScoringContext(matrix: matrixStart, queries: queries.baseAddress!,
                                                         queryCount: queryCount, scores: scores.baseAddress!)
                 @Sendable func scoreRows(_ first: Int, _ end: Int) {
                     guard end > first else { return }
@@ -994,28 +1174,39 @@ public final class Searcher {
         }
     }
 
-    static func meaning(_ scores: [Float], _ modality: [Modality], setsScale: [Bool]? = nil) -> [Double] {
+    /// The calibration of one meaning scan, kept separate from the z array so a coarse scan can calibrate a small
+    /// exact fp16 rerank without scanning every vector exactly.
+    static func meaningScale(_ scores: [Float], _ modality: [Modality], setsScale: [Bool]? = nil)
+        -> (meanBySlot: [Double], mean: Double, deviation: Double) {
         let means = modalityMeans(scores, modality, setsScale: setsScale)
         var meanBySlot = [Double](repeating: 0, count: 5)
         for modality in Modality.allCases { meanBySlot[modalitySlot(modality)] = means[modality] ?? 0 }
-        var z = [Double](repeating: 0, count: scores.count)
         var count = 0.0, sum = 0.0
-        for row in scores.indices {
-            let value = Double(scores[row]) - meanBySlot[modalitySlot(modality[row])]
-            z[row] = value
-            if setsScale?[row] ?? true {
-                count += 1
-                sum += value
-            }
+        for row in scores.indices where setsScale?[row] ?? true {
+            count += 1
+            sum += Double(scores[row]) - meanBySlot[modalitySlot(modality[row])]
         }
         let mean = sum / max(count, 1)
         var squares = 0.0
-        for row in z.indices where setsScale?[row] ?? true {
-            squares += (z[row] - mean) * (z[row] - mean)
+        for row in scores.indices where setsScale?[row] ?? true {
+            let value = Double(scores[row]) - meanBySlot[modalitySlot(modality[row])]
+            squares += (value - mean) * (value - mean)
         }
-        let deviation = max((squares / max(count, 1)).squareRoot(), 0.02)
-        for row in z.indices { z[row] = (z[row] - mean) / deviation }
+        return (meanBySlot, mean, max((squares / max(count, 1)).squareRoot(), 0.02))
+    }
+
+    static func meaning(_ scores: [Float], _ modality: [Modality],
+                        scale: (meanBySlot: [Double], mean: Double, deviation: Double)) -> [Double] {
+        var z = [Double](repeating: 0, count: scores.count)
+        for row in scores.indices {
+            let value = Double(scores[row]) - scale.meanBySlot[modalitySlot(modality[row])]
+            z[row] = (value - scale.mean) / scale.deviation
+        }
         return z
+    }
+
+    static func meaning(_ scores: [Float], _ modality: [Modality], setsScale: [Bool]? = nil) -> [Double] {
+        meaning(scores, modality, scale: meaningScale(scores, modality, setsScale: setsScale))
     }
 
     /// The average score of each modality for this query. Small groups (< 20 vectors) take the average of all.

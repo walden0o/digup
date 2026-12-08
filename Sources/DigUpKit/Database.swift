@@ -187,6 +187,14 @@ public final class Statement {
         sqlite3_column_text(statement, column).map { String(cString: $0) }
     }
 
+    /// Valid only until the next `step`; hot scans use this to classify short controlled strings without allocating
+    /// one Swift String per row.
+    func textCString(_ column: Int32) -> UnsafePointer<CChar>? {
+        sqlite3_column_text(statement, column).map {
+            UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)
+        }
+    }
+
     public func blob(_ column: Int32) -> Data? {
         guard let bytes = sqlite3_column_blob(statement, column) else { return nil }
         return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, column)))

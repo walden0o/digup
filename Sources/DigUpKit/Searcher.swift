@@ -57,6 +57,42 @@ public final class Searcher {
     /// K-means representatives derived from the loaded matrix, cleared with it. A long document's clustering cost is
     /// paid once per loaded vector generation rather than on every repeated Find Similar.
     private var similarRepresentatives: [Int64: [Float]] = [:]
+    private struct KeywordSegmentMap {
+        var ids: [Int64] = []
+        var files: [Int64] = []
+        var kinds: [SegmentKind] = []
+        var directFiles: [Int64] = []
+        var directKinds: [SegmentKind?] = []
+
+        mutating func finish() {
+            guard let last = ids.last, last <= Int64(ids.count * 4 + 1024), last <= 10_000_000 else { return }
+            let count = Int(last) + 1
+            directFiles = [Int64](repeating: -1, count: count)
+            directKinds = [SegmentKind?](repeating: nil, count: count)
+            for index in ids.indices {
+                let id = Int(ids[index])
+                directFiles[id] = files[index]
+                directKinds[id] = kinds[index]
+            }
+        }
+
+        func lookup(_ id: Int64) -> (file: Int64, kind: SegmentKind)? {
+            if !directFiles.isEmpty {
+                guard id >= 0, id < Int64(directFiles.count) else { return nil }
+                let index = Int(id)
+                guard let kind = directKinds[index] else { return nil }
+                return (directFiles[index], kind)
+            }
+            var low = 0, high = ids.count
+            while low < high {
+                let middle = (low + high) / 2
+                if ids[middle] == id { return (files[middle], kinds[middle]) }
+                if ids[middle] < id { low = middle + 1 } else { high = middle }
+            }
+            return nil
+        }
+    }
+    private var cachedKeywordSegments: (generation: Int64, map: KeywordSegmentMap)?
     private var fileKind: [Int64: FileKind]?
     public private(set) var vectorSource: String?
     /// False after `releaseVectors()` (or `loadVectors: false`): keyword search still works, and the next search with
@@ -141,6 +177,40 @@ public final class Searcher {
     private func reloadFiles() throws {
         fileKind = nil
         vectorSource = try store.meta("vector_source")
+    }
+
+    private func keywordSegmentKind(_ text: UnsafePointer<CChar>?) -> SegmentKind {
+        guard let text else { return .name }
+        switch text[0] {
+        case 110: return .name        // name
+        case 105: return .image       // image
+        case 111: return .ocr         // ocr
+        case 112: return text[4] == 95 ? .pageImage : .page
+        case 99: return text[1] == 104 ? .chunk : .cells
+        case 97: return .audio
+        case 102: return .frame
+        case 108: return .lines
+        default: return SegmentKind(rawValue: String(cString: text)) ?? .name
+        }
+    }
+
+    /// Segment IDs to their files and kinds, cached by a trigger-maintained generation. Keyword coverage has to look
+    /// up every broad-term FTS hit; joining `segments` for each one costs several times more than reading the FTS
+    /// posting list itself. The generation makes writes from another indexing process invalidate the map.
+    private func keywordSegments() throws -> KeywordSegmentMap {
+        let generation = try store.segmentGeneration()
+        if let cachedKeywordSegments, cachedKeywordSegments.generation == generation {
+            return cachedKeywordSegments.map
+        }
+        var map = KeywordSegmentMap()
+        try store.db.query("SELECT id, file, kind FROM segments ORDER BY id") { row in
+            map.ids.append(row.int(0))
+            map.files.append(row.int(1))
+            map.kinds.append(keywordSegmentKind(row.textCString(2)))
+        }
+        map.finish()
+        cachedKeywordSegments = (generation, map)
+        return map
     }
 
     /// File kinds are needed only once a search filters or scores by kind. Loading them lazily keeps a large library's
@@ -268,41 +338,42 @@ public final class Searcher {
                 }
                 return found
             }
+            let initialSegmentMap = try keywordSegments()
             try store.db.query("""
-                SELECT s.file, s.id, snippet(fts, 1, '«', '»', '…', 12), fts.original, s.kind, fts.body,
+                SELECT fts.rowid, snippet(fts, 1, '«', '»', '…', 12), fts.original, fts.body,
                        bm25(fts, 3.0, 1.0) FROM fts
-                JOIN segments s ON s.id = fts.rowid
                 WHERE fts MATCH ? ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1000
                 """, [.text(patterns.joined(separator: " OR "))]) { row in
-                let file = row.int(0)
+                let segmentID = row.int(0)
+                guard let segment = initialSegmentMap.lookup(segmentID) else { return }
+                let file = segment.file
                 guard allowed(file) else { return }
-                bm25Best[file] = min(bm25Best[file] ?? .infinity, row.double(6))
+                bm25Best[file] = min(bm25Best[file] ?? .infinity, row.double(4))
                 // Files past the first hundred keyword hits never enter `words`, so they can't pass coverage or use
                 // a proximity bonus. Don't scan their whole bodies: broad benchmark queries otherwise read hundreds
                 // of segments that cannot affect the ranking at all.
                 guard seen[file] != nil || words.count < 100 else { return }
-                if let body = row.text(5), !termPieces.isEmpty,
+                if let body = row.text(3), !termPieces.isEmpty,
                    let closeness = Self.proximity(of: termPieces, in: body) {
                     proximity[file] = max(proximity[file] ?? 0, closeness)
                 }
-                let isName = row.text(4) == SegmentKind.name.rawValue
+                let isName = segment.kind == .name
                 // Pairs of characters are often in a file's name too, which then ranks first; a question is answered
                 // by the file's text, so a name matched by pairs gives way to the file's best matching text.
                 if let place = seen[file] {
                     guard paired, !isName, namesOnly.remove(file) != nil else { return }
-                    let snippet = row.text(3).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(2)
-                    words[place] = (file, row.int(1), snippet)
+                    let snippet = row.text(2).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(1)
+                    words[place] = (file, segmentID, snippet)
                     return
                 }
                 guard words.count < 100 else { return }
                 // Text that normalizing changed is quoted as it's written (with its hamza, harakat, joiners).
-                let snippet = row.text(3).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(2)
+                let snippet = row.text(2).flatMap { SearchText.snippet($0, terms: snippetTerms) } ?? row.text(1)
                 seen[file] = words.count
-                if paired, isName, try !nameHasWhole(row.int(1)) { namesOnly.insert(file) }
-                words.append((file, row.int(1), snippet))
+                if paired, isName, try !nameHasWhole(segmentID) { namesOnly.insert(file) }
+                words.append((file, segmentID, snippet))
             }
             if !words.isEmpty {
-                let files = words.map { String($0.file) }.joined(separator: ",")
                 // Counted, then divided once: adding 1/12 six times comes to just under the half a file needs.
                 // All patterns go in one compound statement: a long Chinese question otherwise costs one FTS query
                 // for every pair of characters, before a single result can be assembled.
@@ -318,14 +389,18 @@ public final class Searcher {
                     let matches = batch.enumerated().map { index, _ in
                         "SELECT \(batchStart + index) AS pattern, rowid AS segment FROM fts WHERE fts MATCH ?"
                     }.joined(separator: " UNION ALL ")
+                    let segmentMap = try keywordSegments()
+                    let candidateFiles = Set(words.map(\.file))
+                    // Read only the posting lists here. Filtering by file in SQL made SQLite look up every matching
+                    // row in `segments`; for a broad term that join costs several times more than the FTS scan.
                     try store.db.query("""
-                        SELECT DISTINCT matches.pattern, s.file, s.id, s.kind FROM (\(matches)) matches
-                        JOIN segments s ON s.id = matches.segment WHERE s.file IN (\(files))
+                        SELECT matches.pattern, matches.segment FROM (\(matches)) matches
                         """, batch.map { .text($0.pattern) }) { row in
                         let flat = Int(row.int(0))
-                        matched[row.int(1), default: []].insert(flat)
-                        let segment = row.int(2)
-                        var entry = matchedSegments[segment] ?? (row.int(1), row.text(3) ?? "", [])
+                        let segment = row.int(1)
+                        guard let details = segmentMap.lookup(segment), candidateFiles.contains(details.file) else { return }
+                        matched[details.file, default: []].insert(flat)
+                        var entry = matchedSegments[segment] ?? (details.file, details.kind.rawValue, [])
                         entry.groups.insert(patternsFlat[flat].group)
                         matchedSegments[segment] = entry
                     }

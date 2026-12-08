@@ -85,6 +85,22 @@ import Testing
         #expect(try searcher.search("commonword rareword", queryVector: nil).first?.path == "/d/rare.txt")
     }
 
+    @Test func keywordSegmentMapSeesSegmentsAddedAfterTheFirstSearch() throws {
+        let store = try IndexStore(directory: folder.appendingPathComponent("map-generation-\(UUID().uuidString)"))
+        let first = try store.insert(Candidate(path: "/d/first.txt", kind: .doc, size: 1, mtime: 1, inode: 1,
+                                               device: 1))
+        try store.addSegment(file: first, kind: .chunk, modality: .text, loc: 1, text: "sharedkeyword first text")
+        let searcher = try Searcher(store: store, loadVectors: false)
+        #expect(try searcher.search("sharedkeyword", queryVector: nil).map(\.path) == ["/d/first.txt"])
+
+        // The coverage cache is keyed by the trigger-maintained segment generation; this row is added by the same
+        // index after that cache is already warm, the way an indexing helper keeps writing while the app searches.
+        let second = try store.insert(Candidate(path: "/d/second.txt", kind: .doc, size: 1, mtime: 1, inode: 2,
+                                                device: 1))
+        try store.addSegment(file: second, kind: .chunk, modality: .text, loc: 1, text: "sharedkeyword second text")
+        #expect(try searcher.search("sharedkeyword second", queryVector: nil).first?.path == "/d/second.txt")
+    }
+
     @Test func normalizedBM25BreaksOtherwiseEqualKeywordTies() throws {
         let store = try IndexStore(directory: folder.appendingPathComponent("bm25-\(UUID().uuidString)"))
         let padding = String(repeating: "filler ", count: 80)

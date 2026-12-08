@@ -500,6 +500,63 @@ import Testing
         #expect(imageRows == 0)
     }
 
+    @Test func duplicateTextPromptsReuseOneVector() throws {
+        let store = try store("dedup-index")
+        let file = try store.insert(Candidate(path: "/copy.txt", kind: .doc, size: 10, mtime: 1, inode: 1, device: 1))
+        try store.finish(file, state: "done")
+        let prompt = Prompts.document(title: "copy.txt", text: "Repeated harbor ledger notes with quokkacopy.")
+        var segments: [Int64] = []
+        for index in 0..<3 {
+            let segment = try store.addSegment(file: file, kind: .chunk, modality: .text, loc: Double(index),
+                                               text: "Repeated harbor ledger notes with quokkacopy.")
+            segments.append(segment)
+        }
+        for segment in segments.prefix(2) {
+            try store.queueVector(segment: segment, file: file, modality: .text, prompt: prompt, immediate: false)
+        }
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+
+        #expect(try indexer.finishQueuedVectors() == 2)
+        #expect(embedder.embeddedTexts == [prompt])
+        #expect(try store.counts().vectors == 2)
+
+        try store.queueVector(segment: segments[2], file: file, modality: .text, prompt: prompt, immediate: false)
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(embedder.embeddedTexts == [prompt])   // the persistent hash reuse: no second model call
+        #expect(try store.counts().vectors == 3)
+    }
+
+    @Test func aCachedTextBatchStillChecksAnUnknownEmbedder() throws {
+        let store = try store("dedup-unknown-embedder-index")
+        let file = try store.insert(Candidate(path: "/copy.txt", kind: .doc, size: 10, mtime: 1, inode: 1, device: 1))
+        try store.finish(file, state: "done")
+        let prompt = Prompts.document(title: "copy.txt", text: "Repeated harbor ledger notes with quokkacopy.")
+        var segments: [Int64] = []
+        for index in 0..<2 {
+            let segment = try store.addSegment(file: file, kind: .chunk, modality: .text, loc: Double(index),
+                                               text: "Repeated harbor ledger notes with quokkacopy.")
+            segments.append(segment)
+        }
+        try store.queueVector(segment: segments[0], file: file, modality: .text, prompt: prompt, immediate: false)
+        let embedder = FakeEmbedder()
+        var startups = 0
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: {
+            startups += 1
+            return embedder
+        })
+
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(startups == 1)
+        indexer.closeWorker()
+        try store.queueVector(segment: segments[1], file: file, modality: .text, prompt: prompt, immediate: false)
+        #expect(try indexer.finishQueuedVectors() == 1)
+        // The second row is a cache hit, but an embedder whose source is unknown still has to start once so its
+        // compatibility check cannot be bypassed. It is not asked to embed the prompt again.
+        #expect(startups == 2)
+        #expect(embedder.embeddedTexts == [prompt])
+    }
+
     @Test func schemaTwelveTextJobsKeepTheirMeaning() throws {
         let directory = folder.appendingPathComponent("migration-twelve-index")
         var store: IndexStore? = try IndexStore(directory: directory)

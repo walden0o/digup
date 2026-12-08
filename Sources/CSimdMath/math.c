@@ -164,6 +164,7 @@ static void digup_scores_int8_max_avx2_##Q(const int8_t *rows, size_t row_count,
     } \
 }
 
+DIGUP_INT8_MAX_KERNEL(1)
 DIGUP_INT8_MAX_KERNEL(2)
 DIGUP_INT8_MAX_KERNEL(3)
 DIGUP_INT8_MAX_KERNEL(4)
@@ -213,6 +214,7 @@ static void digup_scores_int8_max_neon_##Q(const int8_t *rows, size_t row_count,
     } \
 }
 
+DIGUP_INT8_MAX_KERNEL_NEON(1)
 DIGUP_INT8_MAX_KERNEL_NEON(2)
 DIGUP_INT8_MAX_KERNEL_NEON(3)
 DIGUP_INT8_MAX_KERNEL_NEON(4)
@@ -378,8 +380,9 @@ int digup_scores_int8_max(const int8_t *rows, size_t row_count, size_t row_strid
                           size_t query_count, const int32_t *query_sums, const float *query_scales,
                           float *scores, size_t dimension) {
 #if DIGUP_X86_64
-    if ((dimension % 32) == 0 && query_count >= 2 && query_count <= 8 && digup_have_avx2_f16c()) {
+    if ((dimension % 32) == 0 && query_count >= 1 && query_count <= 8 && digup_have_avx2_f16c()) {
         switch (query_count) {
+        case 1: digup_scores_int8_max_avx2_1(rows, row_count, row_stride, queries, query_sums, query_scales, scores, dimension); break;
         case 2: digup_scores_int8_max_avx2_2(rows, row_count, row_stride, queries, query_sums, query_scales, scores, dimension); break;
         case 3: digup_scores_int8_max_avx2_3(rows, row_count, row_stride, queries, query_sums, query_scales, scores, dimension); break;
         case 4: digup_scores_int8_max_avx2_4(rows, row_count, row_stride, queries, query_sums, query_scales, scores, dimension); break;
@@ -392,8 +395,9 @@ int digup_scores_int8_max(const int8_t *rows, size_t row_count, size_t row_strid
     }
 #endif
 #if DIGUP_ARM64
-    if ((dimension % 16) == 0 && query_count >= 2 && query_count <= 8) {
+    if ((dimension % 16) == 0 && query_count >= 1 && query_count <= 8) {
         switch (query_count) {
+        case 1: digup_scores_int8_max_neon_1(rows, row_count, row_stride, queries, query_sums, query_scales, scores, dimension); break;
         case 2: digup_scores_int8_max_neon_2(rows, row_count, row_stride, queries, query_sums, query_scales, scores, dimension); break;
         case 3: digup_scores_int8_max_neon_3(rows, row_count, row_stride, queries, query_sums, query_scales, scores, dimension); break;
         case 4: digup_scores_int8_max_neon_4(rows, row_count, row_stride, queries, query_sums, query_scales, scores, dimension); break;

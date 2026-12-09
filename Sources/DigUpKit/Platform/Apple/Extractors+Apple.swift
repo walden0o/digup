@@ -86,7 +86,8 @@ extension PDFExtractor {
     /// rendered. Text layers PDFKit reads in glyph order are replaced by the rendered page (Bengali, which OCR can't read). On the multilingual
     /// eval (2026-10-08), a glyph-order page as picture + garbled-text vector beat the picture alone: R@1 0.75 vs 0.73,
     /// MRR 0.84 vs 0.81 (an English query for a Bengali page found it only through the text vector).
-    static func pages(of url: URL, range: (Int) -> Range<Int>, minText: Int, renderPixels: Int, to folder: URL)
+    static func pages(of url: URL, range: (Int) -> Range<Int>, minText: Int, renderPixels: Int, to folder: URL,
+                      speculate: ((String) -> String?)? = nil)
         throws -> (pages: [Page], total: Int, title: String?) {
         guard let document = PDFDocument(url: url) else { throw ExtractError.unreadable("can't open PDF") }
         if document.isLocked { throw ExtractError.locked }
@@ -117,7 +118,8 @@ extension PDFExtractor {
             // A scan, or a page that's mostly a picture: its words come from OCR after every page is rendered, for
             // keyword search only (an invoice number on a scan, as on a screenshot), and its meaning stays the picture's
             // vector. Not for a text layer that came out in glyph order (Bengali), which OCR can't read either.
-            pages.append(Page(number: index + 1, text: text, imagePath: out.path, garbled: garbled))
+            pages.append(Page(number: index + 1, text: text, imagePath: out.path, garbled: garbled,
+                              overlap: speculate?(out.path)))
         }
         if OCR.isAvailable {
             let targets = pages.indices.filter { pages[$0].imagePath != nil && pages[$0].garbled == nil }

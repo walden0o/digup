@@ -44,7 +44,7 @@ final class IndexService: @unchecked Sendable {
     private let model: SharedEmbedder
     /// The last report of folders that aren't there or can't be read, by index (said again only when it changes).
     private var unavailable: [Bool: (missing: [String], unreadable: [String])] = [:]
-    private let modelReady: () -> Bool
+    private let modelReady: @Sendable () -> Bool
     private let newFilesLimit: Int
     /// A pass's progress by index (code or not): files done and the total so far, across the runs a pass takes (a sync
     /// between runs adds files and must not start the apps' bar over). Cleared when the index goes idle.
@@ -63,7 +63,7 @@ final class IndexService: @unchecked Sendable {
     private let wake = DispatchSemaphore(value: 0)
     private var vectorPipelines: [Bool: VectorImagePipeline] = [:]
 
-    init(main: Part, code: Part?, folder: URL, model: SharedEmbedder, modelReady: @escaping () -> Bool,
+    init(main: Part, code: Part?, folder: URL, model: SharedEmbedder, modelReady: @escaping @Sendable () -> Bool,
          backfill: Bool, newFilesLimit: Int, linger: Double) {
         self.main = main
         self.code = code
@@ -82,7 +82,8 @@ final class IndexService: @unchecked Sendable {
             // startup and was already checked before indexing, so only it uses the overlap pipeline. While the model
             // is still downloading, keep every artifact for the ordinary second phase instead of burning startup attempts.
             if indexer.embedderSource != nil {
-                indexer.vectorImageHandler = { image in modelReady() && pipeline.offer(image) }
+                indexer.vectorImageSpeculator = { image in modelReady() ? pipeline.offer(image) : nil }
+                indexer.vectorImageBinder = { id, job in pipeline.bind(id, job: job) }
             }
         }
     }

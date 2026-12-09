@@ -340,7 +340,8 @@ import Testing
         let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
         indexer.defersVectors = true
         let pipeline = VectorImagePipeline(makeEmbedder: { embedder })
-        indexer.vectorImageHandler = { pipeline.offer($0) }
+        indexer.vectorImageSpeculator = { pipeline.offer($0) }
+        indexer.vectorImageBinder = { pipeline.bind($0, job: $1) }
 
         #expect(try indexer.sync([files]).added == 1)
         #expect(try indexer.run() == ["done": 1])
@@ -370,7 +371,7 @@ import Testing
         let embedder = FakeEmbedder()
         let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
         indexer.defersVectors = true
-        indexer.vectorImageHandler = { _ in false }
+        indexer.vectorImageSpeculator = { _ in nil }
 
         #expect(try indexer.sync([files]).added == 1)
         #expect(try indexer.run() == ["done": 1])
@@ -390,7 +391,8 @@ import Testing
         let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
         indexer.defersVectors = true
         let pipeline = VectorImagePipeline(makeEmbedder: { embedder })
-        indexer.vectorImageHandler = { pipeline.offer($0) }
+        indexer.vectorImageSpeculator = { pipeline.offer($0) }
+        indexer.vectorImageBinder = { pipeline.bind($0, job: $1) }
 
         #expect(try indexer.sync([files]).added == 1)
         #expect(try indexer.run() == ["done": 1])

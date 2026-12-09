@@ -34,18 +34,13 @@ public final class Indexer {
         public let note: String?
     }
 
-    /// An image or rendered PDF page already prepared by extraction and offered to an opportunistic vector pipeline.
-    /// `imagePath` is owned by the receiver when the handler accepts it; rejecting it lets the indexer delete it.
-    public struct PreparedVectorImage: Sendable {
-        public let segment: Int64
-        public let file: Int64
-        public let token: String
-        public let kind: SegmentKind
-        public let fileKind: FileKind
-        public let path: String
-        public let loc: Double
+    /// An image or rendered PDF page copy offered to an opportunistic vector pipeline before its queue row exists.
+    /// The pipeline owns `imagePath` when the speculator returns an id; extraction still owns the original artifact.
+    public struct SpeculativeVectorImage: Sendable {
         public let imagePath: String
+        public let kind: SegmentKind
         public let budget: Int
+        public let bytes: Int64
     }
 
     let store: IndexStore
@@ -64,10 +59,11 @@ public final class Indexer {
     /// Two-phase indexing: document text is committed to keyword search first and its vectors go into the persistent
     /// `vector_queue` for `finishQueuedVectors`. Off in direct tests/CLI uses that expect a run to finish semantic indexing.
     public var defersVectors = false
-    /// Opportunistically accepts a prepared image/PDF page for embedding while extraction continues. The handler must
-    /// only enqueue in memory and return whether it took ownership; it must not touch the index database. Rejected or
-    /// crashed work is safe because the persistent vector queue still contains the job.
-    public var vectorImageHandler: ((PreparedVectorImage) -> Bool)?
+    /// Opportunistically accepts a copy of a prepared image/PDF page for embedding while extraction and OCR continue.
+    /// The speculator must be thread-safe, must only enqueue in memory, and must not touch the index database. The
+    /// binder connects the speculative id to the exact persistent queue row after extraction commits it.
+    public var vectorImageSpeculator: (@Sendable (SpeculativeVectorImage) -> String?)?
+    public var vectorImageBinder: (@Sendable (String, VectorJob) -> Void)?
     /// Queued media this helper has already found missing. These rows stay in the persistent queue; they're skipped
     /// only until the next sync or helper, so they don't block vectors for files that can be read now.
     public func missingVectorJobs(immediateOnly: Bool = false) throws -> Int {
@@ -386,23 +382,29 @@ public final class Indexer {
         var immediateVectors = false
     }
 
-    /// Moves a prepared image out of the per-batch scratch folder and offers it to the overlap pipeline. Moving is
-    /// best-effort: if it fails, the batch copy is deleted as before and the persistent vector job prepares it again.
-    private func offerVectorImage(segment: Int64, file: Int64, token: String, kind: SegmentKind, fileKind: FileKind,
-                                  path: String, loc: Double, preparedPath: String, budget: Int) {
-        guard defersVectors, let vectorImageHandler else { return }
-        let folder = scratch.appendingPathComponent("vector-artifacts")
+    /// Gives the overlap pipeline its own reference to a prepared artifact before OCR/commit. A hard link is free on
+    /// the scratch volume; a copy is the fallback. The pipeline owns the reference only when the speculator accepts it.
+    private static func speculateVectorImage(preparedPath: String, kind: SegmentKind, budget: Int, batchFolder: URL,
+                                             speculator: (@Sendable (SpeculativeVectorImage) -> String?)?) -> String? {
+        guard let speculator else { return nil }
+        let folder = batchFolder.deletingLastPathComponent().appendingPathComponent("vector-artifacts")
         let source = URL(fileURLWithPath: preparedPath)
-        let destination = folder.appendingPathComponent("\(segment)-\(token).\(source.pathExtension)")
+        let destination = folder.appendingPathComponent(UUID().uuidString + "." + source.pathExtension)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try FileManager.default.moveItem(at: source, to: destination)
-        } catch { return }
-        let image = PreparedVectorImage(segment: segment, file: file, token: token, kind: kind, fileKind: fileKind,
-                                        path: path, loc: loc, imagePath: destination.path, budget: budget)
-        if !vectorImageHandler(image) {
+            do {
+                try FileManager.default.linkItem(at: source, to: destination)
+            } catch {
+                try FileManager.default.copyItem(at: source, to: destination)
+            }
+        } catch { return nil }
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? 0
+        let image = SpeculativeVectorImage(imagePath: destination.path, kind: kind, budget: budget, bytes: bytes)
+        guard let id = speculator(image) else {
             try? FileManager.default.removeItem(at: destination)
+            return nil
         }
+        return id
     }
 
     /// Images and screenshots go to the model 8 at a time; other files one by one.
@@ -869,6 +871,7 @@ public final class Indexer {
         let slot: Int
         let image: ImageExtractor.Prepared
         var ocr: String
+        var overlap: String?
     }
 
     /// A batch being prepared on the preparation queue.
@@ -1037,13 +1040,17 @@ public final class Indexer {
         jobsPrepared += 1
         let (options, folder) = (options, scratch.appendingPathComponent("batch-\(jobsPrepared)"))
         let deferred = defersVectors
-        let pending = PendingBatch { Self.prepare(job, options: options, defersVectors: deferred, into: folder) }
+        let speculator = deferred ? vectorImageSpeculator : nil
+        let pending = PendingBatch {
+            Self.prepare(job, options: options, defersVectors: deferred, into: folder, vectorSpeculator: speculator)
+        }
         preparing.async { pending.perform() }
         return pending
     }
 
 
-    static func prepare(_ job: Job, options: IndexOptions, defersVectors: Bool, into folder: URL) -> Prepared {
+    static func prepare(_ job: Job, options: IndexOptions, defersVectors: Bool, into folder: URL,
+                        vectorSpeculator: (@Sendable (SpeculativeVectorImage) -> String?)? = nil) -> Prepared {
         let batch = job.files
         var prepared = Prepared(batch: batch, step: job.step, immediateVectors: job.immediateVectors, folder: folder)
         let url = URL(fileURLWithPath: batch[0].path)
@@ -1066,7 +1073,12 @@ public final class Indexer {
                                                        minSide: options.minImageSide, to: folder,
                                                        png: screenshot)
                         }
-                        ready.append(ReadyImage(slot: slot, image: image, ocr: ""))
+                        let overlap = speculateVectorImage(
+                            preparedPath: image.path, kind: .image,
+                            budget: screenshot ? options.screenshotBudget : options.photoBudget,
+                            batchFolder: folder, speculator: vectorSpeculator
+                        )
+                        ready.append(ReadyImage(slot: slot, image: image, ocr: "", overlap: overlap))
                     } catch let error as ExtractError {
                         if case .tooSmall = error {
                             prepared.outcomes[slot] = Outcome(state: "skipped", detail: "\(error)")
@@ -1097,7 +1109,10 @@ public final class Indexer {
                         wanted = (job.step ?? (total > options.bigPDFPages ? 0..<options.pdfStep : 0..<options.maxPages))
                             .clamped(to: 0..<min(total, options.maxPages))
                         return wanted
-                    }, minText: options.minPageText, renderPixels: 1400, to: folder)
+                    }, minText: options.minPageText, renderPixels: 1400, to: folder) { path in
+                        speculateVectorImage(preparedPath: path, kind: .pageImage, budget: options.pageBudget,
+                                             batchFolder: folder, speculator: vectorSpeculator)
+                    }
                 }
                 prepared.payload = .pdf(pages: read.pages, read: wanted, total: read.total, title: read.title)
             case .doc:
@@ -1258,9 +1273,12 @@ public final class Indexer {
                     let segment = try store.addSegment(file: file.id, kind: .image, modality: .image)
                     let token = try store.queueVector(segment: segment, file: file.id, modality: .image, prompt: "",
                                                       immediate: immediate, input: .image)
-                    offerVectorImage(segment: segment, file: file.id, token: token, kind: .image, fileKind: file.kind,
-                                     path: file.path, loc: 0, preparedPath: item.image.path,
-                                     budget: screenshot ? options.screenshotBudget : options.photoBudget)
+                    if let overlap = item.overlap {
+                        vectorImageBinder?(overlap, VectorJob(segment: segment, file: file.id, modality: .image,
+                                                              prompt: "", token: token, kind: .image,
+                                                              fileKind: file.kind, input: .image,
+                                                              path: file.path, loc: 0))
+                    }
                 } else {
                     guard let vector = vectors[position].vector else {
                         try store.finish(file.id, state: "failed", detail: vectors[position].error)
@@ -1363,10 +1381,11 @@ public final class Indexer {
                                                        text: page.text)
                     let token = try store.queueVector(segment: segment, file: file.id, modality: .image, prompt: "",
                                                       immediate: immediate, input: .image)
-                    if let imagePath = page.imagePath {
-                        offerVectorImage(segment: segment, file: file.id, token: token, kind: .pageImage,
-                                         fileKind: file.kind, path: file.path, loc: Double(page.number),
-                                         preparedPath: imagePath, budget: options.pageBudget)
+                    if let overlap = page.overlap {
+                        vectorImageBinder?(overlap, VectorJob(segment: segment, file: file.id, modality: .image,
+                                                              prompt: "", token: token, kind: .pageImage,
+                                                              fileKind: file.kind, input: .image,
+                                                              path: file.path, loc: Double(page.number)))
                     }
                 }
             } else {

@@ -5,8 +5,8 @@ enum ExtractError: Error, CustomStringConvertible {
     case tooSmall(Int, Int)
     case locked
     case empty(String)
-    /// The decode produced more temporary JPEG/WAV data than one media file may use.
-    case temporaryMediaQuota(Int64)
+    /// Extraction produced more temporary JPEG/WAV/PNG data than one media file or batch may use.
+    case temporaryScratchQuota(Int64)
     /// Not for the index after all, once read (code that a program made, or that holds a private key).
     case leftOut(String)
 
@@ -16,8 +16,8 @@ enum ExtractError: Error, CustomStringConvertible {
         case .tooSmall(let width, let height): "small image \(width)×\(height)"
         case .locked: "password-protected"
         case .empty(let why): why
-        case .temporaryMediaQuota(let limit):
-            "temporary media files exceeded the "
+        case .temporaryScratchQuota(let limit):
+            "temporary extraction files exceeded the "
                 + ByteCountFormatter.string(fromByteCount: limit, countStyle: .file) + " quota"
         case .leftOut(let why): why
         }

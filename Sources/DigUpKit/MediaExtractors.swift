@@ -23,20 +23,23 @@ struct MediaPiece: Sendable {
     var end: Double
 }
 
-/// Bounds the temporary WAV/JPEG files one media decode may hold. Video frames and that video's soundtrack share one
-/// quota, so a long file cannot fill a small temporary volume before anyone notices. The tracker counts growth of
+/// Bounds temporary extraction files one decode or batch may hold. Video frames and that video's soundtrack share
+/// one quota, so a long file cannot fill a small temporary volume before anyone notices. The tracker counts growth of
 /// files ffmpeg is still writing; deleting a duplicate frame gives its bytes back.
-final class MediaTempQuota: @unchecked Sendable {
+final class ScratchQuota: @unchecked Sendable {
     // About 31 hours of non-silent audio at the model's 30 s/25 s window/hop: high enough not to reject ordinary
     // films, podcasts or audiobooks, while still bounding a corrupt or extreme decode.
-    static let defaultLimitBytes: Int64 = 4 << 30
+    static let defaultMediaLimitBytes: Int64 = 4 << 30
+    // Rendered pages are at most 1400 px long-side and a PDF step is at most 50 pages. Even noisy full-color pages
+    // stay far below this, so the cap only stops pathological renders or codec/write bugs.
+    static let defaultImageBatchLimitBytes: Int64 = 1 << 30
 
     let limitBytes: Int64
     private let lock = NSLock()
     private var sizes: [String: Int64] = [:]
     private var totalBytes: Int64 = 0
 
-    init(limitBytes: Int64 = MediaTempQuota.defaultLimitBytes) {
+    init(limitBytes: Int64) {
         self.limitBytes = limitBytes
     }
 
@@ -48,7 +51,7 @@ final class MediaTempQuota: @unchecked Sendable {
         totalBytes += size - old
         let total = totalBytes
         lock.unlock()
-        if total > limitBytes { throw ExtractError.temporaryMediaQuota(limitBytes) }
+        if total > limitBytes { throw ExtractError.temporaryScratchQuota(limitBytes) }
     }
 
     func scan(_ folder: URL) throws {
@@ -69,7 +72,7 @@ final class MediaTempQuota: @unchecked Sendable {
 /// Media extraction for the synchronous indexer. AVFoundation is async on macOS; ffmpeg is already synchronous on
 /// Linux/Windows, so don't block a Swift concurrency thread there just to wait for work that never needed to be async.
 func audioWindows(of url: URL, window: Double, hop: Double, to folder: URL,
-                  quota: MediaTempQuota? = nil) throws -> (pieces: [MediaPiece], duration: Double) {
+                  quota: ScratchQuota? = nil) throws -> (pieces: [MediaPiece], duration: Double) {
     #if canImport(AVFoundation)
     return try runBlocking {
         try await AudioExtractor.windows(of: url, window: window, hop: hop, to: folder, quota: quota)
@@ -80,7 +83,7 @@ func audioWindows(of url: URL, window: Double, hop: Double, to folder: URL,
 }
 
 func videoKeyframes(of url: URL, every interval: Double, maxPixel: Int, to folder: URL,
-                    quota: MediaTempQuota? = nil) throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
+                    quota: ScratchQuota? = nil) throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
     #if canImport(AVFoundation)
     return try runBlocking {
         try await VideoExtractor.keyframes(of: url, every: interval, maxPixel: maxPixel, to: folder, quota: quota)

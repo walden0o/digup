@@ -42,7 +42,7 @@ import Testing
     }
 
     @Test func scratchQuotaCountsGrowthAndDeletion() throws {
-        let quota = MediaTempQuota(limitBytes: 10)
+        let quota = ScratchQuota(limitBytes: 10)
         let first = folder.appendingPathComponent("first.wav")
         let second = folder.appendingPathComponent("second.wav")
         try Data(count: 6).write(to: first)
@@ -61,7 +61,7 @@ import Testing
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         do {
             _ = try await AudioExtractor.windows(of: source, window: 1, hop: 1, to: out,
-                                                 quota: MediaTempQuota(limitBytes: 1))
+                                                 quota: ScratchQuota(limitBytes: 1))
             Issue.record("a one-byte quota should not survive a 1 s WAV window")
         } catch {
             #expect("\(error)".contains("quota"))
@@ -71,7 +71,7 @@ import Testing
     @Test func videoDecodeHonorsScratchQuota() async throws {
         do {
             _ = try await VideoExtractor.keyframes(of: Self.shots, every: 3, maxPixel: 320, to: folder,
-                                                   quota: MediaTempQuota(limitBytes: 1))
+                                                   quota: ScratchQuota(limitBytes: 1))
             Issue.record("a one-byte quota should not survive video frames")
         } catch {
             #expect("\(error)".contains("quota"))

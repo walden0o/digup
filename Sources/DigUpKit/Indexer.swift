@@ -717,7 +717,7 @@ public final class Indexer {
         var duration = 0.0
         var frames: [MediaPiece] = []
         var sound: [MediaPiece] = []
-        let quota = MediaTempQuota(limitBytes: mediaOptions.mediaScratchBytes)
+        let quota = ScratchQuota(limitBytes: mediaOptions.mediaScratchBytes)
 
         do {
             // A runaway ffmpeg/AVFoundation decode needs the same watchdog attribution as first-phase extraction.
@@ -1064,7 +1064,8 @@ public final class Indexer {
         let mediaPolicy = mediaVectorPolicy
         let pending = PendingBatch {
             Self.prepare(job, options: options, defersVectors: deferred, into: folder,
-                         vectorSpeculator: speculator, mediaPolicy: mediaPolicy)
+                         vectorSpeculator: speculator, mediaPolicy: mediaPolicy,
+                         scratchQuota: ScratchQuota(limitBytes: options.imageScratchBytes))
         }
         preparing.async { pending.perform() }
         return pending
@@ -1073,7 +1074,8 @@ public final class Indexer {
 
     static func prepare(_ job: Job, options: IndexOptions, defersVectors: Bool, into folder: URL,
                         vectorSpeculator: (@Sendable (SpeculativeVectorImage) -> String?)? = nil,
-                        mediaPolicy: MediaVectorPolicySnapshot = MediaVectorPolicySnapshot()) -> Prepared {
+                        mediaPolicy: MediaVectorPolicySnapshot = MediaVectorPolicySnapshot(),
+                        scratchQuota: ScratchQuota? = nil) -> Prepared {
         let batch = job.files
         var prepared = Prepared(batch: batch, step: job.step, immediateVectors: job.immediateVectors, folder: folder)
         let url = URL(fileURLWithPath: batch[0].path)
@@ -1096,6 +1098,7 @@ public final class Indexer {
                                                        minSide: options.minImageSide, to: folder,
                                                        png: screenshot)
                         }
+                        try scratchQuota?.observe(URL(fileURLWithPath: image.path))
                         let overlap = mediaPolicy.pauses(.image, at: file.path) ? nil : speculateVectorImage(
                             preparedPath: image.path, kind: .image,
                             budget: screenshot ? options.screenshotBudget : options.photoBudget,
@@ -1103,6 +1106,9 @@ public final class Indexer {
                         )
                         ready.append(ReadyImage(slot: slot, image: image, ocr: "", overlap: overlap))
                     } catch let error as ExtractError {
+                        if case .temporaryScratchQuota = error {
+                            throw error
+                        }
                         if case .tooSmall = error {
                             prepared.outcomes[slot] = Outcome(state: "skipped", detail: "\(error)")
                         } else {
@@ -1134,9 +1140,10 @@ public final class Indexer {
                             .clamped(to: 0..<min(total, options.maxPages))
                         return wanted
                     }, minText: options.minPageText, renderPixels: 1400, to: folder) { path in
-                        pageImagesPaused ? nil : speculateVectorImage(preparedPath: path, kind: .pageImage,
-                                                                      budget: options.pageBudget,
-                                                                      batchFolder: folder, speculator: vectorSpeculator)
+                        try scratchQuota?.observe(URL(fileURLWithPath: path))
+                        return pageImagesPaused ? nil : speculateVectorImage(preparedPath: path, kind: .pageImage,
+                                                                             budget: options.pageBudget,
+                                                                             batchFolder: folder, speculator: vectorSpeculator)
                     }
                 }
                 prepared.payload = .pdf(pages: read.pages, read: wanted, total: read.total, title: read.title)
@@ -1152,7 +1159,7 @@ public final class Indexer {
                     prepared.payload = .audioDeferred(tags: MusicTags.of(url), duration: MediaInfo.duration(of: url))
                 } else {
                     let (window, hop) = (options.audioWindow, options.audioHop)
-                    let quota = MediaTempQuota(limitBytes: options.mediaScratchBytes)
+                    let quota = ScratchQuota(limitBytes: options.mediaScratchBytes)
                     let (pieces, duration) = try audioWindows(of: url, window: window, hop: hop, to: folder, quota: quota)
                     prepared.payload = .audio(pieces: pieces, duration: duration)
                 }
@@ -1161,7 +1168,7 @@ public final class Indexer {
                     prepared.payload = .videoDeferred(duration: MediaInfo.duration(of: url))
                 } else {
                     let (interval, window, hop) = (options.frameInterval, options.audioWindow, options.audioHop)
-                    let quota = MediaTempQuota(limitBytes: options.mediaScratchBytes)
+                    let quota = ScratchQuota(limitBytes: options.mediaScratchBytes)
                     let (frames, duration, hasAudio) = try videoKeyframes(of: url, every: interval, maxPixel: 1024,
                                                                           to: folder, quota: quota)
                     let sound = hasAudio

@@ -39,6 +39,22 @@ import Testing
         return count
     }
 
+    @Test func noSpaceFailureIsRetriedByTheNextSync() throws {
+        _ = try document(text: "A short note that would need no temporary media files.")
+        let store = try store("lowdisk-index")
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { FakeEmbedder() })
+        #expect(try indexer.sync([files]).added == 1)
+        let root = FolderSelection.realPath(files.standardizedFileURL.path)
+        let row = try #require(store.files(under: [root]).first)
+        try store.finish(row.id, state: "failed", detail: FailureText.noSpace)
+
+        let again = try indexer.sync([files])
+        #expect(again.changed == 1)
+        #expect(again.queued == [row.id])
+        let reread = try #require(store.files(under: [root]).first)
+        #expect(reread.state == "pending")
+    }
+
     @Test func deferredDocumentIsSearchableBeforeItsVector() throws {
         let document = try document(text: "The harbor ledger mentions the rare word quokkalight in its final notes.")
         let store = try store()

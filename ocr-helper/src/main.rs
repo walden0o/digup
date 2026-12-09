@@ -129,11 +129,11 @@ fn plan(
             simd_paddle_ocr_rs::cpu::CpuContext::new(threads)?,
         ));
     }
-    // DigUp screenshots and rendered scan pages contain smaller text than the upstream OCR default
-    // expects. Tiny detection is much cheaper, so some of that saving is spent on a higher input
-    // resolution; this recovered small-text recall in the synthetic screenshot/scan benchmark.
+    // 736 is the measured balance point for the tiny detector: larger inputs split short
+    // screenshot titles and punctuation into noisy fragments, while smaller inputs lose a little
+    // hard small-text recall.
     let mut detector = DetectorOptions::default();
-    detector.limit_side_length = detector_limit.unwrap_or(1280);
+    detector.limit_side_length = detector_limit.unwrap_or(736);
     builder = builder.detector_options(detector);
     Ok(builder.build()?)
 }

@@ -129,11 +129,12 @@ fn plan(
             simd_paddle_ocr_rs::cpu::CpuContext::new(threads)?,
         ));
     }
-    // 736 is the measured balance point for the tiny detector: larger inputs split short
-    // screenshot titles and punctuation into noisy fragments, while smaller inputs lose a little
-    // hard small-text recall.
+    // 640 is the measured product default for the tiny detector: larger inputs split short
+    // screenshot titles and punctuation into noisy fragments. Hard small-text character error stays
+    // within about a tenth of a percentage point of the small detector, while clean screenshot/scan
+    // text is exact.
     let mut detector = DetectorOptions::default();
-    detector.limit_side_length = detector_limit.unwrap_or(736);
+    detector.limit_side_length = detector_limit.unwrap_or(640);
     builder = builder.detector_options(detector);
     Ok(builder.build()?)
 }

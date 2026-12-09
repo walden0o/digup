@@ -10,7 +10,7 @@ use std::{
 };
 
 const USAGE: &str = "Usage: digup-ocr --models-dir PATH [--threads N] IMAGE\n\
-       digup-ocr --daemon --models-dir PATH [--threads N] [--workers N] [--execution cpu|auto|gpu] [--recognition-batch N]\n\
+       digup-ocr --daemon --models-dir PATH [--threads N] [--workers N] [--execution cpu|auto|gpu] [--recognition-batch N] [--model-preset tiny|small]\n\
 Reads JPEG or PNG images and writes recognized text. In daemon mode, requests are UTF-8\n\
 JSON lines ({\"id\":1,\"paths\":[...]}) on stdin and answers are JSON lines on stdout.\n\
 Model files are local; nothing is downloaded or sent anywhere.";
@@ -21,6 +21,7 @@ struct Args {
     threads: Option<usize>,
     workers: usize,
     recognition_batch: usize,
+    preset: ModelPreset,
     execution: ExecutionTarget,
     daemon: bool,
 }
@@ -31,6 +32,7 @@ fn parse_args() -> Result<Option<Args>, Box<dyn Error>> {
     let mut threads = None;
     let mut workers = None::<usize>;
     let mut recognition_batch = None::<usize>;
+    let mut preset = None::<ModelPreset>;
     let mut execution = None::<ExecutionTarget>;
     let mut image = None::<PathBuf>;
     let mut daemon = false;
@@ -66,6 +68,17 @@ fn parse_args() -> Result<Option<Args>, Box<dyn Error>> {
                 let value = args.next().ok_or("--recognition-batch requires a value")?;
                 recognition_batch = Some(parse_count(&value, "--recognition-batch")?);
             }
+            Some("--model-preset") => {
+                let value = args.next().ok_or("--model-preset requires a value")?;
+                let text = value
+                    .to_str()
+                    .ok_or("--model-preset must be tiny or small")?;
+                preset = Some(match text {
+                    "tiny" => ModelPreset::ChineseV6Tiny,
+                    "small" => ModelPreset::ChineseV6Small,
+                    _ => return Err("--model-preset must be tiny or small".into()),
+                });
+            }
             Some(flag) if flag.starts_with('-') => {
                 return Err(format!("unknown option: {flag}").into());
             }
@@ -89,6 +102,10 @@ fn parse_args() -> Result<Option<Args>, Box<dyn Error>> {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(1)
+        }),
+        preset: preset.unwrap_or_else(|| match std::env::var("DIGUP_OCR_PRESET").as_deref() {
+            Ok("tiny") => ModelPreset::ChineseV6Tiny,
+            _ => ModelPreset::ChineseV6Small,
         }),
         execution: execution.unwrap_or_else(|| {
             match std::env::var("DIGUP_OCR_EXECUTION").as_deref() {
@@ -114,11 +131,12 @@ fn parse_count(value: &std::ffi::OsStr, name: &str) -> Result<usize, Box<dyn Err
 
 fn plan(
     models: PathBuf,
+    preset: ModelPreset,
     threads: Option<usize>,
     execution: ExecutionTarget,
     recognition_batch: usize,
 ) -> Result<OcrPlan, Box<dyn Error>> {
-    let models = OcrModelSet::from_directory(models, ModelPreset::ChineseV6Small, false)?;
+    let models = OcrModelSet::from_directory(models, preset, false)?;
     let mut builder = models
         .builder()
         .direction_classification(false)
@@ -304,6 +322,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     };
     let plan = plan(
         args.models,
+        args.preset,
         args.threads,
         args.execution,
         args.recognition_batch,

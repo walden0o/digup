@@ -105,6 +105,7 @@ function wire(box, command) {
 wire($("login"), "set_open_at_login");
 wire($("center"), "set_center_panel");
 wire($("processor"), "set_processor_only");
+wire($("loose-code"), "set_loose_code");
 wire($("update-checks"), "set_update_checks");
 for (const choice of document.querySelectorAll('input[name="tray-click"]')) {
   choice.addEventListener("change", () => {
@@ -184,6 +185,7 @@ function renderFolders() {
 /// The fields: set from the settings when the window opens or they change, never while you're editing them.
 function renderFields() {
   $("types").value = (info.skipTypes || []).join(", ");
+  $("loose-code").checked = info.indexLooseCode !== false;
   const hours = info.indexHours || { on: false, start: 60, end: 420 };
   $("hours").checked = hours.on;
   $("times").hidden = !hours.on;

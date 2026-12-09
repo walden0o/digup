@@ -29,7 +29,8 @@ public enum Rules {
     /// play it. Reading it fails ("Cannot Decode", "may be damaged"), so it's skipped rather than counted as failed.
     static let protectedExtensions: Set<String> = ["m4p"]
 
-    /// Source code and data files: off by default (your editor and ripgrep search them better, and they flood an index).
+    /// Code-adjacent data files and generated artifacts the main index leaves out. Loose source files are instead
+    /// accepted through `sourceExtensions` before this list; projects still keep their source out of the main index.
     static let codeExtensions: Set<String> = [
         "py", "ipynb", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm", "swift", "tsx", "cts", "js", "jsx", "mjs",
         "cjs", "go", "rs", "java", "kt", "kts", "scala", "rb", "php", "cs", "fs", "sh", "bash", "zsh", "fish", "ps1",

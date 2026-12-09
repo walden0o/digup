@@ -167,6 +167,14 @@ final class AppController {
         engine.setFolders(roots: model.settings.roots, excluded: model.settings.excludedFolders, excludedTypes: types)
     }
 
+    /// Loose scripts outside code projects in the main index, or not.
+    func setLooseCode(indexed: Bool) {
+        guard indexed != model.settings.indexLooseCode else { return }
+        AppSettings.save(indexLooseCode: indexed)
+        model.settings.indexLooseCode = indexed
+        engine.setLooseCode(indexed: indexed)
+    }
+
     // MARK: Code search
 
     /// The code folders from now on (none turns code search off and deletes the code index), and those skipped in

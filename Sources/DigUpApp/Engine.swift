@@ -144,6 +144,7 @@ nonisolated final class Engine: @unchecked Sendable {
     private var roots: [URL]
     private var excluded: [URL]
     private var excludedTypes: [String]
+    private var indexLooseCode: Bool
     private var codeRoots: [URL]
     private var codeExcluded: [URL]
 
@@ -182,6 +183,7 @@ nonisolated final class Engine: @unchecked Sendable {
         roots = settings.roots
         excluded = settings.excludedFolders
         excludedTypes = settings.excludedTypes
+        indexLooseCode = settings.indexLooseCode
         codeRoots = settings.codeRoots
         codeExcluded = settings.codeExcluded
         codeQuietSeconds = settings.codeQuietSeconds
@@ -289,6 +291,21 @@ nonisolated final class Engine: @unchecked Sendable {
             if roots.isEmpty { $0.activity = .idle }
         }
         watchQueue.async { [self] in startWatching() }
+        indexQueue.async { [self] in
+            pruneWanted = true
+            if helper != nil {
+                restartHelper = true
+                stopHelper()
+            } else {
+                startHelper()
+            }
+        }
+    }
+
+    /// Whether loose scripts outside code projects belong in the main index. Turning it off prunes the ones already
+    /// indexed; turning it on picks them up at the next sync.
+    func setLooseCode(indexed: Bool) {
+        lock.withLock { indexLooseCode = indexed }
         indexQueue.async { [self] in
             pruneWanted = true
             if helper != nil {
@@ -492,9 +509,11 @@ nonisolated final class Engine: @unchecked Sendable {
     /// 50 new files on any power source, then the backfill if the power policy allows; it exits a minute after
     /// its last file. Before the model has downloaded it only syncs (file names become searchable) and exits.
     private func startHelper() {
-        let (roots, excluded, types, paused, backfill): ([URL], [URL], [String], Bool, Bool) = lock.withLock {
-            (self.roots, self.excluded, self.excludedTypes, self.paused || heldUntil != nil, backfillBlocker == nil)
-        }
+        let (roots, excluded, types, looseCode, paused, backfill): ([URL], [URL], [String], Bool, Bool, Bool) =
+            lock.withLock {
+                (self.roots, self.excluded, self.excludedTypes, self.indexLooseCode,
+                 self.paused || heldUntil != nil, backfillBlocker == nil)
+            }
         let (codeRoots, codeExcluded) = lock.withLock { (self.codeRoots, self.codeExcluded) }
         guard helper == nil, !paused else {
             // Paused, or outside the set hours: the next start syncs. Launched outside them, it never started.
@@ -513,6 +532,7 @@ nonisolated final class Engine: @unchecked Sendable {
         var arguments = ["index-service", "--index", indexDirectory.path]
         if backfill { arguments.append("--backfill") }
         if pruneWanted { arguments.append("--prune") }
+        if !looseCode { arguments.append("--no-loose-code") }
         for folder in excluded { arguments += ["--exclude", folder.path] }
         for type in types { arguments += ["--exclude-ext", type] }
         for folder in codeRoots { arguments += ["--code-root", folder.path] }

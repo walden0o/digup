@@ -15,6 +15,9 @@ pub struct Settings {
     pub skipped: Vec<String>,
     /// File extensions left out ("heic", "txt").
     pub skip_types: Vec<String>,
+    /// Loose scripts and source files outside code projects are left out (Settings → Folders; off by default, so
+    /// loose scripts are indexed unless this is chosen).
+    pub skip_loose_code: bool,
     /// The panel's hotkey (Tauri's accelerator form); empty: the default.
     pub hotkey: String,
     /// Onboarding is done: the shell starts in the tray.

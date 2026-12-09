@@ -24,15 +24,24 @@ import Testing
     @Test func aChosenFolderIsReadWholeAndProjectsInsideItAreNot() throws {
         try write("package.json", "{}")          // a marker in the chosen folder itself (a home folder in git)
         try write("notes.md", "notes")
+        try write("image_selector.py", "print('mine')")
         try write("Screenshot 2026-10-19 at 10.00.00.png")
         try write("app/package.json", "{}")      // a project found inside: only its screenshots count
         try write("app/readme.md", "readme")
+        try write("app/main.py", "print('project')")
         try write("app/Screenshot 2026-10-19 at 10.01.00.png")
         let report = Crawler.crawl([folder], options: IndexOptions())
         #expect(names(report) == ["Screenshot 2026-10-19 at 10.00.00.png", "app/Screenshot 2026-10-19 at 10.01.00.png",
-                                  "notes.md"])
-        #expect(report.skipped["inside a code project"] == 1)
-        #expect(report.leftOut[folder.path]?["inside a code project"] == 1)
+                                  "image_selector.py", "notes.md"])
+        #expect(report.skipped["inside a code project"] == 2)
+        #expect(report.leftOut[folder.path]?["inside a code project"] == 2)
         #expect(report.leftOut[folder.path]?["code or data file"] == 2)   // the two package.json files
+    }
+
+    @Test func aGeneratedSizeScriptStaysOutOfTheMainIndex() throws {
+        try write("generated.py", String(repeating: "x = 1\n", count: 200_000))
+        let report = Crawler.crawl([folder], options: IndexOptions())
+        #expect(names(report).isEmpty)
+        #expect(report.leftOut[folder.path]?["too big to be written by hand"] == 1)
     }
 }

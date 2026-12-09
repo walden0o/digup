@@ -10,7 +10,7 @@ use std::{
 };
 
 const USAGE: &str = "Usage: digup-ocr --models-dir PATH [--threads N] IMAGE\n\
-       digup-ocr --daemon --models-dir PATH [--threads N] [--workers N] [--execution cpu|auto|gpu]\n\
+       digup-ocr --daemon --models-dir PATH [--threads N] [--workers N] [--execution cpu|auto|gpu] [--recognition-batch N]\n\
 Reads JPEG or PNG images and writes recognized text. In daemon mode, requests are UTF-8\n\
 JSON lines ({\"id\":1,\"paths\":[...]}) on stdin and answers are JSON lines on stdout.\n\
 Model files are local; nothing is downloaded or sent anywhere.";
@@ -20,6 +20,7 @@ struct Args {
     models: PathBuf,
     threads: Option<usize>,
     workers: usize,
+    recognition_batch: usize,
     execution: ExecutionTarget,
     daemon: bool,
 }
@@ -29,6 +30,7 @@ fn parse_args() -> Result<Option<Args>, Box<dyn Error>> {
     let mut models = None::<PathBuf>;
     let mut threads = None;
     let mut workers = None::<usize>;
+    let mut recognition_batch = None::<usize>;
     let mut execution = None::<ExecutionTarget>;
     let mut image = None::<PathBuf>;
     let mut daemon = false;
@@ -60,6 +62,10 @@ fn parse_args() -> Result<Option<Args>, Box<dyn Error>> {
                     _ => return Err("--execution must be cpu, auto, or gpu".into()),
                 });
             }
+            Some("--recognition-batch") => {
+                let value = args.next().ok_or("--recognition-batch requires a value")?;
+                recognition_batch = Some(parse_count(&value, "--recognition-batch")?);
+            }
             Some(flag) if flag.starts_with('-') => {
                 return Err(format!("unknown option: {flag}").into());
             }
@@ -78,6 +84,12 @@ fn parse_args() -> Result<Option<Args>, Box<dyn Error>> {
         models: models.ok_or("--models-dir is required")?,
         threads,
         workers: workers.unwrap_or(2).clamp(1, 32),
+        recognition_batch: recognition_batch.unwrap_or_else(|| {
+            std::env::var("DIGUP_OCR_RECOGNITION_BATCH")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(1)
+        }),
         execution: execution.unwrap_or_else(|| {
             match std::env::var("DIGUP_OCR_EXECUTION").as_deref() {
                 Ok("gpu") => ExecutionTarget::Gpu,
@@ -104,12 +116,14 @@ fn plan(
     models: PathBuf,
     threads: Option<usize>,
     execution: ExecutionTarget,
+    recognition_batch: usize,
 ) -> Result<OcrPlan, Box<dyn Error>> {
     let models = OcrModelSet::from_directory(models, ModelPreset::ChineseV6Small, false)?;
     let mut builder = models
         .builder()
         .direction_classification(false)
-        .execution_target(execution);
+        .execution_target(execution)
+        .recognition_batch_size(recognition_batch);
     if let Some(threads) = threads {
         builder = builder.cpu_context(std::sync::Arc::new(
             simd_paddle_ocr_rs::cpu::CpuContext::new(threads)?,
@@ -288,7 +302,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         println!("{USAGE}");
         return Ok(());
     };
-    let plan = plan(args.models, args.threads, args.execution)?;
+    let plan = plan(
+        args.models,
+        args.threads,
+        args.execution,
+        args.recognition_batch,
+    )?;
     if args.daemon {
         return serve(plan, args.workers);
     }

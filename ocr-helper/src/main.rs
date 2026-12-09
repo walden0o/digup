@@ -1,5 +1,5 @@
 use simd_paddle_ocr_rs::{
-    ModelPreset, OcrModelSet, OcrPlan, OcrRequest, RunOptions,
+    ExecutionTarget, ModelPreset, OcrModelSet, OcrPlan, OcrRequest, RunOptions,
     image::{ImageView, PixelFormat},
 };
 use std::{
@@ -10,7 +10,7 @@ use std::{
 };
 
 const USAGE: &str = "Usage: digup-ocr --models-dir PATH [--threads N] IMAGE\n\
-       digup-ocr --daemon --models-dir PATH [--threads N] [--workers N]\n\
+       digup-ocr --daemon --models-dir PATH [--threads N] [--workers N] [--execution cpu|auto|gpu]\n\
 Reads JPEG or PNG images and writes recognized text. In daemon mode, requests are UTF-8\n\
 JSON lines ({\"id\":1,\"paths\":[...]}) on stdin and answers are JSON lines on stdout.\n\
 Model files are local; nothing is downloaded or sent anywhere.";
@@ -20,6 +20,7 @@ struct Args {
     models: PathBuf,
     threads: Option<usize>,
     workers: usize,
+    execution: ExecutionTarget,
     daemon: bool,
 }
 
@@ -28,6 +29,7 @@ fn parse_args() -> Result<Option<Args>, Box<dyn Error>> {
     let mut models = None::<PathBuf>;
     let mut threads = None;
     let mut workers = None::<usize>;
+    let mut execution = None::<ExecutionTarget>;
     let mut image = None::<PathBuf>;
     let mut daemon = false;
     while let Some(arg) = args.next() {
@@ -45,6 +47,18 @@ fn parse_args() -> Result<Option<Args>, Box<dyn Error>> {
             Some("--workers") => {
                 let value = args.next().ok_or("--workers requires a value")?;
                 workers = Some(parse_count(&value, "--workers")?);
+            }
+            Some("--execution") => {
+                let value = args.next().ok_or("--execution requires a value")?;
+                let text = value
+                    .to_str()
+                    .ok_or("--execution must be cpu, auto, or gpu")?;
+                execution = Some(match text {
+                    "cpu" => ExecutionTarget::Cpu,
+                    "auto" => ExecutionTarget::Auto,
+                    "gpu" => ExecutionTarget::Gpu,
+                    _ => return Err("--execution must be cpu, auto, or gpu".into()),
+                });
             }
             Some(flag) if flag.starts_with('-') => {
                 return Err(format!("unknown option: {flag}").into());
@@ -64,6 +78,13 @@ fn parse_args() -> Result<Option<Args>, Box<dyn Error>> {
         models: models.ok_or("--models-dir is required")?,
         threads,
         workers: workers.unwrap_or(2).clamp(1, 32),
+        execution: execution.unwrap_or_else(|| {
+            match std::env::var("DIGUP_OCR_EXECUTION").as_deref() {
+                Ok("gpu") => ExecutionTarget::Gpu,
+                Ok("auto") => ExecutionTarget::Auto,
+                _ => ExecutionTarget::Cpu,
+            }
+        }),
         daemon,
     }))
 }
@@ -79,9 +100,16 @@ fn parse_count(value: &std::ffi::OsStr, name: &str) -> Result<usize, Box<dyn Err
     Ok(count)
 }
 
-fn plan(models: PathBuf, threads: Option<usize>) -> Result<OcrPlan, Box<dyn Error>> {
+fn plan(
+    models: PathBuf,
+    threads: Option<usize>,
+    execution: ExecutionTarget,
+) -> Result<OcrPlan, Box<dyn Error>> {
     let models = OcrModelSet::from_directory(models, ModelPreset::ChineseV6Small, false)?;
-    let mut builder = models.builder().direction_classification(false);
+    let mut builder = models
+        .builder()
+        .direction_classification(false)
+        .execution_target(execution);
     if let Some(threads) = threads {
         builder = builder.cpu_context(std::sync::Arc::new(
             simd_paddle_ocr_rs::cpu::CpuContext::new(threads)?,
@@ -260,7 +288,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         println!("{USAGE}");
         return Ok(());
     };
-    let plan = plan(args.models, args.threads)?;
+    let plan = plan(args.models, args.threads, args.execution)?;
     if args.daemon {
         return serve(plan, args.workers);
     }

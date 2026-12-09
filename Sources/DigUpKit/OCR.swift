@@ -1,5 +1,5 @@
-// RapidOCR for screenshots and scanned PDF pages, shared by macOS, Linux and Windows: the small PP-OCRv6 model runs
-// in the `digup-ocr` helper (ocr-helper/, a Rust/simd-paddle-ocr-rs program). Everything is local; no image leaves the
+// RapidOCR for screenshots and scanned PDF pages, shared by macOS, Linux and Windows: a PP-OCRv6 tiny detector
+// and small recognizer run in the `digup-ocr` helper (ocr-helper/, a Rust/simd-paddle-ocr-rs program). Everything is local; no image leaves the
 // machine. The helper and its models are normally beside `digup` in `ocr/`; development builds are found by walking
 // from the built `digup` back to the repository. `DIGUP_OCR` may name the helper or its folder, `DIGUP_OCR_MODELS`
 // the model folder.
@@ -129,7 +129,11 @@ extension OCR {
     }
 
     private static func hasModels(_ folder: String) -> Bool {
-        ["small_det.onnx", "small_rec.onnx", "rec_keys.txt"].allSatisfy {
+        guard ["small_rec.onnx", "rec_keys.txt"].allSatisfy({
+            FileManager.default.fileExists(atPath: folder + "/" + $0)
+        }) else { return false }
+        // Current packages use the cheaper tiny detector; small_det remains accepted for older installations.
+        return ["tiny_det.onnx", "small_det.onnx"].contains {
             FileManager.default.fileExists(atPath: folder + "/" + $0)
         }
     }

@@ -23,7 +23,7 @@ helper=shell/src-tauri/helper
 rm -rf "$helper"
 mkdir -p "$helper/ocr/models"
 cp Vendor/ocr-helper/bin/digup-ocr.exe "$helper/ocr/"
-cp Vendor/ocr-models/small_det.onnx Vendor/ocr-models/small_rec.onnx Vendor/ocr-models/rec_keys.txt "$helper/ocr/models/"
+cp Vendor/ocr-models/tiny_det.onnx Vendor/ocr-models/small_rec.onnx Vendor/ocr-models/rec_keys.txt "$helper/ocr/models/"
 cp .build/release/digup.exe Vendor/llama/lib/*.dll Vendor/pdfium/bin/pdfium.dll "$helper/"
 cp "$swift_runtime"/*.dll "$helper/"
 cp "$crt"/*.dll "$helper/"   # over the Swift runtime's copies of the same: the newer C++ runtime

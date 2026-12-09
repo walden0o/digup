@@ -52,7 +52,7 @@ cp "$BIN_DIR/DigUpApp" "$APP/Contents/MacOS/$APP_NAME"
 cp "$BIN_DIR/digup" "$APP/Contents/Helpers/digup"
 cp Vendor/ocr-helper/bin/digup-ocr "$APP/Contents/Helpers/ocr/digup-ocr"
 # OCR's data files are resources, not nested code under Helpers/: putting them there makes codesign reject the bundle.
-cp Vendor/ocr-models/small_det.onnx Vendor/ocr-models/small_rec.onnx Vendor/ocr-models/rec_keys.txt \
+cp Vendor/ocr-models/tiny_det.onnx Vendor/ocr-models/small_rec.onnx Vendor/ocr-models/rec_keys.txt \
   "$APP/Contents/Resources/ocr-models/"
 for executable in "$APP/Contents/MacOS/$APP_NAME" "$APP/Contents/Helpers/digup" "$APP/Contents/Helpers/ocr/digup-ocr"; do
   lipo -info "$executable" | grep -q "$MACOS_ARCH" || {

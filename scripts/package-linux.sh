@@ -26,7 +26,7 @@ helper=shell/src-tauri/helper
 rm -rf "$helper"
 mkdir -p "$helper/ocr/models"
 cp Vendor/ocr-helper/bin/digup-ocr "$helper/ocr/"
-cp Vendor/ocr-models/small_det.onnx Vendor/ocr-models/small_rec.onnx Vendor/ocr-models/rec_keys.txt "$helper/ocr/models/"
+cp Vendor/ocr-models/tiny_det.onnx Vendor/ocr-models/small_rec.onnx Vendor/ocr-models/rec_keys.txt "$helper/ocr/models/"
 cp .build/static/release/digup Vendor/pdfium/lib/libpdfium.so Vendor/ffmpeg/bin/ffmpeg Vendor/ffmpeg/bin/ffprobe "$helper/"
 for file in Vendor/llama/lib/*.so*; do
   name=${file##*/}

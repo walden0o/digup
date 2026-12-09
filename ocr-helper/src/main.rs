@@ -111,9 +111,10 @@ fn plan(
     // Tiny detection plus small recognition is the product default: detection cost drops sharply,
     // while the small recognizer keeps the full traditional/multilingual dictionary. The small-detector
     // name remains accepted so older development checkouts and packaged model folders still work.
-    let detector = models.join("tiny_det.onnx");
-    let detector = if detector.exists() {
-        detector
+    let tiny_detector = models.join("tiny_det.onnx");
+    let uses_tiny_detector = tiny_detector.exists();
+    let detector = if uses_tiny_detector {
+        tiny_detector
     } else {
         models.join("small_det.onnx")
     };
@@ -132,9 +133,10 @@ fn plan(
     // 640 is the measured product default for the tiny detector: larger inputs split short
     // screenshot titles and punctuation into noisy fragments. Hard small-text character error stays
     // within about a tenth of a percentage point of the small detector, while clean screenshot/scan
-    // text is exact.
+    // text is exact. The legacy small-detector fallback keeps its upstream input size.
     let mut detector = DetectorOptions::default();
-    detector.limit_side_length = detector_limit.unwrap_or(640);
+    detector.limit_side_length =
+        detector_limit.unwrap_or(if uses_tiny_detector { 640 } else { 960 });
     builder = builder.detector_options(detector);
     Ok(builder.build()?)
 }

@@ -43,7 +43,7 @@ public struct VectorJob: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 19
+    static let schemaVersion: Int64 = 20
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -174,6 +174,7 @@ public final class IndexStore {
             if (1...16).contains(version) { try migrateVectorFileInfoTrigger() }
             if (1...17).contains(version) { try migrateKeywordSegments() }
             if (1...18).contains(version) { try migrateVectorQueuePriority() }
+            if (1...19).contains(version) { try migrateMediaVectorPolicies() }
         }
     }
 
@@ -222,16 +223,42 @@ public final class IndexStore {
                 input TEXT NOT NULL DEFAULT 'text',
                 priority INTEGER NOT NULL,   -- text 0, image 1, media 2: cheap searchable prose finishes first
                 immediate INTEGER NOT NULL,
+                policy_skipped INTEGER NOT NULL DEFAULT 0,  -- paused by a media-vector folder policy, still recoverable
                 queued_at REAL NOT NULL
             );
             CREATE INDEX vector_queue_file ON vector_queue(file);
-            CREATE INDEX vector_queue_priority ON vector_queue(priority, segment);
+            CREATE INDEX vector_queue_priority ON vector_queue(policy_skipped, priority, segment);
+            CREATE TABLE media_vector_policies(
+                path TEXT PRIMARY KEY,
+                modalities TEXT NOT NULL,
+                enabled INTEGER NOT NULL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE TABLE media_vector_policy_events(
+                id INTEGER PRIMARY KEY,
+                path TEXT NOT NULL,
+                modalities TEXT NOT NULL,
+                action TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                at REAL NOT NULL
+            );
+            CREATE TABLE media_vector_missing(
+                segment INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+                file INTEGER NOT NULL,
+                modality TEXT NOT NULL,
+                input TEXT NOT NULL,
+                immediate INTEGER NOT NULL,
+                created_at REAL NOT NULL
+            );
+            CREATE INDEX media_vector_missing_file ON media_vector_missing(file);
             CREATE VIRTUAL TABLE fts USING fts5(\(Self.ftsColumns));
             CREATE TABLE keyword_segments(
                 segment INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
                 file INTEGER NOT NULL,
                 kind TEXT NOT NULL
             ) WITHOUT ROWID;
+            INSERT INTO meta(key, value) VALUES('media_policy_revision', '0');
             INSERT INTO meta(key, value) VALUES('vector_generation', '0');
             INSERT INTO meta(key, value) VALUES('vector_cache_id', lower(hex(randomblob(16))));
             CREATE TRIGGER vector_generation_insert AFTER INSERT ON segments WHEN NEW.vec IS NOT NULL BEGIN
@@ -563,6 +590,48 @@ public final class IndexStore {
             """)
     }
 
+    /// Schema 19 -> 20: folder rules can pause new media semantic vectors without deleting their pending jobs.
+    /// Paused rows stay recoverable in `vector_queue` and simply leave the active work set.
+    private func migrateMediaVectorPolicies() throws {
+        var hasColumn = false
+        try db.query("PRAGMA table_info(vector_queue)") { row in
+            if row.text(1) == "policy_skipped" { hasColumn = true }
+        }
+        if !hasColumn {
+            try db.execute("ALTER TABLE vector_queue ADD COLUMN policy_skipped INTEGER NOT NULL DEFAULT 0")
+        }
+        try db.execute("""
+            DROP INDEX IF EXISTS vector_queue_priority;
+            CREATE INDEX vector_queue_priority ON vector_queue(policy_skipped, priority, segment);
+            CREATE TABLE IF NOT EXISTS media_vector_policies(
+                path TEXT PRIMARY KEY,
+                modalities TEXT NOT NULL,
+                enabled INTEGER NOT NULL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS media_vector_policy_events(
+                id INTEGER PRIMARY KEY,
+                path TEXT NOT NULL,
+                modalities TEXT NOT NULL,
+                action TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS media_vector_missing(
+                segment INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+                file INTEGER NOT NULL,
+                modality TEXT NOT NULL,
+                input TEXT NOT NULL,
+                immediate INTEGER NOT NULL,
+                created_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS media_vector_missing_file ON media_vector_missing(file);
+            INSERT OR IGNORE INTO meta(key, value) VALUES('media_policy_revision', '0');
+            PRAGMA user_version = 20;
+            """)
+    }
+
     func segmentGeneration() throws -> Int64 {
         try meta("segment_generation").flatMap(Int64.init) ?? 0
     }
@@ -600,6 +669,16 @@ public final class IndexStore {
         FileRecord(id: row.int(0), path: row.text(1) ?? "", kind: FileKind(rawValue: row.text(2) ?? "") ?? .doc,
                    size: row.int(3), mtime: row.double(4), inode: UInt64(bitPattern: row.int(5)),
                    device: UInt64(bitPattern: row.int(6)), state: row.text(7) ?? "pending", detail: row.text(8))
+    }
+
+    /// Whether any indexed file is known under this folder, in either the spelling given or its resolved spelling.
+    public func hasFiles(under folder: String) throws -> Bool {
+        let ranges = Self.pathRanges(under: folder)
+        let sql = ranges.map { _ in "(path >= ? AND path < ?)" }.joined(separator: " OR ")
+        var found = false
+        try db.query("SELECT 1 FROM files WHERE \(sql) LIMIT 1",
+                     ranges.flatMap { [SQLValue.text($0.from), .text($0.to)] }) { _ in found = true }
+        return found
     }
 
     /// Every file under one of `roots`.
@@ -912,12 +991,25 @@ public final class IndexStore {
         }
         let token = UUID().uuidString
         try db.run("""
-            INSERT INTO vector_queue(segment, file, modality, prompt, token, input, priority, immediate, queued_at)
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO vector_queue(segment, file, modality, prompt, token, input, priority, immediate,
+                                     policy_skipped, queued_at)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, [.int(segment), .int(file), .text(modality.rawValue), .text(prompt), .text(token),
                   .text(input.rawValue), .int(Int64(priority)), .int(immediate ? 1 : 0),
-                  .double(Date().timeIntervalSince1970)])
+                  .int(0), .double(Date().timeIntervalSince1970)])
         return token
+    }
+
+    /// Records media semantic work that was never queued because its folder policy was already paused. Keeping this
+    /// separate from `vector_queue` preserves the rule that newly indexed paused media does not enter the active queue,
+    /// while still making exactly the missing work recoverable when the policy is resumed.
+    func markMediaVectorMissing(segment: Int64, file: Int64, modality: Modality, input: VectorJobInput,
+                                immediate: Bool) throws {
+        try db.run("""
+            INSERT OR REPLACE INTO media_vector_missing(segment, file, modality, input, immediate, created_at)
+            VALUES(?, ?, ?, ?, ?, ?)
+            """, [.int(segment), .int(file), .text(modality.rawValue), .text(input.rawValue),
+                  .int(immediate ? 1 : 0), .double(Date().timeIntervalSince1970)])
     }
 
     /// Deferred vectors: prose first, then pictures, then media decoding, each in insertion order. Text vectors are
@@ -930,6 +1022,7 @@ public final class IndexStore {
             SELECT q.segment, q.file, q.modality, q.prompt, q.token, s.kind, f.kind, q.input, f.path, coalesce(s.loc, 0)
             FROM vector_queue q JOIN segments s ON s.id = q.segment JOIN files f ON f.id = q.file
             WHERE (? = 0 OR q.immediate != 0)
+              AND q.policy_skipped = 0
               AND NOT EXISTS(SELECT 1 FROM temp.missing_vector_jobs m
                              WHERE m.segment = q.segment AND m.token = q.token)
             ORDER BY q.priority, q.segment LIMIT ?
@@ -950,6 +1043,7 @@ public final class IndexStore {
     /// vector is correctly dropped.
     func applyVector(segment: Int64, token: String, vector: [Float], modality: Modality,
                      promptHash: String? = nil) throws {
+        if try vectorJobIsPolicySkipped(segment: segment, token: token) { return }
         let generationBefore = try vectorGeneration()
         let halfVector = Vectors.half(vector)
         try db.run("""
@@ -1056,21 +1150,21 @@ public final class IndexStore {
         try db.query("""
             SELECT COUNT(*) FROM vector_queue q
             JOIN temp.missing_vector_jobs m ON m.segment = q.segment AND m.token = q.token
-            WHERE ? = 0 OR q.immediate != 0
+            WHERE (? = 0 OR q.immediate != 0) AND q.policy_skipped = 0
             """, [.int(immediateOnly ? 1 : 0)]) { count = Int($0.int(0)) }
         return count
     }
 
     public func hasVectorJobs(immediateOnly: Bool = false) throws -> Bool {
         var found = false
-        try db.query("SELECT 1 FROM vector_queue WHERE ? = 0 OR immediate != 0 LIMIT 1",
+        try db.query("SELECT 1 FROM vector_queue WHERE (? = 0 OR immediate != 0) AND policy_skipped = 0 LIMIT 1",
                      [.int(immediateOnly ? 1 : 0)]) { _ in found = true }
         return found
     }
 
     public func vectorQueueCount(immediateOnly: Bool = false) throws -> Int {
         var count = 0
-        try db.query("SELECT COUNT(*) FROM vector_queue WHERE ? = 0 OR immediate != 0",
+        try db.query("SELECT COUNT(*) FROM vector_queue WHERE (? = 0 OR immediate != 0) AND policy_skipped = 0",
                      [.int(immediateOnly ? 1 : 0)]) { count = Int($0.int(0)) }
         return count
     }
@@ -1081,6 +1175,246 @@ public final class IndexStore {
         var done = 0
         try db.query("SELECT COUNT(vec) FROM segments WHERE kind != 'name'") { done = Int($0.int(0)) }
         return (done, done + (try vectorQueueCount()))
+    }
+
+    // MARK: Media-vector folder policies
+
+    /// A policy path in the same spelling the crawler stores. Symlink aliases collapse to their real folder; a
+    /// spelling that cannot be resolved still remains a stable explicit path rather than silently matching nothing.
+    public static func canonicalMediaVectorPolicyPath(_ path: String) -> String {
+        var canonical = FolderSelection.realPath(URL(fileURLWithPath: path).standardizedFileURL.path)
+        while canonical.count > 1 && canonical.hasSuffix("/") { canonical.removeLast() }
+        return canonical
+    }
+
+    private static func mediaVectorKinds(text: String) -> Set<MediaVectorKind> {
+        Set(text.split(separator: ",").compactMap { MediaVectorKind(rawValue: String($0)) })
+    }
+
+    private static func mediaVectorKindsText(_ kinds: Set<MediaVectorKind>) -> String {
+        MediaVectorKind.allCases.filter(kinds.contains).map(\.rawValue).joined(separator: ",")
+    }
+
+    /// All persisted media-vector folder rules, longest path first. Disabled rows are kept as explicit resume state;
+    /// the audit table keeps the transitions.
+    public func mediaVectorPolicies(includeDisabled: Bool = true) throws -> [MediaVectorPolicy] {
+        var policies: [MediaVectorPolicy] = []
+        try db.query("""
+            SELECT path, modalities, enabled, updated_at FROM media_vector_policies
+            WHERE ? != 0 OR enabled != 0 ORDER BY length(path) DESC, path
+            """, [.int(includeDisabled ? 1 : 0)]) { row in
+            policies.append(MediaVectorPolicy(path: row.text(0) ?? "",
+                                              modalities: Self.mediaVectorKinds(text: row.text(1) ?? ""),
+                                              enabled: row.int(2) != 0,
+                                              updatedAt: row.double(3)))
+        }
+        return policies
+    }
+
+    public func mediaVectorPolicySnapshot() throws -> MediaVectorPolicySnapshot {
+        try MediaVectorPolicySnapshot(rules: mediaVectorPolicies(includeDisabled: false))
+    }
+
+    public func mediaVectorPolicyRevision() throws -> Int64 {
+        try meta("media_policy_revision").flatMap(Int64.init) ?? 0
+    }
+
+    /// Sets or clears one folder rule and re-marks pending media jobs in the same transaction. Paused jobs are kept
+    /// in `vector_queue` with `policy_skipped=1`, so resuming the rule can make exactly the missing work active again.
+    @discardableResult
+    public func setMediaVectorPolicy(path: String, modalities: Set<MediaVectorKind>, enabled: Bool) throws -> Int64 {
+        let canonical = Self.canonicalMediaVectorPolicyPath(path)
+        let kindText = Self.mediaVectorKindsText(modalities)
+        let now = Date().timeIntervalSince1970
+        var revision: Int64 = 0
+        try db.transaction {
+            revision = (try mediaVectorPolicyRevision()) + 1
+            try db.run("""
+                INSERT INTO media_vector_policies(path, modalities, enabled, created_at, updated_at)
+                VALUES(?, ?, ?, ?, ?)
+                ON CONFLICT(path) DO UPDATE SET modalities = excluded.modalities,
+                    enabled = excluded.enabled, updated_at = excluded.updated_at
+                """, [.text(canonical), .text(kindText), .int(enabled ? 1 : 0), .double(now), .double(now)])
+            try db.run("""
+                INSERT INTO meta(key, value) VALUES('media_policy_revision', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """, [.text(String(revision))])
+            try db.run("""
+                INSERT INTO media_vector_policy_events(path, modalities, action, revision, at)
+                VALUES(?, ?, ?, ?, ?)
+                """, [.text(canonical), .text(kindText), .text(enabled ? "pause" : "resume"),
+                      .int(revision), .double(now)])
+            try reconcileMediaVectorPolicy()
+        }
+        return revision
+    }
+
+    /// Reconciles queue/missing rows after either a rule change or a file move. Path-based rules follow the file's
+    /// current location even though the file's already embedded vectors remain valid and searchable.
+    func reconcileMediaVectorPolicy() throws {
+        try refreshMediaVectorPolicySkipped()
+        try requeueUnpausedMissingMediaVectors()
+    }
+
+    /// Recomputes which pending media jobs are paused. Existing queue rows are marked rather than deleted; media work
+    /// first indexed while paused lives in `media_vector_missing` instead.
+    private func refreshMediaVectorPolicySkipped() throws {
+        try db.execute("UPDATE vector_queue SET policy_skipped = 0 WHERE input IN ('image', 'media')")
+        for rule in try mediaVectorPolicies(includeDisabled: false) {
+            var modalitySQL: [String] = []
+            if rule.modalities.contains(.image) { modalitySQL.append("q.input = 'image'") }
+            if rule.modalities.contains(.audio) { modalitySQL.append("(q.input = 'media' AND f.kind = 'audio')") }
+            if rule.modalities.contains(.video) { modalitySQL.append("(q.input = 'media' AND f.kind = 'video')") }
+            guard !modalitySQL.isEmpty else { continue }
+            let prefix = rule.path == "/" ? "/" : rule.path + "/"
+            try db.run("""
+                UPDATE vector_queue AS q SET policy_skipped = 1
+                WHERE q.input IN ('image', 'media')
+                  AND EXISTS(SELECT 1 FROM files f WHERE f.id = q.file
+                             AND f.path >= ? AND f.path < ? AND (\(modalitySQL.joined(separator: " OR "))))
+                """, [.text(prefix), .text(prefix + "\u{10FFFF}")])
+        }
+    }
+
+    /// Moves missing-media records back into the persistent queue when no enabled rule pauses them anymore.
+    /// Rows beneath another still-paused rule stay out of `vector_queue`, as do rows whose modality remains paused.
+    private func requeueUnpausedMissingMediaVectors() throws {
+        struct Missing {
+            let segment: Int64
+            let file: Int64
+            let modality: Modality
+            let input: VectorJobInput
+            let immediate: Bool
+            let path: String
+            let fileKind: FileKind
+        }
+        var rows: [Missing] = []
+        try db.query("""
+            SELECT m.segment, m.file, m.modality, m.input, m.immediate, f.path, f.kind
+            FROM media_vector_missing m JOIN files f ON f.id = m.file ORDER BY m.segment
+            """) { row in
+            rows.append(Missing(segment: row.int(0), file: row.int(1),
+                                modality: Modality(rawValue: row.text(2) ?? "") ?? .none,
+                                input: VectorJobInput(rawValue: row.text(3) ?? "") ?? .media,
+                                immediate: row.int(4) != 0, path: row.text(5) ?? "",
+                                fileKind: FileKind(rawValue: row.text(6) ?? "") ?? .doc))
+        }
+        guard !rows.isEmpty else { return }
+        let snapshot = try mediaVectorPolicySnapshot()
+        for row in rows {
+            let mediaKind: MediaVectorKind?
+            switch row.input {
+            case .image:
+                mediaKind = .image
+            case .media:
+                mediaKind = row.fileKind == .audio ? .audio : row.fileKind == .video ? .video : nil
+            case .text:
+                mediaKind = nil
+            }
+            if let mediaKind, snapshot.pauses(mediaKind, at: row.path) { continue }
+            try queueVector(segment: row.segment, file: row.file, modality: row.modality, prompt: "",
+                            immediate: row.immediate, input: row.input)
+            try db.run("DELETE FROM media_vector_missing WHERE segment = ?", [.int(row.segment)])
+        }
+    }
+
+    /// Approximate where media-vector work is concentrated. This scans only queue/missing rows, never the indexed
+    /// file table as a whole; grouping by immediate folder is intentionally transparent rather than a hidden classifier.
+    public func mediaVectorWorkHotspots(limit: Int = 8) throws -> [MediaVectorWorkHotspot] {
+        struct Counts {
+            var activeImages = 0, pausedImages = 0, activeMedia = 0, pausedMedia = 0
+        }
+        var byFolder: [String: Counts] = [:]
+        func add(path: String, input: String?, paused: Bool) {
+            let folder = (path as NSString).deletingLastPathComponent
+            var counts = byFolder[folder] ?? Counts()
+            switch (input, paused) {
+            case ("image", false): counts.activeImages += 1
+            case ("image", true): counts.pausedImages += 1
+            case ("media", false): counts.activeMedia += 1
+            case ("media", true): counts.pausedMedia += 1
+            default: return
+            }
+            byFolder[folder] = counts
+        }
+        try db.query("""
+            SELECT f.path, q.input, q.policy_skipped FROM vector_queue q JOIN files f ON f.id = q.file
+            WHERE q.input IN ('image', 'media')
+            """) { row in
+            add(path: row.text(0) ?? "", input: row.text(1), paused: row.int(2) != 0)
+        }
+        try db.query("""
+            SELECT f.path, m.input FROM media_vector_missing m JOIN files f ON f.id = m.file
+            WHERE m.input IN ('image', 'media')
+            """) { row in
+            add(path: row.text(0) ?? "", input: row.text(1), paused: true)
+        }
+        var hotspots: [MediaVectorWorkHotspot] = []
+        for (path, counts) in byFolder {
+            hotspots.append(MediaVectorWorkHotspot(path: path,
+                                                   active: counts.activeImages + counts.activeMedia,
+                                                   paused: counts.pausedImages + counts.pausedMedia,
+                                                   activeImages: counts.activeImages,
+                                                   pausedImages: counts.pausedImages,
+                                                   activeMedia: counts.activeMedia,
+                                                   pausedMedia: counts.pausedMedia))
+        }
+        hotspots.sort { left, right in
+            left.total == right.total ? left.path < right.path : left.total > right.total
+        }
+        return Array(hotspots.prefix(limit))
+    }
+
+    public func mediaVectorQueueCounts() throws -> MediaVectorQueueCounts {
+        var activeImages = 0, pausedImages = 0, activeMedia = 0, pausedMedia = 0
+        var activeAudio = 0, pausedAudio = 0, activeVideo = 0, pausedVideo = 0
+        try db.query("""
+            SELECT q.input, q.policy_skipped, f.kind, COUNT(*) FROM vector_queue q JOIN files f ON f.id = q.file
+            WHERE q.input IN ('image', 'media') GROUP BY q.input, q.policy_skipped, f.kind
+            """) { row in
+            let count = Int(row.int(3))
+            switch (row.text(0), row.int(1) != 0) {
+            case ("image", false): activeImages += count
+            case ("image", true): pausedImages += count
+            case ("media", false):
+                activeMedia += count
+                if row.text(2) == FileKind.audio.rawValue { activeAudio += count }
+                if row.text(2) == FileKind.video.rawValue { activeVideo += count }
+            case ("media", true):
+                pausedMedia += count
+                if row.text(2) == FileKind.audio.rawValue { pausedAudio += count }
+                if row.text(2) == FileKind.video.rawValue { pausedVideo += count }
+            default: break
+            }
+        }
+        try db.query("""
+            SELECT m.input, f.kind, COUNT(*) FROM media_vector_missing m JOIN files f ON f.id = m.file
+            GROUP BY m.input, f.kind
+            """) { row in
+            let count = Int(row.int(2))
+            switch row.text(0) {
+            case "image": pausedImages += count
+            case "media":
+                pausedMedia += count
+                if row.text(1) == FileKind.audio.rawValue { pausedAudio += count }
+                if row.text(1) == FileKind.video.rawValue { pausedVideo += count }
+            default: break
+            }
+        }
+        return MediaVectorQueueCounts(active: activeImages + activeMedia, paused: pausedImages + pausedMedia,
+                                      activeImages: activeImages, pausedImages: pausedImages,
+                                      activeMedia: activeMedia, pausedMedia: pausedMedia,
+                                      activeAudio: activeAudio, pausedAudio: pausedAudio,
+                                      activeVideo: activeVideo, pausedVideo: pausedVideo)
+    }
+
+    /// Whether this exact queued generation is currently policy-paused. Overlapped inference checks this before
+    /// writing a result so a rule changed while the model worked cannot append a newly paused media vector.
+    func vectorJobIsPolicySkipped(segment: Int64, token: String) throws -> Bool {
+        var skipped = false
+        try db.query("SELECT policy_skipped FROM vector_queue WHERE segment = ? AND token = ?",
+                     [.int(segment), .text(token)]) { skipped = $0.int(0) != 0 }
+        return skipped
     }
 
     /// A screenshot's OCR text as keyword search has it, used only when a reindex can't read that same text again.

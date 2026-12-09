@@ -34,6 +34,94 @@ public enum Modality: String, Sendable, CaseIterable {
     case none, text, image, audio, ocr
 }
 
+/// A multimedia semantic-vector input a folder policy can pause independently of keyword/OCR indexing.
+public enum MediaVectorKind: String, CaseIterable, Sendable {
+    case image, audio, video
+}
+
+/// One persisted folder rule. `path` is canonicalized the same way the crawler reports paths; `modalities` is the
+/// set of new media semantic vectors paused under it. Existing vectors stay searchable.
+public struct MediaVectorPolicy: Equatable, Sendable {
+    public let path: String
+    public let modalities: Set<MediaVectorKind>
+    public let enabled: Bool
+    public let updatedAt: Double
+
+    public init(path: String, modalities: Set<MediaVectorKind>, enabled: Bool, updatedAt: Double) {
+        self.path = path
+        self.modalities = modalities
+        self.enabled = enabled
+        self.updatedAt = updatedAt
+    }
+}
+
+/// An immutable in-memory view of the enabled rules, safe to share with extraction preparation threads.
+public struct MediaVectorPolicySnapshot: Sendable {
+    public let rules: [MediaVectorPolicy]
+
+    public init(rules: [MediaVectorPolicy] = []) {
+        self.rules = rules.filter(\.enabled)
+    }
+
+    public func pauses(_ kind: MediaVectorKind, at path: String) -> Bool {
+        rules.contains { rule in
+            rule.modalities.contains(kind) && FolderSelection.isInside(path, rule.path)
+        }
+    }
+}
+
+/// Deferred media semantic-vector work split into active work and policy-paused, recoverable work.
+public struct MediaVectorQueueCounts: Sendable {
+    public let active: Int
+    public let paused: Int
+    public let activeImages: Int
+    public let pausedImages: Int
+    public let activeMedia: Int
+    public let pausedMedia: Int
+    public let activeAudio: Int
+    public let pausedAudio: Int
+    public let activeVideo: Int
+    public let pausedVideo: Int
+
+    public init(active: Int, paused: Int, activeImages: Int, pausedImages: Int, activeMedia: Int, pausedMedia: Int,
+                activeAudio: Int = 0, pausedAudio: Int = 0, activeVideo: Int = 0, pausedVideo: Int = 0) {
+        self.active = active
+        self.paused = paused
+        self.activeImages = activeImages
+        self.pausedImages = pausedImages
+        self.activeMedia = activeMedia
+        self.pausedMedia = pausedMedia
+        self.activeAudio = activeAudio
+        self.pausedAudio = pausedAudio
+        self.activeVideo = activeVideo
+        self.pausedVideo = pausedVideo
+    }
+}
+
+/// One folder where deferred media semantic-vector work is concentrated.
+public struct MediaVectorWorkHotspot: Sendable {
+    public let path: String
+    public let active: Int
+    public let paused: Int
+    public let activeImages: Int
+    public let pausedImages: Int
+    public let activeMedia: Int
+    public let pausedMedia: Int
+
+    public init(path: String, active: Int, paused: Int, activeImages: Int, pausedImages: Int,
+                activeMedia: Int, pausedMedia: Int) {
+        self.path = path
+        self.active = active
+        self.paused = paused
+        self.activeImages = activeImages
+        self.pausedImages = pausedImages
+        self.activeMedia = activeMedia
+        self.pausedMedia = pausedMedia
+    }
+
+    public var total: Int { active + paused }
+}
+
 /// Indexing settings. Anything that changes vectors is part of `fingerprint`; an index never mixes settings.
 public struct IndexOptions: Sendable {
     /// This index is the code index: the code folders' source files, their repos' docs and their notebooks, read as

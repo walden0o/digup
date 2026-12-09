@@ -90,6 +90,22 @@ import Testing
         #expect(try searcher.search("commonword rareword", queryVector: vector(1)).first?.path == "/d/both.txt")
     }
 
+    @Test func aShortChineseLookupPutsItsExactFilenameBeforeStrongerMeaning() throws {
+        let store = try IndexStore(directory: folder.appendingPathComponent("chinese-name-ranking-\(UUID().uuidString)"))
+        var query = [Float](repeating: 0, count: Vectors.dimension)
+        query[0] = 1
+        let semantic = try store.insert(Candidate(path: "/docs/割草机器人.txt", kind: .doc, size: 1, mtime: 1,
+                                                  inode: 1, device: 1))
+        try store.addSegment(file: semantic, kind: .chunk, modality: .text, loc: 1,
+                             text: "专利 正文里反复讨论机器人控制方法和实施例", vector: query)
+        let named = try store.insert(Candidate(path: "/docs/专利-自动建图功能点.txt", kind: .doc, size: 1, mtime: 1,
+                                               inode: 2, device: 1))
+        try store.addSegment(file: named, kind: .chunk, modality: .text, loc: 1,
+                             text: "自动建图功能点", vector: [Float](repeating: 0, count: Vectors.dimension))
+        let searcher = try Searcher(store: store)
+        #expect(try searcher.search("专利", queryVector: query).first?.path == "/docs/专利-自动建图功能点.txt")
+    }
+
     @Test func hybridSearchWithoutStoredVectorsKeepsBM25Ordering() throws {
         let store = try IndexStore(directory: folder.appendingPathComponent("hybrid-no-vectors-\(UUID().uuidString)"))
         for index in 0..<100 {

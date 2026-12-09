@@ -409,6 +409,7 @@ public final class Searcher {
         var words: [(file: Int64, segment: Int64, snippet: String?)] = []
         var coverage: [Int64: Double] = [:]   // IDF-weighted share for ranking
         var coverageShare: [Int64: Double] = [:]   // unweighted share for the recall gate, as before IDF weighting
+        var nameCoverage: [Int64: Double] = [:]   // unweighted share of the query found in the file's own name
         var proximity: [Int64: Double] = [:]  // how tightly those words cluster in the best keyword segment
         var bm25Best: [Int64: Double] = [:]   // FTS5's bm25 is negative: lower is a stronger keyword match
         let termPieces = paired ? [] : terms.map(SearchText.ftsPieces)
@@ -445,6 +446,7 @@ public final class Searcher {
                 WHERE fts MATCH ?\(rankedInitial ? " ORDER BY bm25(fts, 3.0, 1.0)" : "") LIMIT 1000
                 """
             var unseenAfterFull = 0
+            var sawNameRow = false
             do {
                 try store.db.query(initialSQL, [.text(patterns.joined(separator: " OR "))]) { row in
                     let segmentID = row.int(0)
@@ -470,6 +472,7 @@ public final class Searcher {
                         proximity[file] = max(proximity[file] ?? 0, closeness)
                     }
                     let isName = segment.kind == .name
+                    sawNameRow = sawNameRow || isName
                     // Pairs of characters are often in a file's name too, which then ranks first; a question is answered
                     // by the file's text, so a name matched by pairs gives way to the file's best matching text.
                     if let place = seen[file] {
@@ -544,6 +547,37 @@ public final class Searcher {
                     coverage[file] = zip(counts, groups.indices).map { count, group in
                         Double(count) / Double(groups[group].count) * groupIDF[group]
                     }.reduce(0, +) / max(weightTotal, .leastNonzeroMagnitude)
+                }
+                // Short lookups are often navigational: the word is the file's subject because it is in the file's
+                // own name, not merely somewhere in the folder path or body. The unconstrained scan above cannot
+                // tell those apart, so scan the name column once more. Long natural-language questions and searches
+                // whose first thousand matches include no name row skip this extra posting-list scan.
+                if groups.count <= 4 && sawNameRow {
+                    var nameMatched: [Int64: Set<Int>] = [:]
+                    for batchStart in stride(from: 0, to: patternsFlat.count, by: 100) {
+                        let batch = Array(patternsFlat[batchStart..<min(batchStart + 100, patternsFlat.count)])
+                        let matches = batch.enumerated().map { index, _ in
+                            "SELECT \(batchStart + index) AS pattern, rowid AS segment FROM fts WHERE fts MATCH ? AND rowid <= ?"
+                        }.joined(separator: " UNION ALL ")
+                        let bindings: [SQLValue] = batch.flatMap {
+                            [.text("name : (\($0.pattern))"), .int(coverageCeiling)]
+                        }
+                        try store.db.query("""
+                            SELECT matches.pattern, matches.segment FROM (\(matches)) matches
+                            """, bindings) { row in
+                            let flat = Int(row.int(0))
+                            let segment = row.int(1)
+                            guard let details = segmentMap.lookup(segment), details.kind == .name,
+                                  candidateFiles.contains(details.file) else { return }
+                            nameMatched[details.file, default: []].insert(flat)
+                        }
+                    }
+                    for (file, flat) in nameMatched {
+                        var counts = Array(repeating: 0, count: groups.count)
+                        for index in flat { counts[patternsFlat[index].group] += 1 }
+                        nameCoverage[file] = zip(counts, groups).map { Double($0) / Double($1.count) }.reduce(0, +)
+                            / Double(groups.count)
+                    }
                 }
                 // A short file name often wins bm25 even when the answer is in the text. Keep a real name lookup,
                 // but point broader questions at the densest non-name segment that has at least half the term groups.
@@ -635,7 +669,10 @@ public final class Searcher {
 
         // A file qualifies by standing out in meaning, or by containing at least half of the query's words.
         // Score: meaning z + a bonus that grows with word coverage, + 1 for the kind the query asks for.
-        // One common word can't beat a strong meaning match; all the words of an exact lookup usually do.
+        // One common word can't beat a strong meaning match; all the words of an exact lookup usually do. The same
+        // words in the file's own name count much more than in its body or folder: a short lookup is then usually a
+        // navigation to that file, not a request for every document that discusses the word. Its fourth power keeps
+        // one word of a multi-word query a hint; the strong signal is the whole query in the name.
         // (This beat reciprocal-rank fusion on both evals, 2026-10-07: R@1 0.88 vs 0.73 synthetic, 0.86 vs 0.82 real.)
         let lookup = Self.isLookup(terms) || identifier != nil
         let (meaningWeight, wordsWeight) = lookup ? (0.5, wordWeight * 2) : (1, wordWeight)
@@ -655,6 +692,7 @@ public final class Searcher {
         var scored: [Int64: Double] = [:]
         for file in candidates {
             var score = meaningWeight * max(best[file]?.z ?? 0, 0) + wordsWeight * pow(coverage[file] ?? 0, 1.5)
+            score += wordsWeight * 5 * pow(nameCoverage[file] ?? 0, 4)
             score += wordsWeight * 0.025 * (bm25Normalized[file] ?? 0)
             if let closeness = proximity[file] { score += wordsWeight * 0.3 * closeness * (coverage[file] ?? 0) }
             if !hinted.isEmpty, let kind = try fileKinds()[file], hinted.contains(kind) { score += 1 }

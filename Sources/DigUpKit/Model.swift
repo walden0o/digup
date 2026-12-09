@@ -166,6 +166,9 @@ public struct IndexOptions: Sendable {
     public var frameInterval = 3.0         // seconds between sampled video frames (near-duplicates are dropped)
     public var audioWindow = 30.0          // the model silently ignores audio past 30 s of one input
     public var audioHop = 25.0
+    /// Temporary WAV/JPEG bytes one media file may decode to before indexing stops with a clear error. High enough
+    /// for ordinary films and podcasts; it bounds pathological or very long files rather than changing normal results.
+    public var mediaScratchBytes = MediaTempQuota.defaultLimitBytes
     public var excludedFolders: [String] = []
     public var excludedExtensions: Set<String> = []
 

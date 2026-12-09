@@ -40,4 +40,40 @@ import Testing
         try await VideoExtractor.frame(at: seconds, of: Self.shots, pixels: 320, to: out)
         #expect(try ImageTests.decode(out.path).quadrants[0] == color)
     }
+
+    @Test func scratchQuotaCountsGrowthAndDeletion() throws {
+        let quota = MediaTempQuota(limitBytes: 10)
+        let first = folder.appendingPathComponent("first.wav")
+        let second = folder.appendingPathComponent("second.wav")
+        try Data(count: 6).write(to: first)
+        try Data(count: 5).write(to: second)
+        try quota.observe(first)
+        #expect(throws: ExtractError.self) { try quota.observe(second) }
+        quota.remove(first)
+        try quota.observe(second)   // five bytes remain once the first file's six are gone
+    }
+
+    @Test func audioDecodeHonorsScratchQuota() throws {
+        let source = folder.appendingPathComponent("tone.wav")
+        let samples = (0..<48_000).map { Int16($0 % 1_000 < 500 ? 8_000 : -8_000) }
+        try AudioExtractor.writeWAV(samples[...], to: source)
+        let out = folder.appendingPathComponent("audio-out")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        do {
+            _ = try audioWindows(of: source, window: 1, hop: 1, to: out, quota: MediaTempQuota(limitBytes: 1))
+            Issue.record("a one-byte quota should not survive a 1 s WAV window")
+        } catch {
+            #expect("\(error)".contains("quota"))
+        }
+    }
+
+    @Test func videoDecodeHonorsScratchQuota() async throws {
+        do {
+            _ = try await VideoExtractor.keyframes(of: Self.shots, every: 3, maxPixel: 320, to: folder,
+                                                   quota: MediaTempQuota(limitBytes: 1))
+            Issue.record("a one-byte quota should not survive video frames")
+        } catch {
+            #expect("\(error)".contains("quota"))
+        }
+    }
 }

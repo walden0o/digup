@@ -717,6 +717,7 @@ public final class Indexer {
         var duration = 0.0
         var frames: [MediaPiece] = []
         var sound: [MediaPiece] = []
+        let quota = MediaTempQuota(limitBytes: mediaOptions.mediaScratchBytes)
 
         do {
             // A runaway ffmpeg/AVFoundation decode needs the same watchdog attribution as first-phase extraction.
@@ -726,17 +727,17 @@ public final class Indexer {
             case .audio:
                 let (pieces, mediaDuration) = try audioWindows(of: URL(fileURLWithPath: job.path),
                                                                window: mediaOptions.audioWindow,
-                                                               hop: mediaOptions.audioHop, to: folder)
+                                                               hop: mediaOptions.audioHop, to: folder, quota: quota)
                 sound = pieces
                 duration = mediaDuration
             case .video:
                 let extracted = try videoKeyframes(of: URL(fileURLWithPath: job.path), every: mediaOptions.frameInterval,
-                                                   maxPixel: 1024, to: folder)
+                                                   maxPixel: 1024, to: folder, quota: quota)
                 frames = extracted.frames
                 duration = extracted.duration
                 if extracted.hasAudio {
                     sound = try audioWindows(of: URL(fileURLWithPath: job.path), window: mediaOptions.audioWindow,
-                                             hop: mediaOptions.audioHop, to: folder).pieces
+                                             hop: mediaOptions.audioHop, to: folder, quota: quota).pieces
                 }
             default:
                 throw ExtractError.unreadable("queued media job is \(job.fileKind.rawValue), not audio or video")
@@ -1151,7 +1152,8 @@ public final class Indexer {
                     prepared.payload = .audioDeferred(tags: MusicTags.of(url), duration: MediaInfo.duration(of: url))
                 } else {
                     let (window, hop) = (options.audioWindow, options.audioHop)
-                    let (pieces, duration) = try audioWindows(of: url, window: window, hop: hop, to: folder)
+                    let quota = MediaTempQuota(limitBytes: options.mediaScratchBytes)
+                    let (pieces, duration) = try audioWindows(of: url, window: window, hop: hop, to: folder, quota: quota)
                     prepared.payload = .audio(pieces: pieces, duration: duration)
                 }
             case .video:
@@ -1159,10 +1161,11 @@ public final class Indexer {
                     prepared.payload = .videoDeferred(duration: MediaInfo.duration(of: url))
                 } else {
                     let (interval, window, hop) = (options.frameInterval, options.audioWindow, options.audioHop)
+                    let quota = MediaTempQuota(limitBytes: options.mediaScratchBytes)
                     let (frames, duration, hasAudio) = try videoKeyframes(of: url, every: interval, maxPixel: 1024,
-                                                                          to: folder)
+                                                                          to: folder, quota: quota)
                     let sound = hasAudio
-                        ? try audioWindows(of: url, window: window, hop: hop, to: folder).pieces
+                        ? try audioWindows(of: url, window: window, hop: hop, to: folder, quota: quota).pieces
                         : []
                     prepared.payload = .video(frames: frames, sound: sound, duration: duration)
                 }

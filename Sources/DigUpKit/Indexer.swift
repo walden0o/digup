@@ -506,46 +506,43 @@ public final class Indexer {
                 let folder = scratch.appendingPathComponent("vectors-\(UUID().uuidString)")
                 defer { try? FileManager.default.removeItem(at: folder) }
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                for job in imageJobs {
+                let imageOptions = options
+                var preparations: [Int64: PendingVectorImage] = [:]
+                var startedPreparations: [PendingVectorImage] = []
+                defer {
+                    // A worker failure can leave the pass while the next image is still decoding. Let that one finish
+                    // before the shared scratch folder is removed; its result is simply unused.
+                    for preparation in startedPreparations { _ = preparation.wait() }
+                }
+                func preparation(for job: VectorJob) -> PendingVectorImage {
+                    if let pending = preparations[job.segment] { return pending }
+                    let pending = PendingVectorImage { Self.prepareVectorImage(job, options: imageOptions, into: folder) }
+                    preparations[job.segment] = pending
+                    startedPreparations.append(pending)
+                    preparing.async { pending.perform() }
+                    return pending
+                }
+                for (position, job) in imageJobs.enumerated() {
+                    let pending = preparation(for: job)
+                    if position + 1 < imageJobs.count { _ = preparation(for: imageJobs[position + 1]) }
+                    let outcome = pending.wait()
                     let screenshot = job.fileKind == .screenshot
-                    // Check before decoding: on Linux/Windows an absent JPEG would otherwise start ffmpeg first.
-                    if !FileManager.default.fileExists(atPath: job.path) {
+                    let imagePath: String
+                    let key: String?
+                    switch outcome {
+                    case .missing:
                         try store.markVectorJobMissing(segment: job.segment, token: job.token)
                         missingImages += 1
                         continue
-                    }
-                    let imagePath: String
-                    do {
-                        if job.kind == .pageImage {
-                            // The first phase's rendered page is scratch. Re-render the same page deterministically here:
-                            // the PDF itself is the durable artifact, and 1400 is the extraction render size.
-                            let out = folder.appendingPathComponent(UUID().uuidString + ".png")
-                            try PDFExtractor.renderPage(Int(job.loc.rounded()), of: URL(fileURLWithPath: job.path),
-                                                        pixels: 1400, to: out, png: true)
-                            imagePath = out.path
-                        } else {
-                            imagePath = try ImageExtractor.prepare(URL(fileURLWithPath: job.path),
-                                                                   maxPixel: screenshot ? 1536 : 1024,
-                                                                   minSide: options.minImageSide, to: folder,
-                                                                   png: screenshot).path
-                        }
-                    } catch {
-                        // A removable drive can go away between the check and the decode. Keep that job for the next
-                        // helper instead of losing the picture's meaning vector forever; a corrupt file still fails.
-                        if !FileManager.default.fileExists(atPath: job.path) {
-                            try store.markVectorJobMissing(segment: job.segment, token: job.token)
-                            missingImages += 1
-                        } else {
-                            try store.failVectorJob(job, detail: "\(error)")
-                        }
+                    case .failed(let error):
+                        try store.failVectorJob(job, detail: error)
                         continue
+                    case .prepared(let preparedPath, let preparedKey):
+                        imagePath = preparedPath
+                        key = preparedKey
                     }
                     let budget = job.kind == .pageImage ? options.pageBudget
                         : screenshot ? options.screenshotBudget : options.photoBudget
-                    let key = (try? Data(contentsOf: URL(fileURLWithPath: imagePath))).map {
-                        Vectors.inputHash(kind: job.kind.rawValue,
-                                          detail: "\(job.modality.rawValue)|\(budget)", data: $0)
-                    }
                     if let key {
                         if imageCache[key] == nil,
                            let cached = try store.cachedVectors(hashes: [key])[key] {
@@ -833,6 +830,89 @@ public final class Indexer {
             ready.wait()
             return value!
         }
+    }
+
+    /// One second-phase image or PDF page prepared for the model. Unlike first-phase extraction, these jobs are
+    /// individual vectors, so the prefetch unit is one job rather than one batch.
+    enum VectorImageOutcome {
+        case prepared(path: String, key: String?)
+        case missing
+        case failed(String)
+    }
+
+    final class PendingVectorImage: @unchecked Sendable {
+        private let ready = DispatchSemaphore(value: 0)
+        private let work: @Sendable () -> VectorImageOutcome
+        private let lock = NSLock()
+        private var began = false
+        private var value: VectorImageOutcome?
+
+        init(work: @escaping @Sendable () -> VectorImageOutcome) {
+            self.work = work
+        }
+
+        func perform() {
+            lock.lock()
+            if began {
+                lock.unlock()
+                return
+            }
+            began = true
+            lock.unlock()
+            let outcome = work()
+            lock.lock()
+            value = outcome
+            lock.unlock()
+            ready.signal()
+        }
+
+        /// Blocks until it's ready. Unlike the one-shot batch preparer, the vector pass also drains unfinished
+        /// preparations in its error path, so a completed preparation can be asked for more than once.
+        func wait() -> VectorImageOutcome {
+            perform()
+            lock.lock()
+            if let value {
+                lock.unlock()
+                return value
+            }
+            lock.unlock()
+            ready.wait()
+            lock.lock()
+            let value = self.value!
+            lock.unlock()
+            return value
+        }
+    }
+
+    private static func prepareVectorImage(_ job: VectorJob, options: IndexOptions, into folder: URL)
+        -> VectorImageOutcome {
+        guard FileManager.default.fileExists(atPath: job.path) else { return .missing }
+        startReading(job.path)
+        defer { stopReading(job.path) }
+        let screenshot = job.fileKind == .screenshot
+        let imagePath: String
+        do {
+            if job.kind == .pageImage {
+                let out = folder.appendingPathComponent(UUID().uuidString + ".png")
+                try PDFExtractor.renderPage(Int(job.loc.rounded()), of: URL(fileURLWithPath: job.path),
+                                            pixels: 1400, to: out, png: true)
+                imagePath = out.path
+            } else {
+                imagePath = try ImageExtractor.prepare(URL(fileURLWithPath: job.path),
+                                                       maxPixel: screenshot ? 1536 : 1024,
+                                                       minSide: options.minImageSide, to: folder,
+                                                       png: screenshot).path
+            }
+        } catch {
+            return FileManager.default.fileExists(atPath: job.path) ? .failed("\(error)") : .missing
+        }
+        let budget = job.kind == .pageImage ? options.pageBudget
+            : screenshot ? options.screenshotBudget : options.photoBudget
+        let key = (try? Data(contentsOf: URL(fileURLWithPath: imagePath))).map {
+            Vectors.inputHash(kind: job.kind.rawValue,
+                              detail: "\(job.modality.rawValue)|\(budget)", data: $0)
+        }
+        return .prepared(path: imagePath, key: key)
     }
 
     private let preparing = DispatchQueue(label: "DigUp.prepare", qos: .utility, attributes: .concurrent)

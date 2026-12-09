@@ -47,6 +47,17 @@ import WinSDK
         #expect(released == nil)
     }
 
+    @Test func databaseStatsExposeLockingAndWalBehavior() throws {
+        let store = try IndexStore(directory: folder.appendingPathComponent("stats-\(UUID().uuidString)"))
+        let stats = try store.databaseStats()
+        #expect(stats.journalMode == "wal")
+        #expect(stats.busyTimeoutMilliseconds == 5000)
+        #expect(stats.walAutoCheckpointPages > 0)
+        #expect(stats.databaseBytes > 0)
+        #expect(stats.pageCount > 0)
+        #expect(stats.freePages <= stats.pageCount)
+    }
+
     @Test func pruneKeepsOnlyChosenFolders() throws {
         let store = try IndexStore(directory: folder)
         try store.insert(file("/a/x.png", inode: 1))

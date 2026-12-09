@@ -35,6 +35,17 @@ public struct VectorJob: Sendable {
     public let loc: Double
 }
 
+/// SQLite settings and on-disk state that explain locking and write-ahead-log growth.
+public struct DatabaseStats: Sendable {
+    public let journalMode: String
+    public let busyTimeoutMilliseconds: Int64
+    public let walAutoCheckpointPages: Int64
+    public let databaseBytes: Int64
+    public let walBytes: Int64
+    public let pageCount: Int64
+    public let freePages: Int64
+}
+
 /// The on-disk index: one SQLite file with files, their segments (with fp16 vectors), and an FTS5 table.
 ///
 /// Vectors live in the same database as everything else, so a crash can never leave them out of step with the
@@ -130,6 +141,28 @@ public final class IndexStore {
                 atPath: file.deletingLastPathComponent().appendingPathComponent(name).path)[.size] as? Int64) ?? 0
         }
         return total
+    }
+
+    /// Locking and checkpoint behavior as SQLite reports it, plus the sizes a person can act on. Reading PRAGMAs is
+    /// passive: this never runs a checkpoint or changes the database just to report on it.
+    public func databaseStats() throws -> DatabaseStats {
+        func intPragma(_ name: String) throws -> Int64 {
+            var value: Int64 = 0
+            try db.query("PRAGMA \(name)") { value = $0.int(0) }
+            return value
+        }
+        var journalMode = "unknown"
+        try db.query("PRAGMA journal_mode") { journalMode = $0.text(0) ?? "unknown" }
+        func bytes(at path: String) -> Int64 {
+            (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64) ?? 0
+        }
+        return DatabaseStats(journalMode: journalMode,
+                             busyTimeoutMilliseconds: try intPragma("busy_timeout"),
+                             walAutoCheckpointPages: try intPragma("wal_autocheckpoint"),
+                             databaseBytes: bytes(at: file.path),
+                             walBytes: bytes(at: file.path + "-wal"),
+                             pageCount: try intPragma("page_count"),
+                             freePages: try intPragma("freelist_count"))
     }
 
     /// Schema changes ship as one migration each, and the layout below was designed to need as few as possible

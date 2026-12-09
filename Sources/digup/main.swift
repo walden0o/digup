@@ -178,6 +178,7 @@ func tilde(_ path: String) -> String { path.hasPrefix(home) ? "~" + path.dropFir
 func pad(_ text: String, _ width: Int) -> String { text.count >= width ? text : text + String(repeating: " ", count: width - text.count) }
 func lpad(_ text: String, _ width: Int) -> String { text.count >= width ? text : String(repeating: " ", count: width - text.count) + text }
 func number(_ value: Int) -> String { value.formatted(.number) }
+func number(_ value: Int64) -> String { value.formatted(.number) }
 
 func duration(_ seconds: Double) -> String {
     switch seconds {
@@ -591,6 +592,12 @@ func status(_ args: Arguments) throws {
     if let fingerprint = try store.meta("fingerprint") { print("built with: \(fingerprint)") }
     print("this digup: llama.cpp \(LlamaEmbedder.buildTag), vectors \(LlamaEmbedder.vectorVersion)")
     print("size: \(ByteCountFormatter.string(fromByteCount: IndexStore.size(of: store.file), countStyle: .file))")
+    let database = try store.databaseStats()
+    print("database: \(database.journalMode), busy timeout \(database.busyTimeoutMilliseconds) ms, "
+          + "autocheckpoint \(number(database.walAutoCheckpointPages)) pages")
+    print("database storage: \(ByteCountFormatter.string(fromByteCount: database.databaseBytes, countStyle: .file)) data · "
+          + "\(ByteCountFormatter.string(fromByteCount: database.walBytes, countStyle: .file)) WAL · "
+          + "\(number(database.freePages)) free of \(number(database.pageCount)) pages")
     let mediaCounts = try store.mediaVectorQueueCounts()
     let mediaRules = try store.mediaVectorPolicies(includeDisabled: false)
     if !mediaRules.isEmpty || mediaCounts.paused > 0 {

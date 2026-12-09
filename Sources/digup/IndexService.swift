@@ -304,14 +304,17 @@ final class IndexService: @unchecked Sendable {
         let started = Date()
         do {
             let immediateOnly = !lock.withLock { backfillAllowed }
-            let total = max(1, vectorQueueCount(part))
+            // Count meaning that is already in the index too: the batch-local count used to restart at zero whenever
+            // this helper yielded or was restarted, making a large library look as if embedding never progressed.
+            let progress = try part.store.vectorProgress()
+            let total = max(1, progress.total)
             let embedded = try part.indexer.finishQueuedVectors(immediateOnly: immediateOnly, shouldStop: { [self] in
                 lock.withLock {
                     stopRequested || (!immediateOnly && !backfillAllowed)
                         || Date() >= yieldAt && (syncRequested || part.code && codeSyncRequested)
                 }
             }, onBatch: { done, _ in
-                emit(["event": "vectors", "done": done, "total": max(total, done), "code": part.code])
+                emit(["event": "vectors", "done": min(progress.done + done, total), "total": total, "code": part.code])
             })
             if embedded > 0 {
                 emit(["event": "summary", "vectors": embedded, "code": part.code,

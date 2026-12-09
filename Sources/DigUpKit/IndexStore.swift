@@ -1349,15 +1349,20 @@ public final class IndexStore {
             """) { row in
             add(path: row.text(0) ?? "", input: row.text(1), paused: true)
         }
-        return byFolder.map { path, counts in
-            MediaVectorWorkHotspot(path: path,
-                                   active: counts.activeImages + counts.activeMedia,
-                                   paused: counts.pausedImages + counts.pausedMedia,
-                                   activeImages: counts.activeImages, pausedImages: counts.pausedImages,
-                                   activeMedia: counts.activeMedia, pausedMedia: counts.pausedMedia)
-        }.sorted { left, right in
+        var hotspots: [MediaVectorWorkHotspot] = []
+        for (path, counts) in byFolder {
+            hotspots.append(MediaVectorWorkHotspot(path: path,
+                                                   active: counts.activeImages + counts.activeMedia,
+                                                   paused: counts.pausedImages + counts.pausedMedia,
+                                                   activeImages: counts.activeImages,
+                                                   pausedImages: counts.pausedImages,
+                                                   activeMedia: counts.activeMedia,
+                                                   pausedMedia: counts.pausedMedia))
+        }
+        hotspots.sort { left, right in
             left.total == right.total ? left.path < right.path : left.total > right.total
-        }.prefix(limit).map { $0 }
+        }
+        return Array(hotspots.prefix(limit))
     }
 
     public func mediaVectorQueueCounts() throws -> MediaVectorQueueCounts {

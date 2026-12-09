@@ -38,10 +38,13 @@ extension Rules {
             if FileSystem.info(of: url.path)?.dataless == true { return .skip("in the cloud, not downloaded") }
             #endif
             if isMPEGTransportStream(url) { return .index(.video) }
-            return options.includeCode ? .index(.doc) : .skip("code or data file")
+            return ext == "m2ts" ? .ignore : .index(.doc)
         }
         if docExtensions.contains(ext) { return .index(.doc) }
-        if codeExtensions.contains(ext) || sourceExtensions.contains(ext) {
+        // A loose script outside a code project is often one of the user's own files, not part of a repo's noise.
+        // Projects inside a chosen folder still drop it after the crawl; data files stay out either way.
+        if sourceExtensions.contains(ext) { return .index(.doc) }
+        if codeExtensions.contains(ext) {
             return options.includeCode ? .index(.doc) : .skip("code or data file")
         }
         if ext == "pdf" { return .index(.pdf) }

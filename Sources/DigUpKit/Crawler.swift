@@ -207,18 +207,18 @@ public enum Crawler {
                                     result.leftOut["in the cloud, not downloaded", default: 0] += 1
                                     continue
                                 }
-                                if options.code {
+                                let ext = url.pathExtension.lowercased()
+                                if options.code || Rules.sourceExtensions.contains(ext) {
                                     // Too big to be written by hand; a notebook's file holds its outputs too.
-                                    let limit = url.pathExtension.lowercased() == "ipynb" ? options.maxNotebookBytes
-                                        : options.maxCodeBytes
+                                    let limit = ext == "ipynb" ? options.maxNotebookBytes : options.maxCodeBytes
                                     if preliminary.size > limit {
                                         result.leftOut["too big to be written by hand", default: 0] += 1
                                         continue
                                     }
-                                    if repos.ignores(url.path) {
-                                        result.leftOut["ignored by git", default: 0] += 1
-                                        continue
-                                    }
+                                }
+                                if options.code, repos.ignores(url.path) {
+                                    result.leftOut["ignored by git", default: 0] += 1
+                                    continue
                                 }
                                 #if os(Windows)
                                 fileInfo = FileSystem.info(of: url.path, scan: entry.scan)

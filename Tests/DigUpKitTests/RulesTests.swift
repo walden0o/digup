@@ -12,7 +12,7 @@ import Testing
     @Test func typeScriptIsNotVideo() throws {
         let file = folder.appendingPathComponent("app.ts")
         try "export const x: number = 1;\n".write(to: file, atomically: false, encoding: .utf8)
-        #expect(Rules.classify(file, values: nil, options: IndexOptions()) == .skip("code or data file"))
+        #expect(Rules.classify(file, values: nil, options: IndexOptions()) == .index(.doc))
     }
 
     @Test func realTransportStreamIsVideo() throws {
@@ -47,6 +47,13 @@ import Testing
         options.includeCode = true
         let file = folder.appendingPathComponent("main.py")
         #expect(Rules.classify(file, values: nil, options: options) == .index(.doc))
+    }
+
+    @Test func aLooseScriptIsADocumentButDataFilesStayOut() {
+        #expect(Rules.classify(folder.appendingPathComponent("image_selector.py"), values: nil,
+                             options: IndexOptions()) == .index(.doc))
+        #expect(Rules.classify(folder.appendingPathComponent("settings.json"), values: nil,
+                             options: IndexOptions()) == .skip("code or data file"))
     }
 
     @Test func machineNames() {

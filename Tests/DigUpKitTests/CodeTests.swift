@@ -252,8 +252,9 @@ import Testing
         // A repo's subfolder chosen on its own still follows the repo's .gitignore.
         let sub = Crawler.crawl([folder.appendingPathComponent("app")], options: codeOptions).candidates
         #expect(!sub.contains { $0.path.hasSuffix("scratch.py") })
-        // The main index never takes code from a code project (only its screenshots).
-        #expect(crawlNames(IndexOptions()).isEmpty)
+        // The main index never takes code from a code project (only its screenshots), but a loose script outside one
+        // is a personal file and counts.
+        #expect(crawlNames(IndexOptions()) == ["loose/backup.sh"])
     }
 
     // MARK: The code index

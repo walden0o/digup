@@ -10,7 +10,7 @@ extension AudioExtractor {
     /// seconds apart, skipping silent ones. One model input ignores anything past 30 s, so windows stay ≤ 30 s.
     /// Streams: memory stays at one window, even for a 3-hour podcast.
     static func windows(of url: URL, window: Double, hop: Double, minimum: Double = 2, to folder: URL,
-                        quota: MediaTempQuota? = nil) async throws -> (pieces: [MediaPiece], duration: Double) {
+                        quota: ScratchQuota? = nil) async throws -> (pieces: [MediaPiece], duration: Double) {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return ([], 0) }
         let duration = try await asset.load(.duration).seconds
@@ -63,7 +63,7 @@ extension VideoExtractor {
     /// (8×8 average hash within 4 bits) only extends it. Screen recordings and lectures shrink a lot.
     /// Google's Video Moments Finder also matches queries against per-frame vectors.
     static func keyframes(of url: URL, every interval: Double, maxPixel: Int, maxFrames: Int = 1200, to folder: URL,
-                          quota: MediaTempQuota? = nil) async throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
+                          quota: ScratchQuota? = nil) async throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration).seconds
         let hasAudio = !(try await asset.loadTracks(withMediaType: .audio)).isEmpty

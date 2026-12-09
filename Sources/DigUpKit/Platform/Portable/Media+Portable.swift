@@ -45,7 +45,7 @@ enum FFmpeg {
 
     /// Runs ffmpeg while it writes media pieces into `folder`, watching their total size. Unlike `run`, this is for
     /// image2-style output: there is no useful stdout stream, and waiting on a pipe would prevent the quota scan.
-    static func runWritingFiles(_ tool: String?, _ arguments: [String], folder: URL, quota: MediaTempQuota) throws {
+    static func runWritingFiles(_ tool: String?, _ arguments: [String], folder: URL, quota: ScratchQuota) throws {
         guard let tool else { throw ExtractError.unreadable("ffmpeg isn't installed (audio and video need it)") }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
@@ -135,12 +135,12 @@ extension AudioExtractor {
     /// pieces `hop` seconds apart, skipping silent ones; one model input ignores anything past 30 s, so windows stay
     /// ≤ 30 s. Streams: memory stays at one window, even for a 3-hour podcast.
     static func windows(of url: URL, window: Double, hop: Double, minimum: Double = 2, to folder: URL,
-                        quota: MediaTempQuota? = nil) async throws -> (pieces: [MediaPiece], duration: Double) {
+                        quota: ScratchQuota? = nil) async throws -> (pieces: [MediaPiece], duration: Double) {
         try windowsSync(of: url, window: window, hop: hop, minimum: minimum, to: folder, quota: quota)
     }
 
     static func windowsSync(of url: URL, window: Double, hop: Double, minimum: Double = 2, to folder: URL,
-                            quota: MediaTempQuota? = nil) throws -> (pieces: [MediaPiece], duration: Double) {
+                            quota: ScratchQuota? = nil) throws -> (pieces: [MediaPiece], duration: Double) {
         guard MediaInfo.streams(of: url).audio else { return ([], 0) }
         let duration = MediaInfo.duration(of: url) ?? 0
         let windowSamples = Int(window * sampleRate), hopSamples = Int(hop * sampleRate)
@@ -187,12 +187,12 @@ extension VideoExtractor {
     /// Samples a frame every `interval` seconds through ffmpeg and keeps one per shot: a frame that looks like the
     /// previous kept one (8×8 average hash within 4 bits) only extends it.
     static func keyframes(of url: URL, every interval: Double, maxPixel: Int, maxFrames: Int = 1200, to folder: URL,
-                          quota: MediaTempQuota? = nil) async throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
+                          quota: ScratchQuota? = nil) async throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
         try keyframesSync(of: url, every: interval, maxPixel: maxPixel, maxFrames: maxFrames, to: folder, quota: quota)
     }
 
     static func keyframesSync(of url: URL, every interval: Double, maxPixel: Int, maxFrames: Int = 1200, to folder: URL,
-                              quota: MediaTempQuota? = nil) throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
+                              quota: ScratchQuota? = nil) throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
         let streams = MediaInfo.streams(of: url)
         let duration = MediaInfo.duration(of: url) ?? 0
         guard duration > 0, streams.video else { return ([], duration, streams.audio) }

@@ -168,7 +168,10 @@ public struct IndexOptions: Sendable {
     public var audioHop = 25.0
     /// Temporary WAV/JPEG bytes one media file may decode to before indexing stops with a clear error. High enough
     /// for ordinary films and podcasts; it bounds pathological or very long files rather than changing normal results.
-    public var mediaScratchBytes = MediaTempQuota.defaultLimitBytes
+    public var mediaScratchBytes = ScratchQuota.defaultMediaLimitBytes
+    /// Temporary PNG/JPEG bytes one extraction batch may write, mostly scanned PDF pages. The normal worst case is far
+    /// below this because pages render at most 1400 px long-side and a whole short PDF is at most 50 pages.
+    public var imageScratchBytes = ScratchQuota.defaultImageBatchLimitBytes
     public var excludedFolders: [String] = []
     public var excludedExtensions: Set<String> = []
 

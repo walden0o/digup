@@ -73,6 +73,25 @@ import Testing
         #expect(try store.counts().vectors == 0)
     }
 
+    @Test func scannedPageScratchQuotaFailsClearlyBeforePageVectors() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let pdf = files.appendingPathComponent("scan-like.pdf")
+        try TextPDF.write([""], to: pdf)   // no text layer: extraction renders the page as a picture
+        var options = IndexOptions()
+        options.imageScratchBytes = 1
+        let store = try store("image-quota-index")
+        let indexer = try Indexer(store: store, options: options, makeEmbedder: { FakeEmbedder() })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["failed": 1])
+        let root = FolderSelection.realPath(files.standardizedFileURL.path)
+        let row = try #require(store.files(under: [root]).first)
+        #expect(row.state == "failed")
+        #expect(row.detail?.contains("quota") == true)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 0)
+    }
+
     @Test func deferredDocumentIsSearchableBeforeItsVector() throws {
         let document = try document(text: "The harbor ledger mentions the rare word quokkalight in its final notes.")
         let store = try store()

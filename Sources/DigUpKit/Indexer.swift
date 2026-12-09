@@ -480,7 +480,9 @@ public final class Indexer {
                 if !uniqueHashes.isEmpty {
                     let textWorker = try embeddingWorker().worker
                     let started = Date()
-                    let embedded = try textWorker.embedTexts(uniqueHashes.compactMap { prompts[$0] })
+                    let embedded = try IndexProfiler.measure("vector.text.inference") {
+                        try textWorker.embedTexts(uniqueHashes.compactMap { prompts[$0] })
+                    }
                     let seconds = Date().timeIntervalSince(started)
                     guard embedded.count == uniqueHashes.count else {
                         throw WorkerError.failed("embedded \(embedded.count) vectors for \(uniqueHashes.count) prompts")
@@ -561,7 +563,9 @@ public final class Indexer {
                     let startedWorker = try embeddingWorker()
                     startupSeconds += startedWorker.startup
                     do {
-                        let embedding = try startedWorker.worker.embedImages([imagePath], budget: budget)
+                        let embedding = try IndexProfiler.measure(job.kind == .pageImage ? "vector.page.inference" : "vector.image.inference") {
+                            try startedWorker.worker.embedImages([imagePath], budget: budget)
+                        }
                         guard let vector = embedding.first?.vector else {
                             throw WorkerError.failed(embedding.first?.error ?? "embedded no vector for \(job.path)")
                         }
@@ -894,23 +898,29 @@ public final class Indexer {
         do {
             if job.kind == .pageImage {
                 let out = folder.appendingPathComponent(UUID().uuidString + ".png")
-                try PDFExtractor.renderPage(Int(job.loc.rounded()), of: URL(fileURLWithPath: job.path),
-                                            pixels: 1400, to: out, png: true)
+                try IndexProfiler.measure("vector.page.prepare") {
+                    try PDFExtractor.renderPage(Int(job.loc.rounded()), of: URL(fileURLWithPath: job.path),
+                                                pixels: 1400, to: out, png: true)
+                }
                 imagePath = out.path
             } else {
-                imagePath = try ImageExtractor.prepare(URL(fileURLWithPath: job.path),
-                                                       maxPixel: screenshot ? 1536 : 1024,
-                                                       minSide: options.minImageSide, to: folder,
-                                                       png: screenshot).path
+                imagePath = try IndexProfiler.measure("vector.image.prepare") {
+                    try ImageExtractor.prepare(URL(fileURLWithPath: job.path),
+                                               maxPixel: screenshot ? 1536 : 1024,
+                                               minSide: options.minImageSide, to: folder,
+                                               png: screenshot).path
+                }
             }
         } catch {
             return FileManager.default.fileExists(atPath: job.path) ? .failed("\(error)") : .missing
         }
         let budget = job.kind == .pageImage ? options.pageBudget
             : screenshot ? options.screenshotBudget : options.photoBudget
-        let key = (try? Data(contentsOf: URL(fileURLWithPath: imagePath))).map {
-            Vectors.inputHash(kind: job.kind.rawValue,
-                              detail: "\(job.modality.rawValue)|\(budget)", data: $0)
+        let key = IndexProfiler.measure("vector.input_hash") {
+            (try? Data(contentsOf: URL(fileURLWithPath: imagePath))).map {
+                Vectors.inputHash(kind: job.kind.rawValue,
+                                  detail: "\(job.modality.rawValue)|\(budget)", data: $0)
+            }
         }
         return .prepared(path: imagePath, key: key)
     }
@@ -978,9 +988,11 @@ public final class Indexer {
                     startReading(file.path)
                     defer { stopReading(file.path) }
                     do {
-                        let image = try ImageExtractor.prepare(url, maxPixel: screenshot ? 1536 : 1024,
-                                                               minSide: options.minImageSide, to: folder,
-                                                               png: screenshot)
+                        let image = try IndexProfiler.measure(screenshot ? "extract.screenshot.prepare" : "extract.image.prepare") {
+                            try ImageExtractor.prepare(url, maxPixel: screenshot ? 1536 : 1024,
+                                                       minSide: options.minImageSide, to: folder,
+                                                       png: screenshot)
+                        }
                         ready.append(ReadyImage(slot: slot, image: image, ocr: ""))
                     } catch let error as ExtractError {
                         if case .tooSmall = error {
@@ -996,7 +1008,9 @@ public final class Indexer {
                     for index in ready.indices {
                         let path = batch[ready[index].slot].path
                         startReading(path)
-                        let read = OCR.texts(ofImagesAt: [URL(fileURLWithPath: ready[index].image.path)])
+                        let read = IndexProfiler.measure("extract.screenshot.ocr") {
+                            OCR.texts(ofImagesAt: [URL(fileURLWithPath: ready[index].image.path)])
+                        }
                         stopReading(path)
                         ready[index].ocr = read.first ?? ""
                     }
@@ -1005,11 +1019,13 @@ public final class Indexer {
             case .pdf:
                 // Long PDFs (books) get their first pages now and the rest after everything else.
                 var wanted = 0..<0
-                let read = try PDFExtractor.pages(of: url, range: { total in
-                    wanted = (job.step ?? (total > options.bigPDFPages ? 0..<options.pdfStep : 0..<options.maxPages))
-                        .clamped(to: 0..<min(total, options.maxPages))
-                    return wanted
-                }, minText: options.minPageText, renderPixels: 1400, to: folder)
+                let read = try IndexProfiler.measure("extract.pdf.total") {
+                    try PDFExtractor.pages(of: url, range: { total in
+                        wanted = (job.step ?? (total > options.bigPDFPages ? 0..<options.pdfStep : 0..<options.maxPages))
+                            .clamped(to: 0..<min(total, options.maxPages))
+                        return wanted
+                    }, minText: options.minPageText, renderPixels: 1400, to: folder)
+                }
                 prepared.payload = .pdf(pages: read.pages, read: wanted, total: read.total, title: read.title)
             case .doc:
                 // The chunks are cut the same way every time, so a later step goes on where the last one stopped.

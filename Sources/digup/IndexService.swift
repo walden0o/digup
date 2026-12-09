@@ -178,6 +178,7 @@ final class IndexService: @unchecked Sendable {
     private func finish() {
         for part in parts { part.indexer.finish() }
         model.close()
+        IndexProfiler.write()
     }
 
     /// New files a run stopped before (a sync or stop came first): kept for the next round. Done: anything still

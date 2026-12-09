@@ -179,9 +179,24 @@ function hotspotCovered(path, rules) {
   return rules.some((rule) => pathInside(path, rule.path));
 }
 
-function mediaBreakdown(active, paused) {
+function mediaBreakdown(spot, totalActive) {
+  const active = spot.active || 0, paused = spot.paused || 0;
   const parts = [];
-  if (active) parts.push(`${active.toLocaleString()} active`);
+  if (active) {
+    let activeText = `${active.toLocaleString()} active`;
+    if (totalActive) {
+      const share = active * 100 / totalActive;
+      activeText += ` · ${share < 1 ? "<1" : Math.round(share)}%`;
+    }
+    parts.push(activeText);
+  }
+  const modalities = [];
+  if (spot.active_images) modalities.push(`${spot.active_images.toLocaleString()} images`);
+  if (spot.active_audio) modalities.push(`${spot.active_audio.toLocaleString()} audio`);
+  if (spot.active_video) modalities.push(`${spot.active_video.toLocaleString()} video`);
+  const otherMedia = (spot.active_media || 0) - (spot.active_audio || 0) - (spot.active_video || 0);
+  if (otherMedia > 0) modalities.push(`${otherMedia.toLocaleString()} other media`);
+  if (modalities.length) parts.push(modalities.join(" · "));
   if (paused) parts.push(`${paused.toLocaleString()} paused`);
   return parts.join(" · ");
 }
@@ -228,7 +243,7 @@ function renderMedia() {
     if (!active) continue;
     const row = element("div", "row");
     const text = element("div", "text");
-    const detail = mediaBreakdown(active, spot.paused || 0);
+    const detail = mediaBreakdown(spot, mediaStatus.queue?.active || 0);
     text.append(element("div", "name", nameOf(spot.path)),
                 element("div", "path", shown(spot.path)));
     const side = element("div", "side");

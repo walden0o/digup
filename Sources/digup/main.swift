@@ -487,7 +487,9 @@ func media(_ args: Arguments) throws {
             let hotspotRows: [[String: Any]] = hotspots.map { spot in
                 ["path": spot.path, "active": spot.active, "paused": spot.paused,
                  "active_images": spot.activeImages, "paused_images": spot.pausedImages,
-                 "active_media": spot.activeMedia, "paused_media": spot.pausedMedia]
+                 "active_media": spot.activeMedia, "paused_media": spot.pausedMedia,
+                 "active_audio": spot.activeAudio, "paused_audio": spot.pausedAudio,
+                 "active_video": spot.activeVideo, "paused_video": spot.pausedVideo]
             }
             let object: [String: Any] = [
                 "revision": revision,

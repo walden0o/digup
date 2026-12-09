@@ -107,9 +107,14 @@ public struct MediaVectorWorkHotspot: Sendable {
     public let pausedImages: Int
     public let activeMedia: Int
     public let pausedMedia: Int
+    public let activeAudio: Int
+    public let pausedAudio: Int
+    public let activeVideo: Int
+    public let pausedVideo: Int
 
     public init(path: String, active: Int, paused: Int, activeImages: Int, pausedImages: Int,
-                activeMedia: Int, pausedMedia: Int) {
+                activeMedia: Int, pausedMedia: Int, activeAudio: Int = 0, pausedAudio: Int = 0,
+                activeVideo: Int = 0, pausedVideo: Int = 0) {
         self.path = path
         self.active = active
         self.paused = paused
@@ -117,6 +122,10 @@ public struct MediaVectorWorkHotspot: Sendable {
         self.pausedImages = pausedImages
         self.activeMedia = activeMedia
         self.pausedMedia = pausedMedia
+        self.activeAudio = activeAudio
+        self.pausedAudio = pausedAudio
+        self.activeVideo = activeVideo
+        self.pausedVideo = pausedVideo
     }
 
     public var total: Int { active + paused }

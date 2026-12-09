@@ -1,5 +1,6 @@
 use simd_paddle_ocr_rs::{
-    ModelPreset, OcrModelSet, OcrPlan, OcrRequest, RunOptions,
+    OcrModelSet, OcrPlan, OcrRequest, RunOptions,
+    detector::DetectorOptions,
     image::{ImageView, PixelFormat},
 };
 use std::{
@@ -10,7 +11,7 @@ use std::{
 };
 
 const USAGE: &str = "Usage: digup-ocr --models-dir PATH [--threads N] IMAGE\n\
-       digup-ocr --daemon --models-dir PATH [--threads N] [--workers N]\n\
+       digup-ocr --daemon --models-dir PATH [--threads N] [--workers N] [--detector-limit N]\n\
 Reads JPEG or PNG images and writes recognized text. In daemon mode, requests are UTF-8\n\
 JSON lines ({\"id\":1,\"paths\":[...]}) on stdin and answers are JSON lines on stdout.\n\
 Model files are local; nothing is downloaded or sent anywhere.";
@@ -20,6 +21,7 @@ struct Args {
     models: PathBuf,
     threads: Option<usize>,
     workers: usize,
+    detector_limit: Option<usize>,
     daemon: bool,
 }
 
@@ -28,6 +30,7 @@ fn parse_args() -> Result<Option<Args>, Box<dyn Error>> {
     let mut models = None::<PathBuf>;
     let mut threads = None;
     let mut workers = None::<usize>;
+    let mut detector_limit = None::<usize>;
     let mut image = None::<PathBuf>;
     let mut daemon = false;
     while let Some(arg) = args.next() {
@@ -45,6 +48,10 @@ fn parse_args() -> Result<Option<Args>, Box<dyn Error>> {
             Some("--workers") => {
                 let value = args.next().ok_or("--workers requires a value")?;
                 workers = Some(parse_count(&value, "--workers")?);
+            }
+            Some("--detector-limit") => {
+                let value = args.next().ok_or("--detector-limit requires a value")?;
+                detector_limit = Some(parse_detector_limit(&value)?);
             }
             Some(flag) if flag.starts_with('-') => {
                 return Err(format!("unknown option: {flag}").into());
@@ -64,6 +71,12 @@ fn parse_args() -> Result<Option<Args>, Box<dyn Error>> {
         models: models.ok_or("--models-dir is required")?,
         threads,
         workers: workers.unwrap_or(2).clamp(1, 32),
+        detector_limit: detector_limit.or_else(|| {
+            std::env::var("DIGUP_OCR_DETECTOR_LIMIT")
+                .ok()
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|limit| (32..=4096).contains(limit))
+        }),
         daemon,
     }))
 }
@@ -79,14 +92,49 @@ fn parse_count(value: &std::ffi::OsStr, name: &str) -> Result<usize, Box<dyn Err
     Ok(count)
 }
 
-fn plan(models: PathBuf, threads: Option<usize>) -> Result<OcrPlan, Box<dyn Error>> {
-    let models = OcrModelSet::from_directory(models, ModelPreset::ChineseV6Small, false)?;
+fn parse_detector_limit(value: &std::ffi::OsStr) -> Result<usize, Box<dyn Error>> {
+    let text = value
+        .to_str()
+        .ok_or("--detector-limit must be a positive integer")?;
+    let limit: usize = text.parse()?;
+    if !(32..=4096).contains(&limit) {
+        return Err("--detector-limit must be within 32..=4096".into());
+    }
+    Ok(limit)
+}
+
+fn plan(
+    models: PathBuf,
+    threads: Option<usize>,
+    detector_limit: Option<usize>,
+) -> Result<OcrPlan, Box<dyn Error>> {
+    // Tiny detection plus small recognition is the product default: detection cost drops sharply,
+    // while the small recognizer keeps the full traditional/multilingual dictionary. The small-detector
+    // name remains accepted so older development checkouts and packaged model folders still work.
+    let detector = models.join("tiny_det.onnx");
+    let detector = if detector.exists() {
+        detector
+    } else {
+        models.join("small_det.onnx")
+    };
+    let models = OcrModelSet::from_paths(
+        detector,
+        models.join("small_rec.onnx"),
+        models.join("rec_keys.txt"),
+        None,
+    )?;
     let mut builder = models.builder().direction_classification(false);
     if let Some(threads) = threads {
         builder = builder.cpu_context(std::sync::Arc::new(
             simd_paddle_ocr_rs::cpu::CpuContext::new(threads)?,
         ));
     }
+    // DigUp screenshots and rendered scan pages contain smaller text than the upstream OCR default
+    // expects. Tiny detection is much cheaper, so some of that saving is spent on a higher input
+    // resolution; this recovered small-text recall in the synthetic screenshot/scan benchmark.
+    let mut detector = DetectorOptions::default();
+    detector.limit_side_length = detector_limit.unwrap_or(1280);
+    builder = builder.detector_options(detector);
     Ok(builder.build()?)
 }
 
@@ -260,7 +308,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         println!("{USAGE}");
         return Ok(());
     };
-    let plan = plan(args.models, args.threads)?;
+    let plan = plan(args.models, args.threads, args.detector_limit)?;
     if args.daemon {
         return serve(plan, args.workers);
     }

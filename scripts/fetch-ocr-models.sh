@@ -1,6 +1,7 @@
 #!/bin/bash
-# The local OCR model every platform shares: PP-OCRv6 Small, pinned and verified, in Vendor/ocr-models with the names
-# simd-paddle-ocr-rs expects. Nothing is downloaded at runtime; this is a build/package step.
+# The local OCR model every platform shares: PP-OCRv6 Tiny detection plus Small recognition, pinned and
+# verified, in Vendor/ocr-models. The tiny detector is much cheaper;
+# keeping the small recognizer preserves the full traditional/multilingual dictionary. Nothing is downloaded at runtime.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -28,17 +29,17 @@ if digest != expected:
 PY
 }
 
-echo "RapidOCR PP-OCRv6 small"
-download PP-OCRv6_det_small.onnx \
-  "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_small.onnx"
+echo "RapidOCR PP-OCRv6 hybrid tiny-det/small-rec"
+download PP-OCRv6_det_tiny.onnx \
+  "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_tiny.onnx"
 download PP-OCRv6_rec_small.onnx \
   "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_small.onnx"
 download ppocrv6_dict.txt \
   "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/paddle/PP-OCRv6/rec/PP-OCRv6_rec_small/ppocrv6_dict.txt"
 
 rm -rf Vendor/ocr-models && mkdir -p Vendor/ocr-models
-cp "$T/PP-OCRv6_det_small.onnx" Vendor/ocr-models/small_det.onnx
+cp "$T/PP-OCRv6_det_tiny.onnx" Vendor/ocr-models/tiny_det.onnx
 cp "$T/PP-OCRv6_rec_small.onnx" Vendor/ocr-models/small_rec.onnx
 cp "$T/ppocrv6_dict.txt" Vendor/ocr-models/rec_keys.txt
 echo "$STAMP" > Vendor/ocr-models/VENDOR
-ls -lh Vendor/ocr-models/small_* Vendor/ocr-models/rec_keys.txt | cat
+ls -lh Vendor/ocr-models/*_det.onnx Vendor/ocr-models/small_rec.onnx Vendor/ocr-models/rec_keys.txt | cat

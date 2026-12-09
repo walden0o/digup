@@ -34,6 +34,20 @@ public final class Indexer {
         public let note: String?
     }
 
+    /// An image or rendered PDF page already prepared by extraction and offered to an opportunistic vector pipeline.
+    /// `imagePath` is owned by the receiver when the handler accepts it; rejecting it lets the indexer delete it.
+    public struct PreparedVectorImage: Sendable {
+        public let segment: Int64
+        public let file: Int64
+        public let token: String
+        public let kind: SegmentKind
+        public let fileKind: FileKind
+        public let path: String
+        public let loc: Double
+        public let imagePath: String
+        public let budget: Int
+    }
+
     let store: IndexStore
     let options: IndexOptions
     private let makeEmbedder: () throws -> any Embedder
@@ -50,6 +64,10 @@ public final class Indexer {
     /// Two-phase indexing: document text is committed to keyword search first and its vectors go into the persistent
     /// `vector_queue` for `finishQueuedVectors`. Off in direct tests/CLI uses that expect a run to finish semantic indexing.
     public var defersVectors = false
+    /// Opportunistically accepts a prepared image/PDF page for embedding while extraction continues. The handler must
+    /// only enqueue in memory and return whether it took ownership; it must not touch the index database. Rejected or
+    /// crashed work is safe because the persistent vector queue still contains the job.
+    public var vectorImageHandler: ((PreparedVectorImage) -> Bool)?
     /// Queued media this helper has already found missing. These rows stay in the persistent queue; they're skipped
     /// only until the next sync or helper, so they don't block vectors for files that can be read now.
     public func missingVectorJobs(immediateOnly: Bool = false) throws -> Int {
@@ -368,6 +386,25 @@ public final class Indexer {
         var immediateVectors = false
     }
 
+    /// Moves a prepared image out of the per-batch scratch folder and offers it to the overlap pipeline. Moving is
+    /// best-effort: if it fails, the batch copy is deleted as before and the persistent vector job prepares it again.
+    private func offerVectorImage(segment: Int64, file: Int64, token: String, kind: SegmentKind, fileKind: FileKind,
+                                  path: String, loc: Double, preparedPath: String, budget: Int) {
+        guard defersVectors, let vectorImageHandler else { return }
+        let folder = scratch.appendingPathComponent("vector-artifacts")
+        let source = URL(fileURLWithPath: preparedPath)
+        let destination = folder.appendingPathComponent("\(segment)-\(token).\(source.pathExtension)")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: source, to: destination)
+        } catch { return }
+        let image = PreparedVectorImage(segment: segment, file: file, token: token, kind: kind, fileKind: fileKind,
+                                        path: path, loc: loc, imagePath: destination.path, budget: budget)
+        if !vectorImageHandler(image) {
+            try? FileManager.default.removeItem(at: destination)
+        }
+    }
+
     /// Images and screenshots go to the model 8 at a time; other files one by one.
     static func batches(_ queue: [FileRecord]) -> [[FileRecord]] {
         var batches: [[FileRecord]] = []
@@ -416,6 +453,36 @@ public final class Indexer {
         try store.setMeta("vector_source", started.info.vectorSource)
         worker = started
         return started
+    }
+
+    /// The overlap pipeline uses the same startup path as the ordinary second phase: model compatibility is adopted or
+    /// rejected before any opportunistic vector can be written, even when its input is already in the vector cache.
+    public func overlapEmbedder() throws -> any Embedder {
+        try fullWorker()
+    }
+
+    /// Applies overlap-pipeline results on the indexing thread. The pipeline itself never touches SQLite; stale rows
+    /// are still ignored by the same segment/token generation check the ordinary second phase uses.
+    public func applyOverlappedVectorResults(_ results: [VectorImagePipeline.Result]) throws {
+        guard !results.isEmpty else { return }
+        _ = try overlapEmbedder()
+        var embedded: [VectorJob] = []
+        var seconds = 0.0
+        try store.db.transaction {
+            for result in results {
+                if let vector = result.vector {
+                    try store.applyVector(segment: result.job.segment, token: result.job.token, vector: vector,
+                                          modality: .image, promptHash: result.key)
+                    embedded.append(result.job)
+                    seconds += result.seconds
+                } else if let error = result.error {
+                    try store.failVectorJob(result.job, detail: error)
+                }
+            }
+        }
+        if !embedded.isEmpty {
+            recordOverlappedVectorJobs(embedded, seconds: seconds)
+        }
     }
 
     /// The second indexing phase: embed segments whose text is already searchable. Batches stay small enough for
@@ -737,6 +804,12 @@ public final class Indexer {
             measured.add(name, units: duration, seconds: max(0, Date().timeIntervalSince(started) - startupSeconds))
         }
         return .done
+    }
+
+    /// Records vectors the overlap pipeline embedded while extraction was still running. Called by the indexing service
+    /// after the pipeline drains, so `measured` itself remains confined to the indexing thread.
+    public func recordOverlappedVectorJobs(_ jobs: [VectorJob], seconds: Double) {
+        measureVectorJobs(jobs, seconds: seconds)
     }
 
     /// Adds a second-phase batch's model time beside the first phase's cost for its kind. Each queued row is
@@ -1183,8 +1256,11 @@ public final class Indexer {
                 let file = batch[item.slot]
                 if defersVectors {
                     let segment = try store.addSegment(file: file.id, kind: .image, modality: .image)
-                    try store.queueVector(segment: segment, file: file.id, modality: .image, prompt: "",
-                                          immediate: immediate, input: .image)
+                    let token = try store.queueVector(segment: segment, file: file.id, modality: .image, prompt: "",
+                                                      immediate: immediate, input: .image)
+                    offerVectorImage(segment: segment, file: file.id, token: token, kind: .image, fileKind: file.kind,
+                                     path: file.path, loc: 0, preparedPath: item.image.path,
+                                     budget: screenshot ? options.screenshotBudget : options.photoBudget)
                 } else {
                     guard let vector = vectors[position].vector else {
                         try store.finish(file.id, state: "failed", detail: vectors[position].error)
@@ -1285,8 +1361,13 @@ public final class Indexer {
                                                        loc: Double(page.number),
                                                        excerpt: page.text.isEmpty ? nil : excerpt(page.text),
                                                        text: page.text)
-                    try store.queueVector(segment: segment, file: file.id, modality: .image, prompt: "",
-                                          immediate: immediate, input: .image)
+                    let token = try store.queueVector(segment: segment, file: file.id, modality: .image, prompt: "",
+                                                      immediate: immediate, input: .image)
+                    if let imagePath = page.imagePath {
+                        offerVectorImage(segment: segment, file: file.id, token: token, kind: .pageImage,
+                                         fileKind: file.kind, path: file.path, loc: Double(page.number),
+                                         preparedPath: imagePath, budget: options.pageBudget)
+                    }
                 }
             } else {
                 for (page, embedding) in zip(imagePages, imageVectors) {

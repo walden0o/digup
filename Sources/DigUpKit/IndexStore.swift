@@ -901,20 +901,23 @@ public final class IndexStore {
     /// Queues a segment for the second indexing phase. The row references the segment with `ON DELETE CASCADE`:
     /// reindexing or deleting the file before the model gets there removes the stale job too, so a reused SQLite
     /// rowid can never receive a vector embedded for older text.
+    @discardableResult
     func queueVector(segment: Int64, file: Int64, modality: Modality, prompt: String, immediate: Bool,
-                     input: VectorJobInput = .text) throws {
+                     input: VectorJobInput = .text) throws -> String {
         let priority: Int
         switch input {
         case .text: priority = 0
         case .image: priority = 1
         case .media: priority = 2
         }
+        let token = UUID().uuidString
         try db.run("""
             INSERT INTO vector_queue(segment, file, modality, prompt, token, input, priority, immediate, queued_at)
             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, [.int(segment), .int(file), .text(modality.rawValue), .text(prompt), .text(UUID().uuidString),
+            """, [.int(segment), .int(file), .text(modality.rawValue), .text(prompt), .text(token),
                   .text(input.rawValue), .int(Int64(priority)), .int(immediate ? 1 : 0),
                   .double(Date().timeIntervalSince1970)])
+        return token
     }
 
     /// Deferred vectors: prose first, then pictures, then media decoding, each in insertion order. Text vectors are

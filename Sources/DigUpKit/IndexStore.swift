@@ -43,7 +43,7 @@ public struct VectorJob: Sendable {
 public final class IndexStore {
     public let directory: URL
     public let db: Database
-    static let schemaVersion: Int64 = 18
+    static let schemaVersion: Int64 = 19
 
     /// Keyword search's tokenizer. Marks (M*) count as letters, so Bengali vowel signs and Arabic harakat stay inside
     /// their words: by default SQLite splits on them ("কলকাতায়" became "কলক", "ত", "য").
@@ -173,6 +173,7 @@ public final class IndexStore {
             if (1...15).contains(version) { try migrateVectorPromptHashes() }
             if (1...16).contains(version) { try migrateVectorFileInfoTrigger() }
             if (1...17).contains(version) { try migrateKeywordSegments() }
+            if (1...18).contains(version) { try migrateVectorQueuePriority() }
         }
     }
 
@@ -219,10 +220,12 @@ public final class IndexStore {
                 prompt TEXT NOT NULL,
                 token TEXT NOT NULL,
                 input TEXT NOT NULL DEFAULT 'text',
+                priority INTEGER NOT NULL,   -- text 0, image 1, media 2: cheap searchable prose finishes first
                 immediate INTEGER NOT NULL,
                 queued_at REAL NOT NULL
             );
             CREATE INDEX vector_queue_file ON vector_queue(file);
+            CREATE INDEX vector_queue_priority ON vector_queue(priority, segment);
             CREATE VIRTUAL TABLE fts USING fts5(\(Self.ftsColumns));
             CREATE TABLE keyword_segments(
                 segment INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
@@ -542,6 +545,21 @@ public final class IndexStore {
             JOIN segments ON segments.id = fts.rowid ORDER BY fts.rowid;
             DROP INDEX IF EXISTS segments_keyword_map;
             PRAGMA user_version = 18;
+            """)
+    }
+
+    /// Schema 18 -> 19: cheap text vectors go before pictures and media decoding in the persistent queue. The
+    /// priority column lets each batch take the next rows straight from an index rather than sorting a large queue.
+    private func migrateVectorQueuePriority() throws {
+        var hasColumn = false
+        try db.query("PRAGMA table_info(vector_queue)") { row in
+            if row.text(1) == "priority" { hasColumn = true }
+        }
+        if !hasColumn { try db.execute("ALTER TABLE vector_queue ADD COLUMN priority INTEGER NOT NULL DEFAULT 1") }
+        try db.execute("""
+            UPDATE vector_queue SET priority = CASE input WHEN 'text' THEN 0 WHEN 'image' THEN 1 ELSE 2 END;
+            CREATE INDEX IF NOT EXISTS vector_queue_priority ON vector_queue(priority, segment);
+            PRAGMA user_version = 19;
             """)
     }
 
@@ -885,14 +903,23 @@ public final class IndexStore {
     /// rowid can never receive a vector embedded for older text.
     func queueVector(segment: Int64, file: Int64, modality: Modality, prompt: String, immediate: Bool,
                      input: VectorJobInput = .text) throws {
+        let priority: Int
+        switch input {
+        case .text: priority = 0
+        case .image: priority = 1
+        case .media: priority = 2
+        }
         try db.run("""
-            INSERT INTO vector_queue(segment, file, modality, prompt, token, input, immediate, queued_at)
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO vector_queue(segment, file, modality, prompt, token, input, priority, immediate, queued_at)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, [.int(segment), .int(file), .text(modality.rawValue), .text(prompt), .text(UUID().uuidString),
-                  .text(input.rawValue), .int(immediate ? 1 : 0), .double(Date().timeIntervalSince1970)])
+                  .text(input.rawValue), .int(Int64(priority)), .int(immediate ? 1 : 0),
+                  .double(Date().timeIntervalSince1970)])
     }
 
-    /// Deferred vectors in insertion order. The prompts are kept rather than reconstructed so the vector is exactly
+    /// Deferred vectors: prose first, then pictures, then media decoding, each in insertion order. Text vectors are
+    /// the cheapest meaning a large library is still missing; letting 100k pictures go first used to delay every
+    /// document's semantic search by days. The prompts are kept rather than reconstructed so the vector is exactly
     /// the one the first indexing phase promised (including its document/section context).
     func vectorJobs(limit: Int, immediateOnly: Bool = false) throws -> [VectorJob] {
         var jobs: [VectorJob] = []
@@ -902,7 +929,7 @@ public final class IndexStore {
             WHERE (? = 0 OR q.immediate != 0)
               AND NOT EXISTS(SELECT 1 FROM temp.missing_vector_jobs m
                              WHERE m.segment = q.segment AND m.token = q.token)
-            ORDER BY q.segment LIMIT ?
+            ORDER BY q.priority, q.segment LIMIT ?
             """, [.int(immediateOnly ? 1 : 0), .int(Int64(limit))]) { row in
             jobs.append(VectorJob(segment: row.int(0), file: row.int(1),
                                   modality: Modality(rawValue: row.text(2) ?? "") ?? .text,
@@ -1043,6 +1070,14 @@ public final class IndexStore {
         try db.query("SELECT COUNT(*) FROM vector_queue WHERE ? = 0 OR immediate != 0",
                      [.int(immediateOnly ? 1 : 0)]) { count = Int($0.int(0)) }
         return count
+    }
+
+    /// Meaning completion across restarts: vectors already present against those plus the queued ones. This is not
+    /// the per-helper batch count; a helper that yields or is restarted must not show the library starting over.
+    public func vectorProgress() throws -> (done: Int, total: Int) {
+        var done = 0
+        try db.query("SELECT COUNT(vec) FROM segments WHERE kind != 'name'") { done = Int($0.int(0)) }
+        return (done, done + (try vectorQueueCount()))
     }
 
     /// A screenshot's OCR text as keyword search has it, used only when a reindex can't read that same text again.

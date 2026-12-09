@@ -276,6 +276,34 @@ import Testing
         #expect(try store.vectorQueueCount() == 0)
     }
 
+    @Test func textVectorJobsGoBeforeImagesAndMedia() throws {
+        let store = try store("vector-priority-index")
+        let file = try store.insert(Candidate(path: "/notes.txt", kind: .doc, size: 10, mtime: 1, inode: 1, device: 1))
+        let media = try store.addSegment(file: file, kind: .frame, modality: .none)
+        try store.queueVector(segment: media, file: file, modality: .none, prompt: "", immediate: false, input: .media)
+        let image = try store.addSegment(file: file, kind: .image, modality: .image)
+        try store.queueVector(segment: image, file: file, modality: .image, prompt: "", immediate: false, input: .image)
+        let text = try store.addSegment(file: file, kind: .chunk, modality: .text, text: "harbor notes")
+        try store.queueVector(segment: text, file: file, modality: .text, prompt: "harbor notes", immediate: false)
+
+        #expect(try store.vectorJobs(limit: 3).map(\.segment) == [text, image, media])
+    }
+
+    @Test func vectorProgressCountsExistingVectorsAgainstTheWholeBacklog() throws {
+        let store = try store("vector-progress-index")
+        let file = try store.insert(Candidate(path: "/notes.txt", kind: .doc, size: 10, mtime: 1, inode: 1, device: 1))
+        let embedded = try store.addSegment(file: file, kind: .chunk, modality: .text, text: "already embedded",
+                                            vector: [1])
+        let queued = try store.addSegment(file: file, kind: .chunk, modality: .text, text: "queued")
+        try store.queueVector(segment: queued, file: file, modality: .text, prompt: "queued", immediate: false)
+
+        #expect(try store.vectorProgress() == (done: 1, total: 2))
+        let job = try #require(store.vectorJobs(limit: 1).first)
+        try store.applyVector(segment: job.segment, token: job.token, vector: [1], modality: job.modality)
+        #expect(try store.vectorProgress() == (done: 2, total: 2))
+        #expect(embedded != queued)
+    }
+
     @Test func deferredImageVectorsCatchUpFromTheOriginalFile() throws {
         try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
         let picture = files.appendingPathComponent("blank-300.png")

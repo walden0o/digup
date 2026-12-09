@@ -83,7 +83,7 @@ struct Arguments {
     static let valued: Set<String> = ["--index", "--limit", "--kind", "-n", "--zgate", "--word-weight", "--new-limit",
                                       "--linger", "--shot-tokens", "--code-stretch", "--encoder-idle", "--to",
                                       "--memory-limit", "--time-limit", "--tries", "--when-quiet", "--max-tokens", "--vectors", "--repeats"]
-    static let repeated: Set<String> = ["--exclude", "--exclude-ext", "--code-root", "--code-exclude"]
+    static let repeated: Set<String> = ["--exclude", "--exclude-ext", "--code-root", "--code-exclude", "--media-root"]
 
     init(_ raw: ArraySlice<String>) throws {
         var index = raw.startIndex
@@ -474,7 +474,8 @@ func media(_ args: Arguments) throws {
     if action == "status" {
         let rules = try store.mediaVectorPolicies()
         let counts = try store.mediaVectorQueueCounts()
-        let hotspots = try store.mediaVectorWorkHotspots()
+        let roots = (args.lists["--media-root"] ?? []).map { Arguments.folderURL($0).path }
+        let hotspots = try store.mediaVectorWorkHotspots(roots: roots)
         let revision = try store.mediaVectorPolicyRevision()
         if args.flags.contains("--json") {
             let rows: [[String: Any]] = rules.map { rule in

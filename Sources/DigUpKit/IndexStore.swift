@@ -1319,14 +1319,21 @@ public final class IndexStore {
     }
 
     /// Approximate where media-vector work is concentrated. This scans only queue/missing rows, never the indexed
-    /// file table as a whole; grouping by immediate folder is intentionally transparent rather than a hidden classifier.
-    public func mediaVectorWorkHotspots(limit: Int = 8) throws -> [MediaVectorWorkHotspot] {
+    /// file table as a whole; grouping is transparent path aggregation rather than a hidden classifier.
+    public func mediaVectorWorkHotspots(limit: Int = 8, roots: [String] = []) throws -> [MediaVectorWorkHotspot] {
         struct Counts {
             var activeImages = 0, pausedImages = 0, activeMedia = 0, pausedMedia = 0
         }
         var byFolder: [String: Counts] = [:]
+        var rootSpellings: [String] = []
+        for root in roots {
+            for spelling in [root, FolderSelection.realPath(root)] where !spelling.isEmpty && !rootSpellings.contains(spelling) {
+                rootSpellings.append(spelling)
+            }
+        }
         func add(path: String, input: String?, paused: Bool) {
-            let folder = (path as NSString).deletingLastPathComponent
+            let parent = (path as NSString).deletingLastPathComponent
+            let folder = Self.mediaHotspotFolder(for: parent, rootSpellings: rootSpellings)
             var counts = byFolder[folder] ?? Counts()
             switch (input, paused) {
             case ("image", false): counts.activeImages += 1
@@ -1363,6 +1370,30 @@ public final class IndexStore {
             left.total == right.total ? left.path < right.path : left.total > right.total
         }
         return Array(hotspots.prefix(limit))
+    }
+
+    /// The bounded root-relative prefix a hotspot represents. Two components balance actionability with merging:
+    /// deep machine-output leaves such as project/output/run/img roll up to project/output instead of fragmenting by
+    /// run. Files outside the searchable roots keep their immediate parent as a conservative fallback.
+    static func mediaHotspotFolder(for parent: String, rootSpellings: [String]) -> String {
+        func clean(_ path: String) -> String {
+            var clean = path
+            while clean.count > 1 && clean.hasSuffix("/") { clean.removeLast() }
+            return clean
+        }
+        let parent = clean(parent)
+        var best: String?
+        for spelling in rootSpellings.map(clean) {
+            guard parent == spelling || FolderSelection.isInside(parent, spelling) else { continue }
+            if best.map({ spelling.count > $0.count }) ?? true { best = spelling }
+        }
+        guard let root = best else { return parent }
+        guard parent != root else { return root }
+        let separator = root.hasSuffix("/") || root.hasSuffix("\\") ? 0 : 1
+        let relative = String(parent.dropFirst(root.count + separator))
+        let components = (relative as NSString).pathComponents
+        guard components.count > 2 else { return parent }
+        return components.prefix(2).reduce(root) { ($0 as NSString).appendingPathComponent($1) }
     }
 
     public func mediaVectorQueueCounts() throws -> MediaVectorQueueCounts {

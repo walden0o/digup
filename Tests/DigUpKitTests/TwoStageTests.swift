@@ -361,6 +361,26 @@ import Testing
         #expect(embedder.imageCalls == 1)
     }
 
+    @Test func aRejectedOverlapArtifactFallsBackToTheSecondPhase() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let picture = files.appendingPathComponent("blank-300.png")
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Pictures")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("blank-300.png"), to: picture)
+        let store = try store("image-overlap-rejected-index")
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        indexer.vectorImageHandler = { _ in false }
+
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 1)
+        #expect(embedder.imageCalls == 1)
+    }
+
     @Test func overlapPipelineReusesARenderedPDFPage() throws {
         try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
         let pdf = files.appendingPathComponent("scan-like-overlap.pdf")

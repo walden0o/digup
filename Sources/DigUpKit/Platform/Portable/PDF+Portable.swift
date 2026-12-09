@@ -110,9 +110,10 @@ extension PDFExtractor {
                 case .glyphOrder:
                     (text, garbled) = ("", text)
                 }
-                guard let image = PDFium.render(page, pixels: renderPixels) else { continue }
+                guard let image = IndexProfiler.measure("extract.pdf.render", { PDFium.render(page, pixels: renderPixels) })
+                else { continue }
                 let out = folder.appendingPathComponent(UUID().uuidString + ".png")
-                try image.write(to: out, png: true)
+                try IndexProfiler.measure("extract.pdf.write") { try image.write(to: out, png: true) }
                 // A scan, or a page that's mostly a picture: exact words come from OCR after the PDFium lock is
                 // released, while meaning still comes from the rendered page's image vector. Glyph-order text is left
                 // alone because OCR can't repair that script order either.
@@ -124,7 +125,9 @@ extension PDFExtractor {
             let targets = result.pages.indices.filter {
                 result.pages[$0].imagePath != nil && result.pages[$0].garbled == nil
             }
-            let reads = OCR.texts(ofImagesAt: targets.map { URL(fileURLWithPath: result.pages[$0].imagePath!) })
+            let reads = IndexProfiler.measure("extract.pdf.ocr") {
+                OCR.texts(ofImagesAt: targets.map { URL(fileURLWithPath: result.pages[$0].imagePath!) })
+            }
             for (target, read) in zip(targets, reads) where read.count > result.pages[target].text.count {
                 result.pages[target].text = read
                 result.pages[target].ocr = true

@@ -330,6 +330,85 @@ import Testing
         #expect(row?.modality == "image")
     }
 
+    @Test func overlapPipelineReusesThePreparedImageArtifact() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let picture = files.appendingPathComponent("blank-300.png")
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Pictures")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("blank-300.png"), to: picture)
+        let store = try store("image-overlap-index")
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        let pipeline = VectorImagePipeline(makeEmbedder: { embedder })
+        indexer.vectorImageHandler = { pipeline.offer($0) }
+
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        pipeline.drain()
+        let results = pipeline.takeResults()
+        pipeline.stop()
+        #expect(results.count == 1)
+        #expect(embedder.imageCalls == 1)
+        #expect(embedder.embeddedImagePaths.first?.contains("vector-artifacts") == true)
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try store.counts().vectors == 0)
+
+        try indexer.applyOverlappedVectorResults(results)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 1)
+        #expect(try store.meta("fingerprint") != nil)
+        #expect(try indexer.finishQueuedVectors() == 0)
+        #expect(embedder.imageCalls == 1)
+    }
+
+    @Test func aRejectedOverlapArtifactFallsBackToTheSecondPhase() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let picture = files.appendingPathComponent("blank-300.png")
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Pictures")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("blank-300.png"), to: picture)
+        let store = try store("image-overlap-rejected-index")
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        indexer.vectorImageHandler = { _ in false }
+
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 1)
+        #expect(embedder.imageCalls == 1)
+    }
+
+    @Test func overlapPipelineReusesARenderedPDFPage() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let pdf = files.appendingPathComponent("scan-like-overlap.pdf")
+        try TextPDF.write([""], to: pdf)
+        let store = try store("pdf-overlap-index")
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        let pipeline = VectorImagePipeline(makeEmbedder: { embedder })
+        indexer.vectorImageHandler = { pipeline.offer($0) }
+
+        #expect(try indexer.sync([files]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        pipeline.drain()
+        let results = pipeline.takeResults()
+        pipeline.stop()
+        #expect(results.count == 1)
+        #expect(results.first?.job.kind == .pageImage)
+        #expect(embedder.imageCalls == 1)
+        #expect(embedder.embeddedImagePaths.first?.contains("vector-artifacts") == true)
+
+        try indexer.applyOverlappedVectorResults(results)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 1)
+        #expect(try indexer.finishQueuedVectors() == 0)
+        #expect(embedder.imageCalls == 1)
+    }
+
     func wav(_ name: String, loud: Bool) throws -> URL {
         try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
         let count = Int(3 * AudioExtractor.sampleRate)

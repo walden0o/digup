@@ -61,6 +61,7 @@ final class IndexService: @unchecked Sendable {
     /// before a single file was read. Indexing gets at least as long as the sync before it (2 s at the least).
     private var yieldAt = Date.distantPast
     private let wake = DispatchSemaphore(value: 0)
+    private var vectorPipelines: [Bool: VectorImagePipeline] = [:]
 
     init(main: Part, code: Part?, folder: URL, model: SharedEmbedder, modelReady: @escaping () -> Bool,
          backfill: Bool, newFilesLimit: Int, linger: Double) {
@@ -72,6 +73,18 @@ final class IndexService: @unchecked Sendable {
         self.backfillAllowed = backfill
         self.newFilesLimit = newFilesLimit
         self.linger = linger
+        for part in parts {
+            let indexer = part.indexer
+            let pipeline = VectorImagePipeline { try model.embedder() }
+            vectorPipelines[part.code] = pipeline
+            // With an external worker the model's compatibility is unknown until it starts; applying overlapped
+            // results mid-extraction could reset the index under the run. The built-in llama source is known before
+            // startup and was already checked before indexing, so only it uses the overlap pipeline. While the model
+            // is still downloading, keep every artifact for the ordinary second phase instead of burning startup attempts.
+            if indexer.embedderSource != nil {
+                indexer.vectorImageHandler = { image in modelReady() && pipeline.offer(image) }
+            }
+        }
     }
 
     private var parts: [Part] { [main] + (code.map { [$0] } ?? []) }
@@ -176,8 +189,10 @@ final class IndexService: @unchecked Sendable {
     }
 
     private func finish() {
+        for pipeline in vectorPipelines.values { pipeline.stop() }
         for part in parts { part.indexer.finish() }
         model.close()
+        IndexProfiler.write()
     }
 
     /// New files a run stopped before (a sync or stop came first): kept for the next round. Done: anything still
@@ -278,6 +293,11 @@ final class IndexService: @unchecked Sendable {
                 emit(["event": "file", "new": isNew, "done": soFar.done + event.done, "total": soFar.total,
                       "path": event.path, "kind": event.kind.rawValue, "state": event.state, "seconds": event.seconds,
                       "note": event.note ?? "", "code": part.code])
+                if let pipeline = vectorPipelines[part.code] {
+                    // A failure here leaves the persistent rows for the ordinary vector pass, which will surface a
+                    // persistent model/database problem there; extraction itself must keep going keyword-first.
+                    try? applyOverlappedVectorResults(part, pipeline: pipeline)
+                }
             })
             if !states.isEmpty {
                 emit(["event": "summary", "new": isNew, "states": states, "code": part.code,
@@ -299,9 +319,26 @@ final class IndexService: @unchecked Sendable {
         return max(0, queued - missing)
     }
 
+    /// Applies vectors the overlap pipeline inferred. Only the indexing thread touches SQLite; the pipeline's queue
+    /// rows are still the persistent fallback if a result is stale or this batch fails.
+    private func applyOverlappedVectorResults(_ part: Part, pipeline: VectorImagePipeline) throws {
+        let results = pipeline.takeResults()
+        guard !results.isEmpty else { return }
+        try part.indexer.applyOverlappedVectorResults(results)
+    }
+
     /// Embeds queued second-phase vectors, yielding to sync/stop the same way file indexing does.
     private func finishVectors(_ part: Part) -> Bool {
         let started = Date()
+        if let pipeline = vectorPipelines[part.code] {
+            pipeline.drain()
+            do {
+                try applyOverlappedVectorResults(part, pipeline: pipeline)
+            } catch {
+                emit(["event": "error", "message": "\(error)", "fatal": true, "code": part.code])
+                return false
+            }
+        }
         do {
             let immediateOnly = !lock.withLock { backfillAllowed }
             // Count meaning that is already in the index too: the batch-local count used to restart at zero whenever

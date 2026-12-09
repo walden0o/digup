@@ -91,7 +91,8 @@ enum PDFium {
 extension PDFExtractor {
     /// Reads the pages in `range(pageCount)` (0-based). Pages with real text become text; scans, slides and pages whose
     /// text layer came out in glyph order are rendered.
-    static func pages(of url: URL, range: (Int) -> Range<Int>, minText: Int, renderPixels: Int, to folder: URL)
+    static func pages(of url: URL, range: (Int) -> Range<Int>, minText: Int, renderPixels: Int, to folder: URL,
+                      speculate: ((String) -> String?)? = nil)
         throws -> (pages: [Page], total: Int, title: String?) {
         var result: (pages: [Page], total: Int, title: String?) = try PDFium.withDocument(url) { document in
             let total = Int(FPDF_GetPageCount(document))
@@ -117,7 +118,8 @@ extension PDFExtractor {
                 // A scan, or a page that's mostly a picture: exact words come from OCR after the PDFium lock is
                 // released, while meaning still comes from the rendered page's image vector. Glyph-order text is left
                 // alone because OCR can't repair that script order either.
-                pages.append(Page(number: index + 1, text: text, imagePath: out.path, garbled: garbled))
+                pages.append(Page(number: index + 1, text: text, imagePath: out.path, garbled: garbled,
+                                  overlap: speculate?(out.path)))
             }
             return (pages, total, PDFium.meta(document, "Title"))
         }

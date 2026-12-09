@@ -44,6 +44,8 @@ enum PDFExtractor {
         /// Text read in glyph order (`PageTextProblem.glyphOrder`): too garbled to show or match words against, but
         /// enough of its words survive for a meaning vector beside the page's picture.
         var garbled: String?
+        /// Opportunistic vector work started as soon as the page was rendered, before OCR and extraction commit.
+        var overlap: String?
     }
 }
 

@@ -1,9 +1,10 @@
 import Foundation
 
-/// Embeds image/PDF-page artifacts that extraction has already prepared, while extraction continues with later files.
-/// The worker only hashes and infers; it never touches the index database. Results are applied by the indexing thread,
-/// so SQLite keeps its one-connection/one-thread rule. Anything dropped or interrupted here remains in the persistent
-/// `vector_queue` and is prepared again by the ordinary second phase.
+/// Embeds image/PDF-page artifacts that extraction has already prepared, while extraction and OCR continue.
+/// Speculative work is keyed by a local id until extraction commits the matching persistent vector-queue row and binds
+/// that row's segment/token to the id. The worker only hashes and infers; it never touches the index database. Results
+/// are applied by the indexing thread, so SQLite keeps its one-connection/one-thread rule. Anything unbound, dropped or
+/// interrupted remains only in the persistent `vector_queue` and is prepared again by the ordinary second phase.
 public final class VectorImagePipeline: @unchecked Sendable {
     public struct Result: Sendable {
         public let job: VectorJob
@@ -13,37 +14,83 @@ public final class VectorImagePipeline: @unchecked Sendable {
         public let seconds: Double
     }
 
+    private struct Inference: Sendable {
+        let key: String
+        let vector: [Float]?
+        let error: String?
+        let seconds: Double
+    }
+
+    private struct Item: Sendable {
+        let imagePath: String
+        let kind: SegmentKind
+        let budget: Int
+        let bytes: Int64
+        var binding: VectorJob?
+        var inference: Inference?
+    }
+
     private let makeEmbedder: () throws -> any Embedder
-    private let capacity: Int
+    private let artifactCapacity: Int
+    private let byteCapacity: Int64
+    private let itemCapacity: Int
     private let condition = NSCondition()
-    private var jobs: [Indexer.PreparedVectorImage] = []
+    private var items: [String: Item] = [:]
+    private var queue: [String] = []
     private var results: [Result] = []
+    private var queuedBytes: Int64 = 0
     private var started = false
     private var stopping = false
     private var working = false
     private var exited = false
 
-    public init(capacity: Int = 64, makeEmbedder: @escaping () throws -> any Embedder) {
-        self.capacity = max(1, capacity)
+    public init(artifactCapacity: Int = 512, byteCapacity: Int64 = 128 * 1024 * 1024,
+                itemCapacity: Int = 2048, makeEmbedder: @escaping () throws -> any Embedder) {
+        self.artifactCapacity = max(1, artifactCapacity)
+        self.byteCapacity = max(1, byteCapacity)
+        self.itemCapacity = max(1, itemCapacity)
         self.makeEmbedder = makeEmbedder
     }
 
-    /// Takes ownership of `image.imagePath` when true. False means the caller still owns it and the normal vector pass
-    /// will prepare the input again; extraction is never blocked by vector backpressure.
-    public func offer(_ image: Indexer.PreparedVectorImage) -> Bool {
+    /// Takes ownership of `image.imagePath` when it returns an id. Nil means the caller still owns it and the normal
+    /// vector pass will prepare the input again; extraction is never blocked by vector backpressure. Unfinished work is
+    /// bounded both by artifact count and by bytes because the copies stay on disk until inference.
+    public func offer(_ image: Indexer.SpeculativeVectorImage) -> String? {
         condition.lock()
         defer { condition.unlock() }
-        guard !stopping, jobs.count + results.count + (working ? 1 : 0) < capacity else { return false }
-        jobs.append(image)
+        let artifacts = queue.count + (working ? 1 : 0)
+        guard !stopping, artifacts < artifactCapacity, items.count < itemCapacity,
+              queuedBytes + image.bytes <= byteCapacity else { return nil }
+        let id = UUID().uuidString
+        items[id] = Item(imagePath: image.imagePath, kind: image.kind, budget: image.budget, bytes: image.bytes)
+        queue.append(id)
+        queuedBytes += image.bytes
         if !started {
             started = true
             Thread.detachNewThread { [self] in run() }
         }
         condition.signal()
-        return true
+        return id
     }
 
-    /// Finished results, removed from the pipeline. The indexing thread applies these in batches.
+    /// Binds speculative work to the exact persistent queue row extraction committed. Stale bindings are harmless:
+    /// applying them later still goes through the same segment+token generation check as the ordinary second phase.
+    public func bind(_ id: String, job: VectorJob) {
+        condition.lock()
+        if var item = items[id] {
+            item.binding = job
+            if let inference = item.inference {
+                results.append(Result(job: job, key: inference.key, vector: inference.vector,
+                                      error: inference.error, seconds: inference.seconds))
+                items.removeValue(forKey: id)
+            } else {
+                items[id] = item
+            }
+        }
+        condition.unlock()
+    }
+
+    /// Finished bound results, removed from the pipeline. The indexing thread applies these in batches.
     public func takeResults() -> [Result] {
         condition.lock()
         let taken = results
@@ -52,10 +99,10 @@ public final class VectorImagePipeline: @unchecked Sendable {
         return taken
     }
 
-    /// Waits for accepted inference work to finish. Completed results stay buffered for `takeResults`.
+    /// Waits for accepted inference work to finish. Completed bound results stay buffered for `takeResults`.
     public func drain() {
         condition.lock()
-        while working || !jobs.isEmpty { condition.wait() }
+        while working || !queue.isEmpty { condition.wait() }
         condition.unlock()
     }
 
@@ -64,9 +111,13 @@ public final class VectorImagePipeline: @unchecked Sendable {
     public func stop() {
         condition.lock()
         stopping = true
-        for image in jobs { try? FileManager.default.removeItem(atPath: image.imagePath) }
-        jobs = []
+        for id in queue {
+            if let item = items[id] { try? FileManager.default.removeItem(atPath: item.imagePath) }
+        }
+        queue = []
+        items = [:]
         results = []
+        queuedBytes = 0
         if !started { exited = true }
         condition.signal()
         while !exited { condition.wait() }
@@ -77,65 +128,76 @@ public final class VectorImagePipeline: @unchecked Sendable {
         var embedder: (any Embedder)?
         while true {
             condition.lock()
-            while jobs.isEmpty && !stopping { condition.wait() }
-            if jobs.isEmpty && stopping {
+            while queue.isEmpty && !stopping { condition.wait() }
+            if queue.isEmpty && stopping {
                 exited = true
                 condition.broadcast()
                 condition.unlock()
                 return
             }
-            let image = jobs.removeFirst()
+            let id = queue.removeFirst()
+            guard let item = items[id] else {
+                condition.unlock()
+                continue
+            }
+            queuedBytes -= item.bytes
             working = true
             condition.unlock()
 
-            process(image, embedder: &embedder)
+            let inference = process(item, embedder: &embedder)
 
             condition.lock()
             working = false
+            if var current = items[id] {
+                if let inference {
+                    if let binding = current.binding {
+                        results.append(Result(job: binding, key: inference.key, vector: inference.vector,
+                                              error: inference.error, seconds: inference.seconds))
+                        items.removeValue(forKey: id)
+                    } else {
+                        current.inference = inference
+                        items[id] = current
+                    }
+                } else {
+                    // Startup/protocol failures are retried through the persistent queue in the ordinary second phase.
+                    items.removeValue(forKey: id)
+                }
+            }
             condition.broadcast()
             condition.unlock()
         }
     }
 
-    private func process(_ image: Indexer.PreparedVectorImage, embedder: inout (any Embedder)?) {
-        defer { try? FileManager.default.removeItem(atPath: image.imagePath) }
-        let job = VectorJob(segment: image.segment, file: image.file, modality: .image, prompt: "", token: image.token,
-                            kind: image.kind, fileKind: image.fileKind, input: .image, path: image.path, loc: image.loc)
+    private func process(_ item: Item, embedder: inout (any Embedder)?) -> Inference? {
+        defer { try? FileManager.default.removeItem(atPath: item.imagePath) }
         do {
-            guard FileManager.default.fileExists(atPath: image.imagePath) else { return }
+            guard FileManager.default.fileExists(atPath: item.imagePath) else { return nil }
             // Model startup is not per-vector work. Once the shared model is running, hash plus inference measure the
             // same input contract as the ordinary second phase.
             if embedder == nil { embedder = try makeEmbedder() }
             let started = Date()
             let key = try IndexProfiler.measure("overlap.input_hash") {
-                try Vectors.inputHash(kind: image.kind.rawValue,
-                                      detail: "\(Modality.image.rawValue)|\(image.budget)",
-                                      data: Data(contentsOf: URL(fileURLWithPath: image.imagePath)))
+                try Vectors.inputHash(kind: item.kind.rawValue,
+                                      detail: "\(Modality.image.rawValue)|\(item.budget)",
+                                      data: Data(contentsOf: URL(fileURLWithPath: item.imagePath)))
             }
             let embedding = try IndexProfiler.measure(
-                image.kind == .pageImage ? "overlap.page.inference" : "overlap.image.inference"
+                item.kind == .pageImage ? "overlap.page.inference" : "overlap.image.inference"
             ) {
-                try embedder!.embedImages([image.imagePath], budget: image.budget)
+                try embedder!.embedImages([item.imagePath], budget: item.budget)
             }
-            guard let first = embedding.first else { return }
+            guard let first = embedding.first else { return nil }
             let seconds = Date().timeIntervalSince(started)
             if let vector = first.vector {
-                record(Result(job: job, key: key, vector: vector, error: nil, seconds: seconds))
-            } else {
-                // A per-input model error is deterministic for these exact bytes. The indexing thread marks it failed
-                // rather than letting the persistent queue retry it forever.
-                record(Result(job: job, key: key, vector: nil,
-                              error: first.error ?? "embedded no vector", seconds: seconds))
+                return Inference(key: key, vector: vector, error: nil, seconds: seconds)
             }
+            // A per-input model error is deterministic for these exact bytes. The indexing thread marks it failed
+            // rather than letting the persistent queue retry it forever.
+            return Inference(key: key, vector: nil, error: first.error ?? "embedded no vector", seconds: seconds)
         } catch {
             // Startup and protocol failures are not evidence that the file is bad. This job is dropped here, remains in
             // the persistent queue, and the ordinary second phase either retries it or surfaces the model failure.
+            return nil
         }
-    }
-
-    private func record(_ result: Result) {
-        condition.lock()
-        results.append(result)
-        condition.unlock()
     }
 }

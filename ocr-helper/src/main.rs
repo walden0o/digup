@@ -270,14 +270,31 @@ fn item(path: &str, result: Result<String, String>) -> BatchItem {
 
 fn serve(plan: OcrPlan, workers: usize) -> Result<(), Box<dyn Error>> {
     let pool = Arc::new(RequestPool::new(plan));
-    let stdin = std::io::stdin();
-    let mut input = stdin.lock();
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        let mut input = stdin.lock();
+        loop {
+            let mut line = String::new();
+            let read = input.read_line(&mut line);
+            let done = matches!(read, Ok(0) | Err(_));
+            if send.send((read, line)).is_err() || done {
+                break;
+            }
+        }
+    });
     let stdout = std::io::stdout();
     let mut output = stdout.lock();
-    let mut line = String::new();
     loop {
-        line.clear();
-        if input.read_line(&mut line)? == 0 {
+        // A resident process costs roughly 65 MB while a cold start is only about a tenth of a second,
+        // so don't keep the models mapped through long indexing idle gaps.
+        let (read, line) = match receive.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(input) => input,
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
+                return Ok(());
+            }
+        };
+        if read? == 0 {
             return Ok(()); // the indexing helper exits when its parent closes stdin
         }
         if line.trim().is_empty() {

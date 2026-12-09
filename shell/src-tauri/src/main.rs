@@ -485,6 +485,7 @@ async fn media_command(shell: &Shell, action: &str, path: Option<String>) -> Res
     let helper = shell.options.helper.clone();
     let index = shell.index_arguments();
     let env = shell.helper_env();
+    let media_roots = shell.settings.lock().unwrap().folders.clone();
     let action = action.to_string();
     tauri::async_runtime::spawn_blocking(move || {
         let mut command = std::process::Command::new(&helper);
@@ -495,7 +496,11 @@ async fn media_command(shell: &Shell, action: &str, path: Option<String>) -> Res
         if action == "status" || action == "impact" {
             command.arg("--json");
         }
-        command.args(&index).envs(env);
+        command.args(&index);
+        for root in &media_roots {
+            command.arg("--media-root").arg(root);
+        }
+        command.envs(env);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -516,6 +521,9 @@ async fn media_command(shell: &Shell, action: &str, path: Option<String>) -> Res
         // A write answers in prose; ask for the status afterwards so the UI gets rules, counts and hotspots together.
         let mut status = std::process::Command::new(&helper);
         status.arg("media").arg("status").arg("--json").args(&index);
+        for root in &media_roots {
+            status.arg("--media-root").arg(root);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

@@ -161,13 +161,14 @@ final class SettingsState {
         codeSummaries = await app.engine.rootSummaries(code: true)
         summaries = await app.engine.rootSummaries()
         let directory = app.engine.indexDirectory
+        let mediaRoots = app.engine.folders.roots.map(\.path)
         if mediaStatus == nil || Date().timeIntervalSince(lastMediaRefresh) > 15 {
             lastMediaRefresh = Date()
             mediaStatus = await Task.detached { () -> MediaVectorStatusSnapshot? in
                 do {
                     let store = try IndexStore(directory: directory)
                     return try MediaVectorStatusSnapshot(rules: store.mediaVectorPolicies(includeDisabled: false),
-                                                         hotspots: store.mediaVectorWorkHotspots(),
+                                                         hotspots: store.mediaVectorWorkHotspots(roots: mediaRoots),
                                                          counts: store.mediaVectorQueueCounts())
                 } catch {
                     return nil

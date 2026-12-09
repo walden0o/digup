@@ -838,6 +838,31 @@ import Testing
     }
 
 
+    @Test func mediaHotspotsRollUpToBoundedRootRelativePrefixes() throws {
+        let root = files.appendingPathComponent("media-hotspot-root")
+        let first = root.appendingPathComponent("project/output/run1/img")
+        let second = root.appendingPathComponent("project/output/run2/img")
+        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+        let fixture = ImageTests.pictures.appendingPathComponent("blank-300.png")
+        try FileManager.default.copyItem(at: fixture, to: first.appendingPathComponent("one.png"))
+        try FileManager.default.copyItem(at: fixture, to: second.appendingPathComponent("two.png"))
+        let store = try store("media-hotspots-index")
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { FakeEmbedder() })
+        indexer.defersVectors = true
+
+        #expect(try indexer.sync([root]).added == 2)
+        #expect(try indexer.run() == ["done": 2])
+        #expect(try store.vectorQueueCount() == 2)
+        let unrooted = try store.mediaVectorWorkHotspots()
+        #expect(unrooted.count == 2)
+        let spots = try store.mediaVectorWorkHotspots(roots: [root.path])
+        #expect(spots.count == 1)
+        #expect(spots.first?.path == root.appendingPathComponent("project/output").path)
+        #expect(spots.first?.activeImages == 2)
+        #expect(IndexStore.mediaHotspotFolder(for: "/tmp/example/output/run", rootSpellings: ["/"]) == "/tmp/example")
+    }
+
     @Test func movingAPendingImageIntoAPausedFolderPausesItsVectorJob() throws {
         let root = files.appendingPathComponent("media-policy-move-job")
         let active = root.appendingPathComponent("active")

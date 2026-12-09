@@ -446,6 +446,7 @@ final class IndexService: @unchecked Sendable {
             fields[prefix + "pending"] = pending
             fields[prefix + "vectors"] = counts.vectors
             fields[prefix + "vector_queue"] = (try? part.store.vectorQueueCount()) ?? 0
+            fields[prefix + "media_vectors_paused"] = (try? part.store.mediaVectorQueueCounts().paused) ?? 0
             if !part.code { fields["unfinished"] = counts.unfinished }   // long files with pages or chunks left to read
         }
         emit(fields)

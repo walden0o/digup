@@ -18,6 +18,9 @@ let usage = """
                                               "code: <words>" searches the code index
       digup similar <path> [-n 10] [--json]     files like this one, by meaning alone
       digup status                            what's in the index
+      digup media pause <folder>              pause new image/audio/video meaning vectors under a folder
+      digup media resume <folder>             resume those vectors and requeue their paused media-vector work
+      digup media status [--json]             media-vector folder rules and active/paused queue counts
       digup bench [folder] [--vectors N] [--repeats N] [--skip-model] [--json]
                                               reproducible performance baseline: optional crawl, OCR, model, DB writes,
                                               vector load, hybrid/similar search and synthetic vector retrieval
@@ -459,6 +462,88 @@ func similar(_ args: Arguments) throws {
     }
 }
 
+
+/// Manual folder rules for multimedia semantic vectors. Keyword indexing, document/text vectors and OCR text are
+/// deliberately unaffected; only image/audio/video meaning inputs are paused.
+func media(_ args: Arguments) throws {
+    guard let action = args.positional.first else {
+        throw CLIError("media what? use: digup media pause <folder>, resume <folder>, or status")
+    }
+    let store = try args.store()
+    if action == "status" {
+        let rules = try store.mediaVectorPolicies()
+        let counts = try store.mediaVectorQueueCounts()
+        let hotspots = try store.mediaVectorWorkHotspots()
+        let revision = try store.mediaVectorPolicyRevision()
+        if args.flags.contains("--json") {
+            let rows: [[String: Any]] = rules.map { rule in
+                ["path": rule.path,
+                 "modalities": MediaVectorKind.allCases.filter(rule.modalities.contains).map(\.rawValue),
+                 "enabled": rule.enabled,
+                 "updated_at": rule.updatedAt]
+            }
+            let hotspotRows: [[String: Any]] = hotspots.map { spot in
+                ["path": spot.path, "active": spot.active, "paused": spot.paused,
+                 "active_images": spot.activeImages, "paused_images": spot.pausedImages,
+                 "active_media": spot.activeMedia, "paused_media": spot.pausedMedia]
+            }
+            let object: [String: Any] = [
+                "revision": revision,
+                "rules": rows,
+                "hotspots": hotspotRows,
+                "queue": ["active": counts.active, "paused": counts.paused,
+                          "active_images": counts.activeImages, "paused_images": counts.pausedImages,
+                          "active_media": counts.activeMedia, "paused_media": counts.pausedMedia,
+                          "active_audio": counts.activeAudio, "paused_audio": counts.pausedAudio,
+                          "active_video": counts.activeVideo, "paused_video": counts.pausedVideo]
+            ]
+            let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+            print(String(data: data, encoding: .utf8) ?? "{}")
+            return
+        }
+        print("media vector policy revision: \(revision)")
+        if rules.isEmpty {
+            print("rules: none")
+        } else {
+            print("rules:")
+            for rule in rules {
+                let kinds = MediaVectorKind.allCases.filter(rule.modalities.contains).map(\.rawValue).joined(separator: ",")
+                print("  \(rule.enabled ? "paused" : "resumed")  \(kinds)  \(tilde(rule.path))")
+            }
+        }
+        print("media vector work: \(number(counts.active)) active · \(number(counts.paused)) paused"
+              + " (paused: \(number(counts.pausedImages)) images, \(number(counts.pausedAudio)) audio, "
+              + "\(number(counts.pausedVideo)) video)")
+        if !hotspots.isEmpty {
+            print("top media vector work folders:")
+            for spot in hotspots.prefix(5) {
+                print("  \(lpad(number(spot.total), 6))  \(number(spot.active)) active · \(number(spot.paused)) paused  \(tilde(spot.path))")
+            }
+        }
+        return
+    }
+    guard action == "pause" || action == "resume" else {
+        throw CLIError("unknown media action \(action); use pause, resume or status")
+    }
+    let text = args.positional.dropFirst().joined(separator: " ")
+    guard !text.isEmpty else { throw CLIError("media \(action) which folder?") }
+    let url = Arguments.folderURL(text)
+    let path = IndexStore.canonicalMediaVectorPolicyPath(url.path)
+    // An unplugged drive can still be paused/resumed when the index already knows files beneath it.
+    let alreadyIndexed = try store.hasFiles(under: path)
+    guard Arguments.isFolder(url) || alreadyIndexed else {
+        throw CLIError("not a folder or indexed folder: \(text)")
+    }
+    let enabled = action == "pause"
+    let revision = try store.setMediaVectorPolicy(path: path, modalities: Set(MediaVectorKind.allCases), enabled: enabled)
+    print("\(enabled ? "paused" : "resumed") new image/audio/video meaning vectors under \(tilde(path)) (revision \(revision))")
+    if enabled {
+        print("existing vectors remain searchable; file names, document text and OCR text still index normally")
+    } else {
+        print("previously paused media-vector work under this folder is active again")
+    }
+}
+
 func status(_ args: Arguments) throws {
     let store = try args.store()
     let counts = try store.counts()
@@ -475,6 +560,12 @@ func status(_ args: Arguments) throws {
     if let fingerprint = try store.meta("fingerprint") { print("built with: \(fingerprint)") }
     print("this digup: llama.cpp \(LlamaEmbedder.buildTag), vectors \(LlamaEmbedder.vectorVersion)")
     print("size: \(ByteCountFormatter.string(fromByteCount: IndexStore.size(of: store.file), countStyle: .file))")
+    let mediaCounts = try store.mediaVectorQueueCounts()
+    let mediaRules = try store.mediaVectorPolicies(includeDisabled: false)
+    if !mediaRules.isEmpty || mediaCounts.paused > 0 {
+        print("media vector rules: \(mediaRules.count) paused folder" + (mediaRules.count == 1 ? "" : "s"))
+        print("media vector work: \(number(mediaCounts.active)) active · \(number(mediaCounts.paused)) paused")
+    }
 }
 
 /// The app's indexing helper: sync + index on request, JSON events out (IndexService.swift).
@@ -1027,6 +1118,7 @@ do {
     case "search": try search(args)
     case "similar": try similar(args)
     case "status": try status(args)
+    case "media": try media(args)
     case "bench": try bench(args)
     case "speed": try speed(args)
     case "eval": try evaluate(args)

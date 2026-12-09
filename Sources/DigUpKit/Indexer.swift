@@ -73,6 +73,9 @@ public final class Indexer {
     /// is kept.
     public var costsFolder: URL?
     private var measured = MeasuredCosts()
+    /// Immutable rules for pausing new media semantic vectors. It is refreshed on the indexing thread before each
+    /// sync/run/commit; preparation workers receive the snapshot by value and never query SQLite themselves.
+    private var mediaVectorPolicy = MediaVectorPolicySnapshot()
 
     public init(store: IndexStore, options: IndexOptions, makeEmbedder: @escaping () throws -> any Embedder) throws {
         self.store = store
@@ -84,6 +87,7 @@ public final class Indexer {
             .appendingPathComponent("DigUp-\(ProcessInfo.processInfo.processIdentifier)")
             .appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        mediaVectorPolicy = (try? store.mediaVectorPolicySnapshot()) ?? MediaVectorPolicySnapshot()
     }
 
     deinit {
@@ -110,6 +114,7 @@ public final class Indexer {
     /// Crawls `roots` and reconciles the index: new files are queued, changed ones re-queued, moved ones re-pathed
     /// (no re-embedding), and files that are gone or newly excluded are removed.
     public func sync(_ roots: [URL], progress: ((CrawlProgress) -> Void)? = nil) throws -> SyncSummary {
+        mediaVectorPolicy = try store.mediaVectorPolicySnapshot()
         try store.clearMissingVectorJobs()
         let crawl = Crawler.crawl(roots, options: options, progress: progress)
         // Candidates carry the walk's real paths. Existing rows have to be read under the same spelling, or a root
@@ -159,6 +164,7 @@ public final class Indexer {
                 try store.delete(row.id)
                 summary.removed += 1
             }
+            if !movedFrom.isEmpty { try store.reconcileMediaVectorPolicy() }
         }
         return summary
     }
@@ -173,6 +179,7 @@ public final class Indexer {
     @discardableResult
     public func run(limit: Int? = nil, only ids: Set<Int64>? = nil, shouldStop: () -> Bool = { false },
                     onEvent: (Event) -> Void = { _ in }) throws -> [String: Int] {
+        mediaVectorPolicy = try store.mediaVectorPolicySnapshot()
         let queue = try store.pending(limit: limit, only: ids)
         var states: [String: Int] = [:]
         var done = 0
@@ -208,6 +215,7 @@ public final class Indexer {
     @discardableResult
     public func finishLongFiles(shouldStop: () -> Bool = { false }, onStep: (Step) -> Void = { _ in }) throws
         -> [String: Int] {
+        mediaVectorPolicy = try store.mediaVectorPolicySnapshot()
         var jobs: [Job] = []
         for file in try store.unfinished() {
             let info = try store.info(of: file.id)
@@ -472,6 +480,9 @@ public final class Indexer {
         var seconds = 0.0
         try store.db.transaction {
             for result in results {
+                if try store.vectorJobIsPolicySkipped(segment: result.job.segment, token: result.job.token) {
+                    continue   // paused while speculative inference was in flight; its persistent row stays recoverable
+                }
                 if let vector = result.vector {
                     try store.applyVector(segment: result.job.segment, token: result.job.token, vector: vector,
                                           modality: .image, promptHash: result.key)
@@ -1041,8 +1052,10 @@ public final class Indexer {
         let (options, folder) = (options, scratch.appendingPathComponent("batch-\(jobsPrepared)"))
         let deferred = defersVectors
         let speculator = deferred ? vectorImageSpeculator : nil
+        let mediaPolicy = mediaVectorPolicy
         let pending = PendingBatch {
-            Self.prepare(job, options: options, defersVectors: deferred, into: folder, vectorSpeculator: speculator)
+            Self.prepare(job, options: options, defersVectors: deferred, into: folder,
+                         vectorSpeculator: speculator, mediaPolicy: mediaPolicy)
         }
         preparing.async { pending.perform() }
         return pending
@@ -1050,7 +1063,8 @@ public final class Indexer {
 
 
     static func prepare(_ job: Job, options: IndexOptions, defersVectors: Bool, into folder: URL,
-                        vectorSpeculator: (@Sendable (SpeculativeVectorImage) -> String?)? = nil) -> Prepared {
+                        vectorSpeculator: (@Sendable (SpeculativeVectorImage) -> String?)? = nil,
+                        mediaPolicy: MediaVectorPolicySnapshot = MediaVectorPolicySnapshot()) -> Prepared {
         let batch = job.files
         var prepared = Prepared(batch: batch, step: job.step, immediateVectors: job.immediateVectors, folder: folder)
         let url = URL(fileURLWithPath: batch[0].path)
@@ -1073,7 +1087,7 @@ public final class Indexer {
                                                        minSide: options.minImageSide, to: folder,
                                                        png: screenshot)
                         }
-                        let overlap = speculateVectorImage(
+                        let overlap = mediaPolicy.pauses(.image, at: file.path) ? nil : speculateVectorImage(
                             preparedPath: image.path, kind: .image,
                             budget: screenshot ? options.screenshotBudget : options.photoBudget,
                             batchFolder: folder, speculator: vectorSpeculator
@@ -1104,14 +1118,16 @@ public final class Indexer {
             case .pdf:
                 // Long PDFs (books) get their first pages now and the rest after everything else.
                 var wanted = 0..<0
+                let pageImagesPaused = mediaPolicy.pauses(.image, at: batch[0].path)
                 let read = try IndexProfiler.measure("extract.pdf.total") {
                     try PDFExtractor.pages(of: url, range: { total in
                         wanted = (job.step ?? (total > options.bigPDFPages ? 0..<options.pdfStep : 0..<options.maxPages))
                             .clamped(to: 0..<min(total, options.maxPages))
                         return wanted
                     }, minText: options.minPageText, renderPixels: 1400, to: folder) { path in
-                        speculateVectorImage(preparedPath: path, kind: .pageImage, budget: options.pageBudget,
-                                             batchFolder: folder, speculator: vectorSpeculator)
+                        pageImagesPaused ? nil : speculateVectorImage(preparedPath: path, kind: .pageImage,
+                                                                      budget: options.pageBudget,
+                                                                      batchFolder: folder, speculator: vectorSpeculator)
                     }
                 }
                 prepared.payload = .pdf(pages: read.pages, read: wanted, total: read.total, title: read.title)
@@ -1123,7 +1139,7 @@ public final class Indexer {
                 prepared.payload = .doc(chunks: pieces[read].map(\.text), sections: pieces[read].map(\.section),
                                         read: read, total: pieces.count, characters: text.count)
             case .audio:
-                if defersVectors {
+                if defersVectors || mediaPolicy.pauses(.audio, at: batch[0].path) {
                     prepared.payload = .audioDeferred(tags: MusicTags.of(url), duration: MediaInfo.duration(of: url))
                 } else {
                     let (window, hop) = (options.audioWindow, options.audioHop)
@@ -1131,7 +1147,7 @@ public final class Indexer {
                     prepared.payload = .audio(pieces: pieces, duration: duration)
                 }
             case .video:
-                if defersVectors {
+                if defersVectors || mediaPolicy.pauses(.video, at: batch[0].path) {
                     prepared.payload = .videoDeferred(duration: MediaInfo.duration(of: url))
                 } else {
                     let (interval, window, hop) = (options.frameInterval, options.audioWindow, options.audioHop)
@@ -1181,6 +1197,9 @@ public final class Indexer {
         do {
             var preservedOCR: [Int64: String] = [:]
             try store.db.transaction {
+            // Read the rules inside the write transaction. A concurrent media pause/resume is serialized against
+            // this commit, so queue-vs-missing decisions can't be made from a stale snapshot.
+            mediaVectorPolicy = try store.mediaVectorPolicySnapshot()
             // A file requeued for reindexing (`requeueWhenRead`) has kept its old segments searchable until now:
             // they go in this transaction, so what the index has is never worse than before the reindex. Files
             // requeued as changed on disk have none yet; a long file's later steps (`step`) add to what's read.
@@ -1206,9 +1225,11 @@ public final class Indexer {
                 results[0] = try doc(batch[0], chunks: chunks, sections: sections, read: read, total: total,
                                      characters: characters, later: later, immediate: prepared.immediateVectors)
             case .audio(let pieces, let duration):
-                results[0] = try audio(batch[0], pieces: pieces, duration: duration)
+                results[0] = try audio(batch[0], pieces: pieces, duration: duration,
+                                       immediate: prepared.immediateVectors)
             case .video(let frames, let sound, let duration):
-                results[0] = try video(batch[0], frames: frames, sound: sound, duration: duration)
+                results[0] = try video(batch[0], frames: frames, sound: sound, duration: duration,
+                                       immediate: prepared.immediateVectors)
             case .audioDeferred(let tags, let duration):
                 results[0] = try deferredAudio(batch[0], tags: tags, duration: duration,
                                                immediate: prepared.immediateVectors)
@@ -1246,8 +1267,13 @@ public final class Indexer {
     private func images(_ batch: [FileRecord], screenshot: Bool, ready: [ReadyImage],
                         preservedOCR: [Int64: String], immediate: Bool, results: inout [(String, String?)]) throws {
         guard !ready.isEmpty else { return }
-        let vectors = defersVectors ? [] : try fullWorker().embedImages(ready.map(\.image.path),
-                                             budget: screenshot ? options.screenshotBudget : options.photoBudget)
+        let activeVectorPositions = ready.indices.filter {
+            !mediaVectorPolicy.pauses(.image, at: batch[ready[$0].slot].path)
+        }
+        let embeddedImages: [Embedding] = defersVectors || activeVectorPositions.isEmpty ? [] : try fullWorker().embedImages(
+            activeVectorPositions.map { ready[$0].image.path },
+            budget: screenshot ? options.screenshotBudget : options.photoBudget)
+        let vectors = Dictionary(uniqueKeysWithValues: zip(activeVectorPositions, embeddedImages))
         // OCR of a few words is noise; at a sentence or more it becomes useful semantic evidence of what was on
         // screen. It is embedded as text but stored in the separate OCR modality, so its scores are calibrated away
         // from ordinary documents instead of inheriting their scale. When an unchanged screenshot is read again and
@@ -1269,7 +1295,12 @@ public final class Indexer {
         try store.db.transaction {
             for (position, item) in ready.enumerated() {
                 let file = batch[item.slot]
-                if defersVectors {
+                let mediaPaused = mediaVectorPolicy.pauses(.image, at: file.path)
+                if mediaPaused {
+                    let segment = try store.addSegment(file: file.id, kind: .image, modality: .image)
+                    try store.markMediaVectorMissing(segment: segment, file: file.id, modality: .image,
+                                                     input: .image, immediate: immediate)
+                } else if defersVectors {
                     let segment = try store.addSegment(file: file.id, kind: .image, modality: .image)
                     let token = try store.queueVector(segment: segment, file: file.id, modality: .image, prompt: "",
                                                       immediate: immediate, input: .image)
@@ -1280,9 +1311,12 @@ public final class Indexer {
                                                               path: file.path, loc: 0))
                     }
                 } else {
-                    guard let vector = vectors[position].vector else {
-                        try store.finish(file.id, state: "failed", detail: vectors[position].error)
-                        results[item.slot] = ("failed", vectors[position].error)
+                    guard let embedding = vectors[position] else {
+                        throw WorkerError.failed("missing an embedded image vector")
+                    }
+                    guard let vector = embedding.vector else {
+                        try store.finish(file.id, state: "failed", detail: embedding.error)
+                        results[item.slot] = ("failed", embedding.error)
                         continue
                     }
                     try store.addSegment(file: file.id, kind: .image, modality: .image, vector: vector)
@@ -1322,11 +1356,13 @@ public final class Indexer {
         // A page that's mostly digits (a table, a data listing) gets keyword search only.
         let wordPages = textPages.filter { SearchText.hasProse($0.text) }
         let imagePages = pages.filter { $0.imagePath != nil }
+        let pageImagesPaused = mediaVectorPolicy.pauses(.image, at: file.path)
+        let vectorImagePages = pageImagesPaused ? [] : imagePages
         let garbledPages = pages.filter { $0.garbled != nil }   // rendered too: among `imagePages`
         var textVectors: [Int: [Float]] = [:]   // by page number
         var imageVectors: [Embedding] = []
         var garbledVectors: [[Float]] = []
-        if !defersVectors && (!wordPages.isEmpty || !garbledPages.isEmpty || !imagePages.isEmpty) {
+        if !defersVectors && (!wordPages.isEmpty || !garbledPages.isEmpty || !vectorImagePages.isEmpty) {
             let worker = try fullWorker()
             let vectors = try worker.embedTexts(wordPages.map {
                 Prompts.document(title: title, text: String($0.text.prefix(4000)))
@@ -1335,7 +1371,7 @@ public final class Indexer {
             garbledVectors = try worker.embedTexts(garbledPages.map {
                 Prompts.document(title: title, text: String($0.garbled!.prefix(4000)))
             })
-            imageVectors = try worker.embedImages(imagePages.compactMap(\.imagePath), budget: options.pageBudget)
+            imageVectors = try worker.embedImages(vectorImagePages.compactMap(\.imagePath), budget: options.pageBudget)
         }
         let wordPageNumbers = Set(wordPages.map(\.number))
         try store.db.transaction {
@@ -1373,12 +1409,17 @@ public final class Indexer {
                                           prompt: Prompts.document(title: title, text: String(page.text.prefix(4000))), immediate: immediate)
                 }
             }
-            if defersVectors {
+            if defersVectors || pageImagesPaused {
                 for page in imagePages {
                     let segment = try store.addSegment(file: file.id, kind: .pageImage, modality: .image,
                                                        loc: Double(page.number),
                                                        excerpt: page.text.isEmpty ? nil : excerpt(page.text),
                                                        text: page.text)
+                    if pageImagesPaused {
+                        try store.markMediaVectorMissing(segment: segment, file: file.id, modality: .image,
+                                                         input: .image, immediate: immediate)
+                        continue
+                    }
                     let token = try store.queueVector(segment: segment, file: file.id, modality: .image, prompt: "",
                                                       immediate: immediate, input: .image)
                     if let overlap = page.overlap {
@@ -1493,8 +1534,13 @@ public final class Indexer {
             try store.addSegment(file: file.id, kind: .chunk, modality: .none, text: tags)
         }
         let placeholder = try store.addSegment(file: file.id, kind: .audio, modality: .none)
-        try store.queueVector(segment: placeholder, file: file.id, modality: .none, prompt: "",
-                              immediate: immediate, input: .media)
+        if mediaVectorPolicy.pauses(.audio, at: file.path) {
+            try store.markMediaVectorMissing(segment: placeholder, file: file.id, modality: .none,
+                                             input: .media, immediate: immediate)
+        } else {
+            try store.queueVector(segment: placeholder, file: file.id, modality: .none, prompt: "",
+                                  immediate: immediate, input: .media)
+        }
         var info: [String: String] = [:]
         if let duration { info["duration"] = String(format: "%.1f", duration) }
         try store.finish(file.id, state: "done", info: info)
@@ -1505,15 +1551,20 @@ public final class Indexer {
     /// stands for the whole decode rather than guesses at rows that may never exist.
     private func deferredVideo(_ file: FileRecord, duration: Double?, immediate: Bool) throws -> (String, String?) {
         let placeholder = try store.addSegment(file: file.id, kind: .frame, modality: .none)
-        try store.queueVector(segment: placeholder, file: file.id, modality: .none, prompt: "",
-                              immediate: immediate, input: .media)
+        if mediaVectorPolicy.pauses(.video, at: file.path) {
+            try store.markMediaVectorMissing(segment: placeholder, file: file.id, modality: .none,
+                                             input: .media, immediate: immediate)
+        } else {
+            try store.queueVector(segment: placeholder, file: file.id, modality: .none, prompt: "",
+                                  immediate: immediate, input: .media)
+        }
         var info: [String: String] = [:]
         if let duration { info["duration"] = String(format: "%.1f", duration) }
         try store.finish(file.id, state: "done", info: info)
         return ("done", "meaning search queued")
     }
 
-    private func audio(_ file: FileRecord, pieces: [MediaPiece], duration: Double) throws -> (String, String?) {
+    private func audio(_ file: FileRecord, pieces: [MediaPiece], duration: Double, immediate: Bool) throws -> (String, String?) {
         // A music file's tags are words to find it by ("who sings this", a genre): keyword search only, the sound
         // itself is what meaning knows. They're written even when there's nothing to embed — a silent or
         // two-second song is still found by its artist.
@@ -1526,6 +1577,18 @@ public final class Indexer {
                 try store.finish(file.id, state: "skipped", detail: "silent or shorter than 2 s")
             }
             return ("skipped", "silent or too short")
+        }
+        if mediaVectorPolicy.pauses(.audio, at: file.path) {
+            try store.db.transaction {
+                if let tags {
+                    try store.addSegment(file: file.id, kind: .chunk, modality: .none, text: tags)
+                }
+                let placeholder = try store.addSegment(file: file.id, kind: .audio, modality: .none)
+                try store.markMediaVectorMissing(segment: placeholder, file: file.id, modality: .none,
+                                                 input: .media, immediate: immediate)
+                try store.finish(file.id, state: "done", info: ["duration": String(format: "%.1f", duration)])
+            }
+            return ("done", "media meaning vector paused")
         }
         let vectors = try fullWorker().embedAudio(pieces.map(\.path))
         try store.db.transaction {
@@ -1541,11 +1604,21 @@ public final class Indexer {
         return ("done", "\(pieces.count) windows, \(Int(duration)) s")
     }
 
-    private func video(_ file: FileRecord, frames: [MediaPiece], sound: [MediaPiece], duration: Double) throws
+    private func video(_ file: FileRecord, frames: [MediaPiece], sound: [MediaPiece], duration: Double,
+                       immediate: Bool) throws
         -> (String, String?) {
         guard !frames.isEmpty || !sound.isEmpty else {
             try store.finish(file.id, state: "skipped", detail: "no frames or sound")
             return ("skipped", "no frames or sound")
+        }
+        if mediaVectorPolicy.pauses(.video, at: file.path) {
+            try store.db.transaction {
+                let placeholder = try store.addSegment(file: file.id, kind: .frame, modality: .none)
+                try store.markMediaVectorMissing(segment: placeholder, file: file.id, modality: .none,
+                                                 input: .media, immediate: immediate)
+                try store.finish(file.id, state: "done", info: ["duration": String(format: "%.1f", duration)])
+            }
+            return ("done", "media meaning vector paused")
         }
         let worker = try fullWorker()
         let frameVectors = try worker.embedImages(frames.map(\.path), budget: options.frameBudget)

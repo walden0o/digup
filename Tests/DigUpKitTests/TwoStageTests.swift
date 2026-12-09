@@ -33,6 +33,12 @@ import Testing
         return paths
     }
 
+    func tableCount(_ store: IndexStore, _ table: String) throws -> Int {
+        var count = 0
+        try store.db.query("SELECT COUNT(*) FROM \(table)") { count = Int($0.int(0)) }
+        return count
+    }
+
     @Test func deferredDocumentIsSearchableBeforeItsVector() throws {
         let document = try document(text: "The harbor ledger mentions the rare word quokkalight in its final notes.")
         let store = try store()
@@ -360,6 +366,31 @@ import Testing
         #expect(try store.meta("fingerprint") != nil)
         #expect(try indexer.finishQueuedVectors() == 0)
         #expect(embedder.imageCalls == 1)
+    }
+
+
+    @Test func aPausedImageIsNotOfferedToTheOverlapPipeline() throws {
+        let root = files.appendingPathComponent("media-policy-overlap")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: ImageTests.pictures.appendingPathComponent("blank-300.png"),
+                                         to: root.appendingPathComponent("blank.png"))
+        let store = try store("media-policy-overlap-index")
+        try store.setMediaVectorPolicy(path: root.path, modalities: Set(MediaVectorKind.allCases), enabled: true)
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+        let pipeline = VectorImagePipeline(makeEmbedder: { embedder })
+        indexer.vectorImageSpeculator = { pipeline.offer($0) }
+        indexer.vectorImageBinder = { pipeline.bind($0, job: $1) }
+
+        #expect(try indexer.sync([root]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        pipeline.drain()
+        #expect(pipeline.takeResults().isEmpty)
+        pipeline.stop()
+        #expect(embedder.imageCalls == 0)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.mediaVectorQueueCounts().pausedImages == 1)
     }
 
     @Test func aRejectedOverlapArtifactFallsBackToTheSecondPhase() throws {
@@ -704,6 +735,240 @@ import Testing
         #expect(embedder.embeddedTexts == [prompt])
     }
 
+
+    @Test func pausedImageVectorsStayRecoverable() throws {
+        let root = files.appendingPathComponent("media-policy-images")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: ImageTests.pictures.appendingPathComponent("ocr-sample.png"),
+                                         to: root.appendingPathComponent("paused-copy.png"))
+        let store = try store("media-policy-image-index")
+        try store.setMediaVectorPolicy(path: root.path, modalities: Set(MediaVectorKind.allCases), enabled: true)
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+
+        #expect(try indexer.sync([root]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.mediaVectorQueueCounts().pausedImages == 1)
+        #expect(try tableCount(store, "vector_queue") == 0)   // newly indexed paused media is missing work, not a queued job
+        #expect(try tableCount(store, "media_vector_missing") == 1)
+        #expect(try indexer.finishQueuedVectors() == 0)
+        #expect(embedder.imageCalls == 0)
+        #expect(try store.counts().vectors == 0)
+
+        try store.setMediaVectorPolicy(path: root.path, modalities: Set(MediaVectorKind.allCases), enabled: false)
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(embedder.imageCalls == 1)
+        #expect(try store.counts().vectors == 1)
+    }
+
+
+    @Test func aPausedImageIndexesWithoutTheVectorModel() throws {
+        let root = files.appendingPathComponent("media-policy-inline")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: ImageTests.pictures.appendingPathComponent("blank-300.png"),
+                                         to: root.appendingPathComponent("blank.png"))
+        let store = try store("media-policy-inline-index")
+        try store.setMediaVectorPolicy(path: root.path, modalities: Set(MediaVectorKind.allCases), enabled: true)
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+
+        #expect(try indexer.sync([root]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(embedder.imageCalls == 0)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.mediaVectorQueueCounts().pausedImages == 1)
+        #expect(try tableCount(store, "vector_queue") == 0)
+        #expect(try tableCount(store, "media_vector_missing") == 1)
+        #expect(try store.counts().vectors == 0)
+    }
+
+
+    @Test func aMixedImageBatchEmbedsOnlyUnpausedFiles() throws {
+        let root = files.appendingPathComponent("media-policy-mixed")
+        let paused = root.appendingPathComponent("paused")
+        let active = root.appendingPathComponent("active")
+        try FileManager.default.createDirectory(at: paused, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: active, withIntermediateDirectories: true)
+        let fixture = ImageTests.pictures.appendingPathComponent("blank-300.png")
+        try FileManager.default.copyItem(at: fixture, to: paused.appendingPathComponent("paused.png"))
+        try FileManager.default.copyItem(at: fixture, to: active.appendingPathComponent("active.png"))
+        let store = try store("media-policy-mixed-index")
+        try store.setMediaVectorPolicy(path: paused.path, modalities: Set(MediaVectorKind.allCases), enabled: true)
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+
+        #expect(try indexer.sync([root]).added == 2)
+        #expect(try indexer.run() == ["done": 2])
+        #expect(embedder.imageCalls == 1)
+        #expect(embedder.embeddedImagePaths.count == 1)
+        #expect(try store.counts().vectors == 1)
+        #expect(try store.mediaVectorQueueCounts().pausedImages == 1)
+        #expect(try tableCount(store, "vector_queue") == 0)
+    }
+
+    @Test func pausedPDFPageImageVectorsStayRecoverable() throws {
+        let root = files.appendingPathComponent("media-policy-pdf")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let pdf = root.appendingPathComponent("scan-like.pdf")
+        try TextPDF.write([""], to: pdf)
+        let store = try store("media-policy-pdf-index")
+        try store.setMediaVectorPolicy(path: root.path, modalities: Set(MediaVectorKind.allCases), enabled: true)
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+
+        #expect(try indexer.sync([root]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.mediaVectorQueueCounts().pausedImages == 1)
+        #expect(try tableCount(store, "vector_queue") == 0)
+        #expect(try tableCount(store, "media_vector_missing") == 1)
+        #expect(try indexer.finishQueuedVectors() == 0)
+        #expect(embedder.imageCalls == 0)
+
+        try store.setMediaVectorPolicy(path: root.path, modalities: Set(MediaVectorKind.allCases), enabled: false)
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(try store.counts().vectors == 1)
+    }
+
+
+    @Test func movingAPendingImageIntoAPausedFolderPausesItsVectorJob() throws {
+        let root = files.appendingPathComponent("media-policy-move-job")
+        let active = root.appendingPathComponent("active")
+        let paused = root.appendingPathComponent("paused")
+        try FileManager.default.createDirectory(at: active, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: paused, withIntermediateDirectories: true)
+        let original = active.appendingPathComponent("moving.png")
+        try FileManager.default.copyItem(at: ImageTests.pictures.appendingPathComponent("blank-300.png"), to: original)
+        let store = try store("media-policy-move-job-index")
+        try store.setMediaVectorPolicy(path: paused.path, modalities: Set(MediaVectorKind.allCases), enabled: true)
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { FakeEmbedder() })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([root]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 1)
+
+        let moved = paused.appendingPathComponent("moving.png")
+        try FileManager.default.moveItem(at: original, to: moved)
+        #expect(try indexer.sync([root]).moved == 1)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.mediaVectorQueueCounts().pausedImages == 1)
+        #expect(try tableCount(store, "vector_queue") == 1)   // the pre-existing job is marked, not deleted
+
+        try FileManager.default.moveItem(at: moved, to: original)
+        #expect(try indexer.sync([root]).moved == 1)
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try store.mediaVectorQueueCounts().pausedImages == 0)
+    }
+
+    @Test func movingAMissingImageOutOfAPausedFolderRequeuesIt() throws {
+        let root = files.appendingPathComponent("media-policy-move-missing")
+        let active = root.appendingPathComponent("active")
+        let paused = root.appendingPathComponent("paused")
+        try FileManager.default.createDirectory(at: active, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: paused, withIntermediateDirectories: true)
+        let original = paused.appendingPathComponent("moving.png")
+        try FileManager.default.copyItem(at: ImageTests.pictures.appendingPathComponent("blank-300.png"), to: original)
+        let store = try store("media-policy-move-missing-index")
+        try store.setMediaVectorPolicy(path: paused.path, modalities: Set(MediaVectorKind.allCases), enabled: true)
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { FakeEmbedder() })
+        indexer.defersVectors = true
+        #expect(try indexer.sync([root]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try tableCount(store, "vector_queue") == 0)
+        #expect(try tableCount(store, "media_vector_missing") == 1)
+
+        let moved = active.appendingPathComponent("moving.png")
+        try FileManager.default.moveItem(at: original, to: moved)
+        #expect(try indexer.sync([root]).moved == 1)
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try tableCount(store, "media_vector_missing") == 0)
+    }
+
+    @Test func mediaPolicyDoesNotPauseDocumentTextVectors() throws {
+        let root = files.appendingPathComponent("media-policy-text")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let document = root.appendingPathComponent("notes.txt")
+        try "The harbor notes mention quokkapolicy in plain prose.".write(to: document, atomically: false, encoding: .utf8)
+        let store = try store("media-policy-text-index")
+        try store.setMediaVectorPolicy(path: root.path, modalities: Set(MediaVectorKind.allCases), enabled: true)
+        let embedder = FakeEmbedder()
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { embedder })
+        indexer.defersVectors = true
+
+        #expect(try indexer.sync([root]).added == 1)
+        #expect(try indexer.run() == ["done": 1])
+        #expect(try store.vectorQueueCount() == 1)
+        #expect(try indexer.finishQueuedVectors() == 1)
+        #expect(embedder.texts == 1)
+        #expect(try found(store, "quokkapolicy") == [FolderSelection.realPath(document.path)])
+    }
+
+    @Test func mediaPolicyModalitiesMarkAudioAndVideoQueueRows() throws {
+        let store = try store("media-policy-media-index")
+        let audio = try store.insert(Candidate(path: "/paused-media/song.mp3", kind: .audio,
+                                               size: 10, mtime: 1, inode: 1, device: 1))
+        let video = try store.insert(Candidate(path: "/paused-media/movie.mp4", kind: .video,
+                                               size: 10, mtime: 1, inode: 2, device: 1))
+        let audioSegment = try store.addSegment(file: audio, kind: .audio, modality: .none)
+        let videoSegment = try store.addSegment(file: video, kind: .frame, modality: .none)
+        try store.queueVector(segment: audioSegment, file: audio, modality: .none, prompt: "",
+                              immediate: false, input: .media)
+        try store.queueVector(segment: videoSegment, file: video, modality: .none, prompt: "",
+                              immediate: false, input: .media)
+        #expect(try store.vectorQueueCount() == 2)
+
+        try store.setMediaVectorPolicy(path: "/paused-media", modalities: Set(MediaVectorKind.allCases), enabled: true)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.mediaVectorQueueCounts().pausedMedia == 2)
+        #expect(try store.mediaVectorQueueCounts().pausedAudio == 1)
+        #expect(try store.mediaVectorQueueCounts().pausedVideo == 1)
+        #expect(try store.vectorJobs(limit: 10).isEmpty)
+
+        try store.setMediaVectorPolicy(path: "/paused-media", modalities: [.image], enabled: true)
+        #expect(try store.vectorQueueCount() == 2)
+        #expect(try store.mediaVectorQueueCounts().pausedMedia == 0)
+
+        try store.setMediaVectorPolicy(path: "/paused-media", modalities: Set(MediaVectorKind.allCases), enabled: true)
+        try store.setMediaVectorPolicy(path: "/paused-media", modalities: Set(MediaVectorKind.allCases), enabled: false)
+        #expect(try store.vectorQueueCount() == 2)
+    }
+
+    @Test func anInflightMediaVectorDoesNotWriteAfterItsPolicyIsPaused() throws {
+        let store = try store("media-policy-inflight-index")
+        let file = try store.insert(Candidate(path: "/paused-inflight/picture.png", kind: .image,
+                                              size: 10, mtime: 1, inode: 1, device: 1))
+        let segment = try store.addSegment(file: file, kind: .image, modality: .image)
+        let token = try store.queueVector(segment: segment, file: file, modality: .image, prompt: "",
+                                          immediate: false, input: .image)
+        let vector = FakeEmbedder.vector(for: "inflight image")
+
+        try store.setMediaVectorPolicy(path: "/paused-inflight", modalities: Set(MediaVectorKind.allCases), enabled: true)
+        try store.applyVector(segment: segment, token: token, vector: vector, modality: .image)
+        var hasVector = false
+        try store.db.query("SELECT vec IS NOT NULL FROM segments WHERE id = ?", [.int(segment)]) {
+            hasVector = $0.int(0) != 0
+        }
+        #expect(!hasVector)
+        var queued = 0
+        try store.db.query("SELECT COUNT(*) FROM vector_queue WHERE segment = ?", [.int(segment)]) {
+            queued = Int($0.int(0))
+        }
+        #expect(queued == 1)
+
+        try store.setMediaVectorPolicy(path: "/paused-inflight", modalities: Set(MediaVectorKind.allCases), enabled: false)
+        try store.applyVector(segment: segment, token: token, vector: vector, modality: .image)
+        try store.db.query("SELECT vec IS NOT NULL FROM segments WHERE id = ?", [.int(segment)]) {
+            hasVector = $0.int(0) != 0
+        }
+        #expect(hasVector)
+        #expect(try store.vectorQueueCount() == 0)
+    }
+
     @Test func schemaTwelveTextJobsKeepTheirMeaning() throws {
         let directory = folder.appendingPathComponent("migration-twelve-index")
         var store: IndexStore? = try IndexStore(directory: directory)
@@ -731,6 +996,42 @@ import Testing
         let job = try #require(migrated.vectorJobs(limit: 1).first)
         #expect(job.input == .text)
         #expect(job.prompt == "harbor notes")
+        var version: Int64 = 0
+        try migrated.db.query("PRAGMA user_version") { version = $0.int(0) }
+        #expect(version == IndexStore.schemaVersion)
+    }
+
+
+    @Test func schemaNineteenMediaJobsStayActiveAfterMigration() throws {
+        let directory = folder.appendingPathComponent("migration-nineteen-index")
+        var store: IndexStore? = try IndexStore(directory: directory)
+        let file = try store!.insert(Candidate(path: "/scan.png", kind: .image, size: 10, mtime: 1, inode: 1, device: 1))
+        let segment = try store!.addSegment(file: file, kind: .image, modality: .image)
+        try store!.db.execute("""
+            DROP TABLE vector_queue;
+            CREATE TABLE vector_queue(
+                segment INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+                file INTEGER NOT NULL,
+                modality TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                token TEXT NOT NULL,
+                input TEXT NOT NULL DEFAULT 'text',
+                priority INTEGER NOT NULL DEFAULT 0,
+                immediate INTEGER NOT NULL,
+                queued_at REAL NOT NULL
+            );
+            CREATE INDEX vector_queue_file ON vector_queue(file);
+            INSERT INTO vector_queue(segment, file, modality, prompt, token, input, priority, immediate, queued_at)
+            VALUES(\(segment), \(file), 'image', '', 'old-token', 'image', 1, 0, 1);
+            PRAGMA user_version = 19;
+            """)
+        store = nil
+
+        let migrated = try IndexStore(directory: directory)
+        let job = try #require(migrated.vectorJobs(limit: 1).first)
+        #expect(job.input == .image)
+        #expect(job.fileKind == .image)
+        #expect(try migrated.mediaVectorQueueCounts().activeImages == 1)
         var version: Int64 = 0
         try migrated.db.query("PRAGMA user_version") { version = $0.int(0) }
         #expect(version == IndexStore.schemaVersion)

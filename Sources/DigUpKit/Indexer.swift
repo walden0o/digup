@@ -142,6 +142,11 @@ public final class Indexer {
                         try store.requeue(row.id, as: file)
                         summary.changed += 1
                         summary.queued.append(row.id)
+                    } else if row.state == "failed" && FailureText.isNoSpaceDetail(row.detail) {
+                        // A full temporary disk is transient in a way an unreadable file isn't: try it once each sync.
+                        try store.requeue(row.id, as: file)
+                        summary.changed += 1
+                        summary.queued.append(row.id)
                     } else {
                         summary.unchanged += 1
                     }
@@ -738,7 +743,7 @@ public final class Indexer {
                 try store.markVectorJobMissing(segment: job.segment, token: job.token)
                 return .missing
             }
-            try store.failVectorJob(job, detail: "\(error)")
+            try store.failVectorJob(job, detail: FailureText.describe(error))
             return .done
         }
 
@@ -999,7 +1004,7 @@ public final class Indexer {
                 }
             }
         } catch {
-            return FileManager.default.fileExists(atPath: job.path) ? .failed("\(error)") : .missing
+            return FileManager.default.fileExists(atPath: job.path) ? .failed(FailureText.describe(error)) : .missing
         }
         let budget = job.kind == .pageImage ? options.pageBudget
             : screenshot ? options.screenshotBudget : options.photoBudget
@@ -1172,7 +1177,7 @@ public final class Indexer {
             prepared.payload = .nothing
         } catch {
             for slot in batch.indices where prepared.outcomes[slot] == nil {
-                prepared.outcomes[slot] = Outcome(state: "failed", detail: "\(error)")
+                prepared.outcomes[slot] = Outcome(state: "failed", detail: FailureText.describe(error))
             }
             prepared.payload = .nothing
         }
@@ -1244,10 +1249,11 @@ public final class Indexer {
         } catch let error as IndexerError {
             throw error
         } catch {
-            if let step = prepared.step { return [try stopReading(batch[0], at: step.lowerBound, because: "\(error)")] }
+            let detail = FailureText.describe(error)
+            if let step = prepared.step { return [try stopReading(batch[0], at: step.lowerBound, because: detail)] }
             for (slot, file) in batch.enumerated() where prepared.outcomes[slot] == nil {
-                try store.finish(file.id, state: "failed", detail: "\(error)")
-                results[slot] = ("failed", "\(error)")
+                try store.finish(file.id, state: "failed", detail: detail)
+                results[slot] = ("failed", detail)
             }
         }
         return results

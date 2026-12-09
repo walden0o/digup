@@ -385,6 +385,9 @@ impl Shell {
 /// What both helpers are told besides the folders: what's skipped in them, and code search's folders.
 fn folder_arguments(settings: &Settings, code_folders: &[String]) -> Vec<String> {
     let mut args = Vec::new();
+    if settings.skip_loose_code {
+        args.push("--no-loose-code".to_string());
+    }
     for folder in &settings.skipped {
         args.extend(["--exclude".to_string(), folder.clone()]);
     }
@@ -982,6 +985,7 @@ fn main() {
             set_open_at_login,
             set_center_panel,
             set_processor_only,
+            set_loose_code,
             debug_query,
             debug_report,
             window_info,
@@ -1723,6 +1727,7 @@ fn settings_info(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Value {
         "canOpenAtLogin": shell.opens_at_login(),
         "centered": shell.settings.lock().unwrap().center_panel,
         "processorOnly": settings.processor_only,
+        "indexLooseCode": !settings.skip_loose_code,
         // Windows' tray reports clicks (Linux's open the menu, a Mac's too).
         "canChooseTrayClick": cfg!(windows),
         "trayClick": if settings.tray_click == "panel" { "panel" } else { "window" },
@@ -2188,6 +2193,23 @@ fn set_processor_only(
             .map_err(|error| format!("can't save the settings: {error}"))?;
     }
     shell.search.stop();
+    shell.index.stop();
+    later(&app, run_index);
+    Ok(())
+}
+
+/// Loose scripts outside code projects in the main index, or not. Turning them off prunes the ones already indexed;
+/// turning them on picks them up at the next sync.
+#[tauri::command]
+fn set_loose_code(app: AppHandle, shell: State<'_, Arc<Shell>>, on: bool) -> Result<(), String> {
+    {
+        let mut settings = shell.settings.lock().unwrap();
+        settings.skip_loose_code = !on;
+        settings
+            .save(&shell.settings_path)
+            .map_err(|error| format!("can't save the settings: {error}"))?;
+    }
+    shell.prune.store(true, Ordering::SeqCst);
     shell.index.stop();
     later(&app, run_index);
     Ok(())

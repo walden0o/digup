@@ -208,7 +208,8 @@ public enum Crawler {
                                     continue
                                 }
                                 let ext = url.pathExtension.lowercased()
-                                if options.code || Rules.sourceExtensions.contains(ext) {
+                                if options.code || ((options.includeLooseCode || options.includeCode)
+                                    && Rules.sourceExtensions.contains(ext)) {
                                     // Too big to be written by hand; a notebook's file holds its outputs too.
                                     let limit = ext == "ipynb" ? options.maxNotebookBytes : options.maxCodeBytes
                                     if preliminary.size > limit {

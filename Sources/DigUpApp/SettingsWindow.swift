@@ -330,12 +330,24 @@ private struct FolderSettings: View {
             } header: {
                 Text("Skip these file types")
             } footer: {
-                Text("捞起 only reads pictures, PDFs, documents (txt, md, typ, rtf, docx, odt, html), audio and video here; "
-                     + "code is read only in the code folders (the Code tab). Keys, certificates and password files are "
-                     + "never read, nor are hidden folders like ~/.ssh.")
+                Text("捞起 reads pictures, PDFs, documents (txt, md, typ, rtf, docx, odt, html), audio and video here. "
+                     + "Keys, certificates and password files are never read, nor are hidden folders like ~/.ssh.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            Section {
+                Toggle(isOn: Binding(get: { state.model.settings.indexLooseCode },
+                                     set: { state.app.setLooseCode(indexed: $0) })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Index loose scripts and source files")
+                        Text("Scripts outside code projects, such as one kept on the Desktop, can be found by name "
+                             + "and content. Source inside projects still belongs to the Code tab.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             Section {
                 Toggle(isOn: Binding(get: { state.model.settings.indexOnBattery },

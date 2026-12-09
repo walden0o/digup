@@ -16,16 +16,19 @@ extension Rules {
             // The look inside would download a cloud placeholder; the crawl leaves placeholders alone anyway.
             if FileSystem.info(of: url.path)?.dataless == true { return .skip("in the cloud, not downloaded") }
             if isMPEGTransportStream(url) { return .index(.video) }
-            return ext == "m2ts" ? .ignore : .index(.doc)
+            if ext == "m2ts" { return .ignore }
+            return options.includeLooseCode || options.includeCode ? .index(.doc) : .skip("code or data file")
         }
         if docExtensions.contains(ext) { return .index(.doc) }
         // A loose script outside a code project is often one of the user's own files, not part of a repo's noise.
         // Projects inside a chosen folder still drop it after the crawl; data files stay out either way.
-        if sourceExtensions.contains(ext) { return .index(.doc) }
+        if sourceExtensions.contains(ext) {
+            return options.includeLooseCode || options.includeCode ? .index(.doc) : .skip("code or data file")
+        }
         if codeExtensions.contains(ext) { return options.includeCode ? .index(.doc) : .skip("code or data file") }
         guard let type else { return .ignore }
         if type.conforms(to: .sourceCode) || type.conforms(to: .script) {
-            return options.includeCode ? .index(.doc) : .skip("code or data file")
+            return options.includeLooseCode || options.includeCode ? .index(.doc) : .skip("code or data file")
         }
         if type.conforms(to: .pdf) { return .index(.pdf) }
         if type.conforms(to: .image) { return .index(isScreenshot(url) ? .screenshot : .image) }

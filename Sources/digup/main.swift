@@ -50,6 +50,7 @@ let usage = """
                            folder): source files, their repos' docs and notebooks, minus what git ignores
       --kind K,K           screenshot, image, pdf, doc, audio, video
       --include-code       also index loose source code and data files as documents (outside code projects)
+      --no-loose-code      don't index loose source files outside code projects (Settings can turn this off)
       --include-datasets   don't skip folders that look like datasets
       --exclude DIR        don't index this folder (repeatable)
       --exclude-ext EXT    don't index files with this extension (repeatable, or comma-separated: "heic,txt")
@@ -118,6 +119,7 @@ struct Arguments {
         var options = IndexOptions()
         options.code = code
         options.includeCode = flags.contains("--include-code")
+        options.includeLooseCode = !flags.contains("--no-loose-code")
         options.includeDatasets = flags.contains("--include-datasets")
         options.excludedFolders = (lists["--exclude"] ?? []).map { Self.folderURL($0).path }
         options.excludedExtensions = IndexOptions.extensions((lists["--exclude-ext"] ?? []).joined(separator: ","))

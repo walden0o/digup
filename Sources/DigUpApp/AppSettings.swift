@@ -18,6 +18,8 @@ nonisolated struct AppSettings: Sendable {
     var excludedFolders: [URL]
     /// File extensions that are never indexed ("heic", "txt"), on top of what 捞起 never reads anyway.
     var excludedTypes: [String]
+    /// Loose scripts and source files outside code projects count as documents (on by default; Settings → Folders).
+    var indexLooseCode: Bool
     var indexDirectory: URL
     /// Where the model files are downloaded to and loaded from (the helpers get it as DIGUP_MODELS).
     var modelsDirectory: URL
@@ -67,6 +69,7 @@ nonisolated struct AppSettings: Sendable {
             excludedTypes: (defaults.stringArray(forKey: "excludedTypes")
                 ?? defaults.string(forKey: "excludedTypes").map { [$0] } ?? [])
                 .flatMap { IndexOptions.extensions($0) }.sorted(),
+            indexLooseCode: defaults.object(forKey: "indexLooseCode") == nil || defaults.bool(forKey: "indexLooseCode"),
             indexDirectory: defaults.string(forKey: "indexDir").map(folderURL) ?? defaultIndexDirectory,
             modelsDirectory: defaults.string(forKey: "modelsDir").map(folderURL) ?? ModelFiles.installed,
             hotkey: defaults.string(forKey: "hotkey") ?? defaultHotkey,
@@ -111,6 +114,10 @@ nonisolated struct AppSettings: Sendable {
 
     static func save(excludedTypes: [String]) {
         defaults.set(excludedTypes, forKey: "excludedTypes")
+    }
+
+    static func save(indexLooseCode: Bool) {
+        defaults.set(indexLooseCode, forKey: "indexLooseCode")
     }
 
     static func save(hotkey: String) {

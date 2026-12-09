@@ -56,6 +56,13 @@ import Testing
                              options: IndexOptions()) == .skip("code or data file"))
     }
 
+    @Test func looseScriptsCanBeTurnedOff() {
+        var options = IndexOptions()
+        options.includeLooseCode = false
+        #expect(Rules.classify(folder.appendingPathComponent("image_selector.py"), values: nil,
+                             options: options) == .skip("code or data file"))
+    }
+
     @Test func machineNames() {
         #expect(Rules.looksMachineNamed("clip_000123"))
         #expect(Rules.looksMachineNamed("frame-0042"))

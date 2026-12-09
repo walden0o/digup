@@ -48,6 +48,9 @@ public struct IndexOptions: Sendable {
     /// A notebook's file holds its outputs too (pictures, tables): bigger than this, it isn't read.
     public var maxNotebookBytes = 20 << 20
     public var includeCode = false
+    /// Loose source files outside code projects count as documents in the main index (settings can turn this off).
+    /// `includeCode` is broader: it adds data files too.
+    public var includeLooseCode = true
     public var includeDatasets = false
     public var minImageSide = 256
     /// Long files are read a step at a time: the first step in the first pass (every file gets searchable sooner), the

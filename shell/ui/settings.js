@@ -24,6 +24,7 @@ let summaries = null;        // what's indexed under each folder (search-service
 let removing = null;         // the folder whose removal is being confirmed
 let codeSummaries = null;    // what's indexed under each code folder
 let removingCode = null;     // the code folder whose removal is being confirmed
+let mediaStatus = null;      // media-vector rules, counts and hotspots from `digup media status --json`
 
 // MARK: Tabs
 
@@ -156,6 +157,109 @@ async function loadSummaries() {
   }
   renderFolders();
 }
+
+// MARK: Media meaning vectors
+
+function mediaRules() {
+  return (mediaStatus?.rules || []).filter((rule) => rule.enabled);
+}
+
+function pathInside(path, folder) {
+  const plain = (value) => (value || "").replaceAll("\\", "/").replace(/\/$/, "");
+  let pathText = plain(path), folderText = plain(folder);
+  if (isWindows) {
+    pathText = pathText.toLowerCase();
+    folderText = folderText.toLowerCase();
+  }
+  return pathText === folderText || pathText.startsWith(`${folderText}/`);
+}
+
+function hotspotCovered(path, rules) {
+  return rules.some((rule) => pathInside(path, rule.path));
+}
+
+function mediaBreakdown(active, paused) {
+  const parts = [];
+  if (active) parts.push(`${active.toLocaleString()} active`);
+  if (paused) parts.push(`${paused.toLocaleString()} paused`);
+  return parts.join(" · ");
+}
+
+async function loadMediaStatus() {
+  try {
+    mediaStatus = await invoke("media_status");
+  } catch (error) {
+    mediaStatus = { error: String(error) };
+  }
+  renderMedia();
+}
+
+function renderMedia() {
+  const rows = $("media-rows");
+  rows.replaceChildren();
+  if (!mediaStatus) {
+    rows.append(element("div", "empty", "Checking media-vector work…"));
+    return;
+  }
+  if (mediaStatus.error) {
+    rows.append(element("div", "empty", mediaStatus.error));
+    return;
+  }
+  const rules = mediaRules();
+  let shownRows = 0;
+  for (const rule of rules) {
+    const row = element("div", "row");
+    const text = element("div", "text");
+    text.append(element("div", "name", `Paused · ${(rule.modalities || []).join("/")}`),
+                element("div", "path", shown(rule.path)));
+    const side = element("div", "side");
+    const resume = element("button", "", "Resume");
+    resume.onclick = () => changeMediaRule("media_resume", rule.path);
+    side.append(element("div", "states", "existing vectors stay searchable"), resume);
+    row.append(text, side);
+    rows.append(row);
+    shownRows += 1;
+  }
+  for (const spot of mediaStatus.hotspots || []) {
+    if (hotspotCovered(spot.path, rules)) continue;
+    const active = spot.active || 0;
+    if (!active) continue;
+    const row = element("div", "row");
+    const text = element("div", "text");
+    const detail = mediaBreakdown(active, spot.paused || 0);
+    text.append(element("div", "name", nameOf(spot.path)),
+                element("div", "path", shown(spot.path)));
+    const side = element("div", "side");
+    const pause = element("button", "", "Pause new vectors");
+    pause.onclick = () => changeMediaRule("media_pause", spot.path);
+    side.append(element("div", "states", detail), pause);
+    row.append(text, side);
+    rows.append(row);
+    shownRows += 1;
+  }
+  if (!shownRows) rows.append(element("div", "empty", "No paused folders or media-vector hotspots."));
+}
+
+async function changeMediaRule(command, path) {
+  $("problem").hidden = true;
+  try {
+    mediaStatus = await invoke(command, { path });
+  } catch (error) {
+    fail(error);
+  }
+  renderMedia();
+}
+
+$("pause-media-folder").onclick = async () => {
+  $("problem").hidden = true;
+  try {
+    const folders = await invoke("pick_folders");
+    for (const path of folders || []) mediaStatus = await invoke("media_pause", { path });
+    renderMedia();
+  } catch (error) {
+    fail(error);
+  }
+};
 
 function renderFolders() {
   const rows = $("folder-rows");
@@ -518,6 +622,7 @@ async function refresh() {
   renderFields();
   renderStorage();
   renderCode();
+  loadMediaStatus();
   if (!$("folders").hidden) loadSummaries();
   if (!$("code").hidden) loadCodeSummaries();
 }
@@ -527,6 +632,7 @@ window.addEventListener("focus", () => { refresh().catch(() => {}); });
 
 // Indexing as it goes, and what's indexed under each folder at most every two seconds.
 let summariesTimer = null;
+let mediaTimer = null;
 tauri.event.listen("state", ({ payload }) => {
   const before = info.state || {};
   info.state = payload;
@@ -538,6 +644,9 @@ tauri.event.listen("state", ({ payload }) => {
   const load = !$("folders").hidden && counts ? loadSummaries : !$("code").hidden ? loadCodeSummaries : null;
   if (load && !summariesTimer) {
     summariesTimer = setTimeout(() => { summariesTimer = null; load(); }, 2000);
+  }
+  if (!$("folders").hidden && payload.mediaVectorsPaused !== before.mediaVectorsPaused && !mediaTimer) {
+    mediaTimer = setTimeout(() => { mediaTimer = null; loadMediaStatus(); }, 5000);
   }
 });
 

@@ -33,6 +33,8 @@ nonisolated struct EngineStatus: Sendable, Equatable {
     var vectors = 0
     /// Text rows whose meaning vectors are still queued for phase 2.
     var vectorQueue = 0
+    /// Media rows whose new meaning vectors are paused by folder rules.
+    var mediaVectorsPaused = 0
     var paused = false
     var waitingFor: String?   // why the backfill waits ("on battery"), if it does
     /// Outside the set hours ("Index only at set hours"): when indexing may run again (`IndexSchedule`).
@@ -757,6 +759,7 @@ nonisolated final class Engine: @unchecked Sendable {
                 $0.pending = event["pending"] as? Int ?? 0
                 $0.vectors = event["vectors"] as? Int ?? 0
                 $0.vectorQueue = event["vector_queue"] as? Int ?? 0
+                $0.mediaVectorsPaused = event["media_vectors_paused"] as? Int ?? 0
                 $0.unfinished = event["unfinished"] as? Int ?? 0
             }
         }

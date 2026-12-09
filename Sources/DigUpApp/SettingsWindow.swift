@@ -117,6 +117,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 }
 
+/// Media-vector rules and work as the settings pane shows them. Read in one short-lived store connection: the
+/// indexing helper can keep writing meanwhile, and policy writes use SQLite's own writer serialization.
+struct MediaVectorStatusSnapshot: Sendable {
+    var rules: [MediaVectorPolicy]
+    var hotspots: [MediaVectorWorkHotspot]
+    var counts: MediaVectorQueueCounts
+}
+
 @Observable
 final class SettingsState {
     var tab = SettingsTab.general
@@ -124,6 +132,8 @@ final class SettingsState {
     private(set) var codeSummaries: [Engine.RootSummary] = []
     private(set) var indexSize: Int64 = 0
     private(set) var codeIndexSize: Int64 = 0
+    private(set) var mediaStatus: MediaVectorStatusSnapshot?
+    var mediaProblem: String?
     var launchAtLogin = false
     var loginProblem: String?
     var checksForUpdates = false
@@ -137,6 +147,7 @@ final class SettingsState {
     }
 
     @ObservationIgnored private var lastRefresh = Date.distantPast
+    @ObservationIgnored private var lastMediaRefresh = Date.distantPast
     @ObservationIgnored private var refreshPending = false
 
     var model: AppModel { app.model }
@@ -149,6 +160,39 @@ final class SettingsState {
         codeIndexSize = app.engine.codeIndexSize
         codeSummaries = await app.engine.rootSummaries(code: true)
         summaries = await app.engine.rootSummaries()
+        let directory = app.engine.indexDirectory
+        if mediaStatus == nil || Date().timeIntervalSince(lastMediaRefresh) > 15 {
+            lastMediaRefresh = Date()
+            mediaStatus = await Task.detached { () -> MediaVectorStatusSnapshot? in
+                do {
+                    let store = try IndexStore(directory: directory)
+                    return try MediaVectorStatusSnapshot(rules: store.mediaVectorPolicies(includeDisabled: false),
+                                                         hotspots: store.mediaVectorWorkHotspots(),
+                                                         counts: store.mediaVectorQueueCounts())
+                } catch {
+                    return nil
+                }
+            }.value
+        }
+    }
+
+    /// Pauses or resumes one folder in the index itself. Rule upsert, audit and queue reconciliation are one helper
+    /// transaction; the indexing helper notices through its normal per-commit refresh.
+    func setMediaPaused(_ paused: Bool, at path: String) {
+        let directory = app.engine.indexDirectory
+        Task {
+            do {
+                try await Task.detached {
+                    let store = try IndexStore(directory: directory)
+                    _ = try store.setMediaVectorPolicy(path: path, modalities: Set(MediaVectorKind.allCases), enabled: paused)
+                }.value
+                mediaProblem = nil
+            } catch {
+                mediaProblem = "Couldn't update the media-vector rule: \(error)"
+            }
+            lastMediaRefresh = .distantPast
+            await refresh()
+        }
     }
 
     /// The index changed: refresh the folder counts, at most every 2 s while files are being indexed.
@@ -288,6 +332,7 @@ private struct FolderSettings: View {
                     Spacer()
                 }
             }
+            MediaVectorSettings(state: state)
             Section {
                 ForEach(state.model.settings.excludedFolders, id: \.path) { folder in
                     HStack {
@@ -416,6 +461,96 @@ private struct FolderSettings: View {
             state.app.setIndexHours(on: true, hours: end == \IndexHours.start ? IndexHours(start: minute, end: hours.end)
                                                                               : IndexHours(start: hours.start, end: minute))
         })
+    }
+}
+
+/// Transparent media-vector hotspots and manual pause/resume rules. Pausing never hides existing vectors and never
+/// stops filename, document-text or OCR indexing; it only avoids new visual/audio meaning work under that folder.
+private struct MediaVectorSettings: View {
+    let state: SettingsState
+
+    var body: some View {
+        Section {
+            if let status = state.mediaStatus {
+                if status.rules.isEmpty && uncoveredHotspots(status).isEmpty {
+                    Text("No paused folders or media-vector hotspots.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(status.rules, id: \.path) { rule in
+                    HStack(alignment: .center) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Paused · image/audio/video")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(tildePath(rule.path))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer()
+                        Button("Resume") { state.setMediaPaused(false, at: rule.path) }
+                    }
+                }
+                ForEach(uncoveredHotspots(status), id: \.path) { spot in
+                    HStack(alignment: .center) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text((spot.path as NSString).lastPathComponent)
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(tildePath(spot.path))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text("\(spot.active.formatted()) active")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Button("Pause new vectors") { state.setMediaPaused(true, at: spot.path) }
+                        }
+                    }
+                }
+                if let problem = state.mediaProblem {
+                    Text(problem)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+            }
+        } header: {
+            Text("Image, audio and video meaning")
+        } footer: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Button {
+                        state.app.pickFolders(for: NSApp.keyWindow, prompt: "Pause") { folders in
+                            for folder in folders { state.setMediaPaused(true, at: folder.path) }
+                        }
+                    } label: {
+                        Label("Pause a Folder…", systemImage: "plus")
+                    }
+                    Spacer()
+                }
+                Text("Pausing affects only new image, audio and video meaning vectors. File names, document text and OCR "
+                     + "text still index, and vectors already made stay searchable. Resume requeues what was paused.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func uncoveredHotspots(_ status: MediaVectorStatusSnapshot) -> [MediaVectorWorkHotspot] {
+        status.hotspots.filter { spot in
+            spot.active > 0 && !covered(spot.path, rules: status.rules)
+        }
+    }
+
+    private func covered(_ path: String, rules: [MediaVectorPolicy]) -> Bool {
+        rules.contains { path == $0.path || FolderSelection.isInside(path, $0.path) }
     }
 }
 

@@ -479,6 +479,79 @@ async fn estimate(
     answers.map_err(|error| error.to_string())?
 }
 
+/// Runs the developer helper's media-policy command and returns its JSON status. Writes are deliberately made by the
+/// helper too: the same canonicalization, audit and queue reconciliation rules apply on every platform.
+async fn media_command(shell: &Shell, action: &str, path: Option<String>) -> Result<Value, String> {
+    let helper = shell.options.helper.clone();
+    let index = shell.index_arguments();
+    let env = shell.helper_env();
+    let action = action.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut command = std::process::Command::new(&helper);
+        command.arg("media").arg(&action);
+        if let Some(path) = path {
+            command.arg(path);
+        }
+        if action == "status" {
+            command.arg("--json");
+        }
+        command.args(&index).envs(env);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let output = command
+            .output()
+            .map_err(|error| format!("can't run {}: {error}", helper.display()))?;
+        if !output.status.success() {
+            let problem = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let fallback = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            return Err(if problem.is_empty() { fallback } else { problem });
+        }
+        if action == "status" {
+            return serde_json::from_slice(&output.stdout)
+                .map_err(|error| format!("the helper didn't answer with media status JSON: {error}"));
+        }
+        // A write answers in prose; ask for the status afterwards so the UI gets rules, counts and hotspots together.
+        let mut status = std::process::Command::new(&helper);
+        status.arg("media").arg("status").arg("--json").args(&index);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            status.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let output = status
+            .output()
+            .map_err(|error| format!("can't run {}: {error}", helper.display()))?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+        serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("the helper didn't answer with media status JSON: {error}"))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Media-vector rules and hotspots for Settings.
+#[tauri::command]
+async fn media_status(shell: State<'_, Arc<Shell>>) -> Result<Value, String> {
+    media_command(&shell, "status", None).await
+}
+
+/// Pauses new image/audio/video meaning vectors under a folder, then returns the refreshed status.
+#[tauri::command]
+async fn media_pause(shell: State<'_, Arc<Shell>>, path: String) -> Result<Value, String> {
+    media_command(&shell, "pause", Some(path)).await
+}
+
+/// Resumes a paused folder, requeueing its recoverable media-vector work.
+#[tauri::command]
+async fn media_resume(shell: State<'_, Arc<Shell>>, path: String) -> Result<Value, String> {
+    media_command(&shell, "resume", Some(path)).await
+}
+
 /// What the setup window starts from: the folders it offers, the hotkey, the model, the folders already chosen.
 #[tauri::command]
 fn setup_info(app: AppHandle, shell: State<'_, Arc<Shell>>) -> Value {
@@ -971,6 +1044,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             ask,
             estimate,
+            media_status,
+            media_pause,
+            media_resume,
             setup_info,
             pick_folders,
             apply_setup_folders,

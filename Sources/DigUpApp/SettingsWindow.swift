@@ -125,7 +125,7 @@ struct MediaVectorStatusSnapshot: Sendable {
     var counts: MediaVectorQueueCounts
 }
 
-@Observable
+@MainActor @Observable
 final class SettingsState {
     var tab = SettingsTab.general
     private(set) var summaries: [Engine.RootSummary]?
@@ -192,6 +192,30 @@ final class SettingsState {
             }
             lastMediaRefresh = .distantPast
             await refresh()
+        }
+    }
+
+    /// Shows the pause dry-run for a manually chosen folder before writing its rule. Hotspot rows already show their
+    /// active work inline, so they stay one-click; a picked folder needs this read-only impact first.
+    func confirmMediaPause(at path: String) {
+        let directory = app.engine.indexDirectory
+        Task {
+            do {
+                let counts = try await Task.detached { () -> MediaVectorQueueCounts in
+                    let store = try IndexStore(directory: directory)
+                    return try store.mediaVectorWorkCounts(under: path)
+                }.value
+                let alert = NSAlert()
+                alert.messageText = "Pause new media meaning vectors?"
+                alert.informativeText = "Folder: \(path)\n\nCurrently queued: \(counts.active.formatted()) active and "
+                    + "\(counts.paused.formatted()) paused media-vector jobs. File names, document text and OCR text still "
+                    + "index. Existing vectors stay searchable; Resume requeues paused work."
+                alert.addButton(withTitle: "Pause")
+                alert.addButton(withTitle: "Cancel")
+                if alert.runModal() == .alertFirstButtonReturn { setMediaPaused(true, at: path) }
+            } catch {
+                mediaProblem = "Couldn't measure the media-vector impact: \(error)"
+            }
         }
     }
 
@@ -527,7 +551,7 @@ private struct MediaVectorSettings: View {
                 HStack {
                     Button {
                         state.app.pickFolders(for: NSApp.keyWindow, prompt: "Pause") { folders in
-                            for folder in folders { state.setMediaPaused(true, at: folder.path) }
+                            for folder in folders { state.confirmMediaPause(at: folder.path) }
                         }
                     } label: {
                         Label("Pause a Folder…", systemImage: "plus")

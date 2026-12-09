@@ -751,6 +751,8 @@ import Testing
         #expect(try indexer.run() == ["done": 1])
         #expect(try store.vectorQueueCount() == 0)
         #expect(try store.mediaVectorQueueCounts().pausedImages == 1)
+        #expect(try store.mediaVectorWorkCounts(under: root.path).pausedImages == 1)
+        #expect(try store.mediaVectorWorkCounts(under: files.path).pausedImages == 1)
         #expect(try tableCount(store, "vector_queue") == 0)   // newly indexed paused media is missing work, not a queued job
         #expect(try tableCount(store, "media_vector_missing") == 1)
         #expect(try indexer.finishQueuedVectors() == 0)
@@ -851,6 +853,8 @@ import Testing
         #expect(try indexer.sync([root]).added == 1)
         #expect(try indexer.run() == ["done": 1])
         #expect(try store.vectorQueueCount() == 1)
+        #expect(try store.mediaVectorWorkCounts(under: active.path).activeImages == 1)
+        #expect(try store.mediaVectorWorkCounts(under: paused.path).activeImages == 0)
 
         let moved = paused.appendingPathComponent("moving.png")
         try FileManager.default.moveItem(at: original, to: moved)
@@ -858,6 +862,7 @@ import Testing
         #expect(try store.vectorQueueCount() == 0)
         #expect(try store.mediaVectorQueueCounts().pausedImages == 1)
         #expect(try tableCount(store, "vector_queue") == 1)   // the pre-existing job is marked, not deleted
+        #expect(try store.mediaVectorWorkCounts(under: paused.path).pausedImages == 1)
 
         try FileManager.default.moveItem(at: moved, to: original)
         #expect(try indexer.sync([root]).moved == 1)

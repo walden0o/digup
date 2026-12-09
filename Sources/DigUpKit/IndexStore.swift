@@ -1366,12 +1366,23 @@ public final class IndexStore {
     }
 
     public func mediaVectorQueueCounts() throws -> MediaVectorQueueCounts {
+        try mediaVectorCounts(pathFilter: "", values: [])
+    }
+
+    /// Media-vector work under one folder, without changing anything: the impact preview a pause/resume UI shows.
+    public func mediaVectorWorkCounts(under folder: String) throws -> MediaVectorQueueCounts {
+        let ranges = Self.pathRanges(under: folder)
+        let filter = ranges.isEmpty ? "" : " AND (" + ranges.map { _ in "(f.path >= ? AND f.path < ?)" }.joined(separator: " OR ") + ")"
+        return try mediaVectorCounts(pathFilter: filter, values: ranges.flatMap { [SQLValue.text($0.from), .text($0.to)] })
+    }
+
+    private func mediaVectorCounts(pathFilter: String, values: [SQLValue]) throws -> MediaVectorQueueCounts {
         var activeImages = 0, pausedImages = 0, activeMedia = 0, pausedMedia = 0
         var activeAudio = 0, pausedAudio = 0, activeVideo = 0, pausedVideo = 0
         try db.query("""
             SELECT q.input, q.policy_skipped, f.kind, COUNT(*) FROM vector_queue q JOIN files f ON f.id = q.file
-            WHERE q.input IN ('image', 'media') GROUP BY q.input, q.policy_skipped, f.kind
-            """) { row in
+            WHERE q.input IN ('image', 'media')\(pathFilter) GROUP BY q.input, q.policy_skipped, f.kind
+            """, values) { row in
             let count = Int(row.int(3))
             switch (row.text(0), row.int(1) != 0) {
             case ("image", false): activeImages += count
@@ -1389,8 +1400,8 @@ public final class IndexStore {
         }
         try db.query("""
             SELECT m.input, f.kind, COUNT(*) FROM media_vector_missing m JOIN files f ON f.id = m.file
-            GROUP BY m.input, f.kind
-            """) { row in
+            WHERE m.input IN ('image', 'media')\(pathFilter) GROUP BY m.input, f.kind
+            """, values) { row in
             let count = Int(row.int(2))
             switch row.text(0) {
             case "image": pausedImages += count

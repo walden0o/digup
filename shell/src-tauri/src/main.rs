@@ -492,7 +492,7 @@ async fn media_command(shell: &Shell, action: &str, path: Option<String>) -> Res
         if let Some(path) = path {
             command.arg(path);
         }
-        if action == "status" {
+        if action == "status" || action == "impact" {
             command.arg("--json");
         }
         command.args(&index).envs(env);
@@ -509,7 +509,7 @@ async fn media_command(shell: &Shell, action: &str, path: Option<String>) -> Res
             let fallback = String::from_utf8_lossy(&output.stdout).trim().to_string();
             return Err(if problem.is_empty() { fallback } else { problem });
         }
-        if action == "status" {
+        if action == "status" || action == "impact" {
             return serde_json::from_slice(&output.stdout)
                 .map_err(|error| format!("the helper didn't answer with media status JSON: {error}"));
         }
@@ -538,6 +538,12 @@ async fn media_command(shell: &Shell, action: &str, path: Option<String>) -> Res
 #[tauri::command]
 async fn media_status(shell: State<'_, Arc<Shell>>) -> Result<Value, String> {
     media_command(&shell, "status", None).await
+}
+
+/// Read-only media-vector impact preview for a folder pause confirmation.
+#[tauri::command]
+async fn media_impact(shell: State<'_, Arc<Shell>>, path: String) -> Result<Value, String> {
+    media_command(&shell, "impact", Some(path)).await
 }
 
 /// Pauses new image/audio/video meaning vectors under a folder, then returns the refreshed status.
@@ -1045,6 +1051,7 @@ fn main() {
             ask,
             estimate,
             media_status,
+            media_impact,
             media_pause,
             media_resume,
             setup_info,

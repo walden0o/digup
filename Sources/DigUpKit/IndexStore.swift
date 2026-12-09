@@ -1323,6 +1323,7 @@ public final class IndexStore {
     public func mediaVectorWorkHotspots(limit: Int = 8, roots: [String] = []) throws -> [MediaVectorWorkHotspot] {
         struct Counts {
             var activeImages = 0, pausedImages = 0, activeMedia = 0, pausedMedia = 0
+            var activeAudio = 0, pausedAudio = 0, activeVideo = 0, pausedVideo = 0
         }
         var byFolder: [String: Counts] = [:]
         var rootSpellings: [String] = []
@@ -1331,30 +1332,36 @@ public final class IndexStore {
                 rootSpellings.append(spelling)
             }
         }
-        func add(path: String, input: String?, paused: Bool) {
+        func add(path: String, input: String?, kind: String?, paused: Bool) {
             let parent = (path as NSString).deletingLastPathComponent
             let folder = Self.mediaHotspotFolder(for: parent, rootSpellings: rootSpellings)
             var counts = byFolder[folder] ?? Counts()
             switch (input, paused) {
             case ("image", false): counts.activeImages += 1
             case ("image", true): counts.pausedImages += 1
-            case ("media", false): counts.activeMedia += 1
-            case ("media", true): counts.pausedMedia += 1
+            case ("media", false):
+                counts.activeMedia += 1
+                if kind == FileKind.audio.rawValue { counts.activeAudio += 1 }
+                if kind == FileKind.video.rawValue { counts.activeVideo += 1 }
+            case ("media", true):
+                counts.pausedMedia += 1
+                if kind == FileKind.audio.rawValue { counts.pausedAudio += 1 }
+                if kind == FileKind.video.rawValue { counts.pausedVideo += 1 }
             default: return
             }
             byFolder[folder] = counts
         }
         try db.query("""
-            SELECT f.path, q.input, q.policy_skipped FROM vector_queue q JOIN files f ON f.id = q.file
+            SELECT f.path, q.input, q.policy_skipped, f.kind FROM vector_queue q JOIN files f ON f.id = q.file
             WHERE q.input IN ('image', 'media')
             """) { row in
-            add(path: row.text(0) ?? "", input: row.text(1), paused: row.int(2) != 0)
+            add(path: row.text(0) ?? "", input: row.text(1), kind: row.text(3), paused: row.int(2) != 0)
         }
         try db.query("""
-            SELECT f.path, m.input FROM media_vector_missing m JOIN files f ON f.id = m.file
+            SELECT f.path, m.input, f.kind FROM media_vector_missing m JOIN files f ON f.id = m.file
             WHERE m.input IN ('image', 'media')
             """) { row in
-            add(path: row.text(0) ?? "", input: row.text(1), paused: true)
+            add(path: row.text(0) ?? "", input: row.text(1), kind: row.text(2), paused: true)
         }
         var hotspots: [MediaVectorWorkHotspot] = []
         for (path, counts) in byFolder {
@@ -1364,7 +1371,11 @@ public final class IndexStore {
                                                    activeImages: counts.activeImages,
                                                    pausedImages: counts.pausedImages,
                                                    activeMedia: counts.activeMedia,
-                                                   pausedMedia: counts.pausedMedia))
+                                                   pausedMedia: counts.pausedMedia,
+                                                   activeAudio: counts.activeAudio,
+                                                   pausedAudio: counts.pausedAudio,
+                                                   activeVideo: counts.activeVideo,
+                                                   pausedVideo: counts.pausedVideo))
         }
         hotspots.sort { left, right in
             left.total == right.total ? left.path < right.path : left.total > right.total

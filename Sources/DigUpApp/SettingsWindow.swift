@@ -529,9 +529,10 @@ private struct MediaVectorSettings: View {
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
-                            Text("\(spot.active.formatted()) active")
+                            Text(hotspotDetail(spot, totalActive: status.counts.active))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
+                                .lineLimit(2)
                             Button("Pause new vectors") { state.setMediaPaused(true, at: spot.path) }
                         }
                     }
@@ -566,6 +567,27 @@ private struct MediaVectorSettings: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private func hotspotDetail(_ spot: MediaVectorWorkHotspot, totalActive: Int) -> String {
+        var parts: [String] = []
+        if spot.active > 0 {
+            var active = "\(spot.active.formatted()) active"
+            if totalActive > 0 {
+                let share = Double(spot.active) * 100 / Double(totalActive)
+                active += " · " + (share < 1 ? "<1" : "\(Int(share.rounded()))") + "%"
+            }
+            parts.append(active)
+        }
+        var modalities: [String] = []
+        if spot.activeImages > 0 { modalities.append("\(spot.activeImages.formatted()) images") }
+        if spot.activeAudio > 0 { modalities.append("\(spot.activeAudio.formatted()) audio") }
+        if spot.activeVideo > 0 { modalities.append("\(spot.activeVideo.formatted()) video") }
+        let otherMedia = spot.activeMedia - spot.activeAudio - spot.activeVideo
+        if otherMedia > 0 { modalities.append("\(otherMedia.formatted()) other media") }
+        if !modalities.isEmpty { parts.append(modalities.joined(separator: " · ")) }
+        if spot.paused > 0 { parts.append("\(spot.paused.formatted()) paused") }
+        return parts.joined(separator: " · ")
     }
 
     private func uncoveredHotspots(_ status: MediaVectorStatusSnapshot) -> [MediaVectorWorkHotspot] {

@@ -957,6 +957,10 @@ import Testing
         #expect(try store.mediaVectorQueueCounts().pausedMedia == 2)
         #expect(try store.mediaVectorQueueCounts().pausedAudio == 1)
         #expect(try store.mediaVectorQueueCounts().pausedVideo == 1)
+        let hotspots = try store.mediaVectorWorkHotspots()
+        #expect(hotspots.count == 1)
+        #expect(hotspots.first?.pausedAudio == 1)
+        #expect(hotspots.first?.pausedVideo == 1)
         #expect(try store.vectorJobs(limit: 10).isEmpty)
 
         try store.setMediaVectorPolicy(path: "/paused-media", modalities: [.image], enabled: true)

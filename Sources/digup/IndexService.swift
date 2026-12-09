@@ -79,9 +79,10 @@ final class IndexService: @unchecked Sendable {
             vectorPipelines[part.code] = pipeline
             // With an external worker the model's compatibility is unknown until it starts; applying overlapped
             // results mid-extraction could reset the index under the run. The built-in llama source is known before
-            // startup and was already checked before indexing, so only it uses the overlap pipeline.
+            // startup and was already checked before indexing, so only it uses the overlap pipeline. While the model
+            // is still downloading, keep every artifact for the ordinary second phase instead of burning startup attempts.
             if indexer.embedderSource != nil {
-                indexer.vectorImageHandler = { image in pipeline.offer(image) }
+                indexer.vectorImageHandler = { image in modelReady() && pipeline.offer(image) }
             }
         }
     }

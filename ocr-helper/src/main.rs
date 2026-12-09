@@ -142,11 +142,13 @@ fn plan(
 }
 
 fn decode(path: &Path) -> Result<image::RgbImage, Box<dyn Error>> {
+    // Errors travel inside the daemon protocol and may be captured by a caller someday. Keep user paths out of
+    // them; results stay positional, so the caller already knows which input failed.
     Ok(image::ImageReader::open(path)
-        .map_err(|error| format!("open {}: {error}", path.display()))?
+        .map_err(|error| format!("open image: {error}"))?
         .with_guessed_format()?
         .decode()
-        .map_err(|error| format!("decode {}: {error}", path.display()))?
+        .map_err(|error| format!("decode image: {error}"))?
         .to_rgb8())
 }
 
@@ -207,7 +209,7 @@ struct BatchRequest {
 
 #[derive(serde::Serialize)]
 struct BatchItem {
-    path: String,
+    // Results stay positional: the path doesn't need to travel back over the wire at all.
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -224,7 +226,7 @@ fn recognize_batch(pool: &Arc<RequestPool>, paths: &[String], workers: usize) ->
     if paths.len() == 1 || workers == 1 {
         return paths
             .iter()
-            .map(|path| item(path, pool.recognize(Path::new(path))))
+            .map(|path| item(pool.recognize(Path::new(path))))
             .collect();
     }
     let mut indexed = Vec::new();
@@ -238,7 +240,7 @@ fn recognize_batch(pool: &Arc<RequestPool>, paths: &[String], workers: usize) ->
                 let path = path.clone();
                 scope.spawn(move || {
                     let result = pool.recognize(Path::new(&path));
-                    let _ = send.send((index, item(&path, result)));
+                    let _ = send.send((index, item(result)));
                 });
             }
         });
@@ -253,15 +255,13 @@ fn recognize_batch(pool: &Arc<RequestPool>, paths: &[String], workers: usize) ->
     indexed.into_iter().map(|(_, item)| item).collect()
 }
 
-fn item(path: &str, result: Result<String, String>) -> BatchItem {
+fn item(result: Result<String, String>) -> BatchItem {
     match result {
         Ok(text) => BatchItem {
-            path: path.to_string(),
             text: Some(text),
             error: None,
         },
         Err(error) => BatchItem {
-            path: path.to_string(),
             text: None,
             error: Some(error),
         },
@@ -344,5 +344,29 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("digup-ocr: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_errors_do_not_include_the_user_path() {
+        let path = Path::new("/home/alice/private/missing-image.png");
+        let error = match decode(path) {
+            Ok(_) => panic!("a missing image should not decode"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("open image"));
+        assert!(!error.contains("/home/alice"));
+        assert!(!error.contains("missing-image.png"));
+    }
+
+    #[test]
+    fn batch_items_stay_positional_without_echoing_paths() {
+        let json = serde_json::to_string(&item(Ok("recognized text".to_string()))).unwrap();
+        assert!(json.contains("recognized text"));
+        assert!(!json.contains("path"));
     }
 }

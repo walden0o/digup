@@ -28,7 +28,8 @@ import Foundation
 ///                                               optional; no code folders closes the code index
 ///   {"op":"prewarm"}                          → {"ok":true}: starts the encoder and loads the vectors (the panel opening)
 ///   {"op":"status"}                           → {"encoder":"stopped|starting|ready|unavailable","vectors":n,"files":n,
-///                                               "searchable":n,"pending":n,"unfinished":n,…}
+///                                               "searchable":n,"pending":n,"unfinished":n,…,
+///                                               "database":{"journal_mode","busy_timeout_ms","wal_autocheckpoint_pages",…}}
 ///   {"op":"quit"}                             → {"ok":true}, then exit
 /// The encoder exits after `--encoder-idle` seconds without a query and the vectors are released (as in the app);
 /// keyword search keeps working and the next query brings both back. After twice that time the process itself exits
@@ -238,6 +239,12 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
                 }
                 reply.merge(["files": files, "searchable": searchable, "pending": pending, "unfinished": counts.unfinished]) { $1 }
             }
+            if let database = try? store.databaseStats() {
+                reply["database"] = databaseFields(database)
+            }
+            if let codeStore, let database = try? codeStore.databaseStats() {
+                reply["code_database"] = databaseFields(database)
+            }
             return reply
         default:
             throw CLIError("unknown op \(op)")
@@ -246,6 +253,16 @@ final class SearchService: @unchecked Sendable {   // its state is guarded by `l
 
     private func write(_ fields: [String: Any]) {
         output.withLock { emit(fields) }
+    }
+
+    private func databaseFields(_ database: DatabaseStats) -> [String: Any] {
+        ["journal_mode": database.journalMode,
+         "busy_timeout_ms": database.busyTimeoutMilliseconds,
+         "wal_autocheckpoint_pages": database.walAutoCheckpointPages,
+         "database_bytes": database.databaseBytes,
+         "wal_bytes": database.walBytes,
+         "page_count": database.pageCount,
+         "free_pages": database.freePages]
     }
 
     /// What's indexed under one folder, as the Mac app's `Engine.rootSummaries` counts it: its files by state and kind.

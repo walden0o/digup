@@ -25,6 +25,7 @@ let removing = null;         // the folder whose removal is being confirmed
 let codeSummaries = null;    // what's indexed under each code folder
 let removingCode = null;     // the code folder whose removal is being confirmed
 let mediaStatus = null;      // media-vector rules, counts and hotspots from `digup media status --json`
+let pausingMedia = [];       // picked folders whose pause impact is being confirmed
 
 // MARK: Tabs
 
@@ -205,8 +206,9 @@ function renderMedia() {
     rows.append(element("div", "empty", mediaStatus.error));
     return;
   }
+  for (const pending of pausingMedia) rows.append(confirmMediaPause(pending));
   const rules = mediaRules();
-  let shownRows = 0;
+  let shownRows = pausingMedia.length;
   for (const rule of rules) {
     const row = element("div", "row");
     const text = element("div", "text");
@@ -250,11 +252,38 @@ async function changeMediaRule(command, path) {
   renderMedia();
 }
 
+function confirmMediaPause(item) {
+  const box = element("div", "confirm");
+  const queue = item.impact?.queue || {};
+  const active = queue.active || 0, paused = queue.paused || 0;
+  box.append(element("p", "", `Pause new image, audio and video meaning vectors under “${nameOf(item.path)}”? `
+    + `${shown(item.path)} — currently queued: ${active.toLocaleString()} active and ${paused.toLocaleString()} paused media-vector jobs. `
+    + "File names, document text and OCR text still index. Existing vectors stay searchable; Resume requeues paused work."));
+  const buttons = element("div", "actions");
+  const cancel = element("button", "", "Cancel");
+  cancel.onclick = () => {
+    pausingMedia = pausingMedia.filter((pending) => pending !== item);
+    renderMedia();
+  };
+  const pause = element("button", "", "Pause");
+  pause.onclick = async () => {
+    pausingMedia = pausingMedia.filter((pending) => pending !== item);
+    await changeMediaRule("media_pause", item.path);
+  };
+  buttons.append(cancel, pause);
+  box.append(buttons);
+  return box;
+}
+
 $("pause-media-folder").onclick = async () => {
   $("problem").hidden = true;
   try {
     const folders = await invoke("pick_folders");
-    for (const path of folders || []) mediaStatus = await invoke("media_pause", { path });
+    for (const path of folders || []) {
+      const impact = await invoke("media_impact", { path });
+      const canonical = impact.path || path;
+      if (!pausingMedia.some((pending) => samePath(pending.path, canonical))) pausingMedia.push({ path: canonical, impact });
+    }
     renderMedia();
   } catch (error) {
     fail(error);

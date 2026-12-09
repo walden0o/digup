@@ -20,6 +20,7 @@ let usage = """
       digup status                            what's in the index
       digup media pause <folder>              pause new image/audio/video meaning vectors under a folder
       digup media resume <folder>             resume those vectors and requeue their paused media-vector work
+      digup media impact <folder> [--json]    preview queued/paused media-vector work under a folder
       digup media status [--json]             media-vector folder rules and active/paused queue counts
       digup bench [folder] [--vectors N] [--repeats N] [--skip-model] [--json]
                                               reproducible performance baseline: optional crawl, OCR, model, DB writes,
@@ -467,7 +468,7 @@ func similar(_ args: Arguments) throws {
 /// deliberately unaffected; only image/audio/video meaning inputs are paused.
 func media(_ args: Arguments) throws {
     guard let action = args.positional.first else {
-        throw CLIError("media what? use: digup media pause <folder>, resume <folder>, or status")
+        throw CLIError("media what? use: digup media pause <folder>, resume <folder>, impact <folder>, or status")
     }
     let store = try args.store()
     if action == "status" {
@@ -522,8 +523,35 @@ func media(_ args: Arguments) throws {
         }
         return
     }
+    if action == "impact" {
+        let text = args.positional.dropFirst().joined(separator: " ")
+        guard !text.isEmpty else { throw CLIError("media impact which folder?") }
+        let url = Arguments.folderURL(text)
+        let path = IndexStore.canonicalMediaVectorPolicyPath(url.path)
+        let alreadyIndexed = try store.hasFiles(under: path)
+        guard Arguments.isFolder(url) || alreadyIndexed else {
+            throw CLIError("not a folder or indexed folder: \(text)")
+        }
+        let counts = try store.mediaVectorWorkCounts(under: path)
+        if args.flags.contains("--json") {
+            let object: [String: Any] = [
+                "path": path,
+                "queue": ["active": counts.active, "paused": counts.paused,
+                          "active_images": counts.activeImages, "paused_images": counts.pausedImages,
+                          "active_media": counts.activeMedia, "paused_media": counts.pausedMedia,
+                          "active_audio": counts.activeAudio, "paused_audio": counts.pausedAudio,
+                          "active_video": counts.activeVideo, "paused_video": counts.pausedVideo]
+            ]
+            let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+            print(String(data: data, encoding: .utf8) ?? "{}")
+        } else {
+            print("media-vector work under \(tilde(path)): \(number(counts.active)) active · \(number(counts.paused)) paused")
+            print("pausing affects new image/audio/video meaning vectors only; existing vectors stay searchable")
+        }
+        return
+    }
     guard action == "pause" || action == "resume" else {
-        throw CLIError("unknown media action \(action); use pause, resume or status")
+        throw CLIError("unknown media action \(action); use pause, resume, impact or status")
     }
     let text = args.positional.dropFirst().joined(separator: " ")
     guard !text.isEmpty else { throw CLIError("media \(action) which folder?") }

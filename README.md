@@ -2,7 +2,7 @@
 
 端侧全模态文件搜索：用自然语言找到自己电脑里的照片、截图、PDF、文档、表格、幻灯片、音频、视频和代码。索引、向量化和问答都在本地运行，不把文件上传到云端。
 
-本仓库是 [ARahim3/DigUp](https://github.com/ARahim3/DigUp) 的 fork，在原有跨平台搜索基座上继续做了中文检索、可解释结果、相似文件、聚类浏览和本地 RAG 问答等改造。产品中文名已确定为“捞起”；英文名、包名和 CLI 技术标识仍在过渡方案中，因此代码、包和部分文档暂时仍会看到 DigUp/digup。
+本仓库是 [ARahim3/DigUp](https://github.com/ARahim3/DigUp) 的 fork，在原有跨平台搜索基座上继续做了中文检索、可解释结果、相似文件、本地 RAG 问答、OCR/索引性能和媒体向量算力治理等改造。产品中文名已确定为“捞起”；英文名、包名和 CLI 技术标识仍在过渡方案中，因此代码、包和部分文档暂时仍会看到 DigUp/digup。
 
 ## 这个 fork 已完成的改造
 
@@ -13,8 +13,9 @@
 | 相似文件与音乐标签 | `digup similar` / macOS 结果右键 Find Similar；音乐文件的 artist/title/album/genre 标签索引。 |
 | 文档覆盖 | 老格式 `.doc/.xls/.ppt` 和损坏/异形 Office 文件可通过本机安装的 LibreOffice 兜底转换；Windows/Linux 使用 PDFium、miniz、stb 等便携解析层。 |
 | 本地问答 | `digup ask` CLI 和 macOS Ask 窗口：先从索引检索段落，再由本机 Qwen2.5-3B-Instruct 生成带编号引用的回答；macOS 引用可打开内置 PDF 查看器并跳到对应页、高亮相关文字。 |
+| 性能与算力治理 | 第二阶段图片/扫描页向量与 extraction 重叠，扫描页渲染结果复用；混合 OCR 检测模型显著降低截图/扫描页成本。可按目录暂停新增图片/音频/视频语义向量，保留文件名、正文和 OCR 文本搜索，GUI 可查看热点、预览影响并恢复。 |
 | 模型分发 | 搜索模型和答案模型都固定版本、固定字节数和 SHA-256；下载支持断点续传。答案模型只在使用 Ask 时按需下载。 |
-| 工程质量 | macOS / Linux / Windows shell CI；`swift test`、Rust shell 测试和 eval 数据集。最近 macOS CI 为 146 个 Swift 测试全部通过。 |
+| 工程质量 | macOS / Linux / Windows shell CI；`swift test`、Rust shell 测试和 eval 数据集。 |
 
 ## 当前能力
 
@@ -27,6 +28,7 @@
 | 音乐标签索引 | ✅ | ✅ | ✅ |
 | LibreOffice 文档兜底 | ✅ 老 `.xls/.ppt` 也需 LibreOffice | ✅ 需安装 LibreOffice | ✅ 需安装 LibreOffice |
 | 截图/扫描 PDF 内文字 OCR | ✅ RapidOCR/PP-OCRv6 本地模型 | ✅ RapidOCR/PP-OCRv6 本地模型 | ✅ RapidOCR/PP-OCRv6 本地模型 |
+| 按目录暂停/恢复新增媒体语义向量 | ✅ | ✅ | ✅ |
 | RAW 照片、SVG | ✅ | ⚠️ SVG 经 ffmpeg/librsvg；RAW 需可选 ImageMagick/libraw | ⚠️ SVG 经 ffmpeg/librsvg；RAW 需可选 ImageMagick/libraw |
 | CLI：search / similar / ask | ✅ | ✅ | ✅ |
 | Find Similar 图形界面 | ✅ | ✅（结果右键） | ✅（结果右键） |
@@ -37,7 +39,7 @@
 
 ## OCR、可选格式支持
 
-三端使用同一套本地 OCR：Rust 编写的 `digup-ocr` helper 通过 simd-paddle-ocr-rs 运行 PP-OCRv6 Small 模型。helper 和模型随应用一起分发，全部在本机运行；不会把截图或扫描 PDF 上传到网络。模型固定版本、固定 SHA-256，源码构建时由 `scripts/fetch-ocr-models.sh` 下载到 `Vendor/ocr-models`。
+三端使用同一套本地 OCR：Rust 编写的 `digup-ocr` helper 通过 simd-paddle-ocr-rs 运行 PP-OCRv6 混合模型（Tiny detector + Small recognizer）。helper 和模型随应用一起分发，全部在本机运行；不会把截图或扫描 PDF 上传到网络。模型固定版本、固定 SHA-256，源码构建时由 `scripts/fetch-ocr-models.sh` 下载到 `Vendor/ocr-models`。
 
 Windows/Linux 的便携引擎尽量保持离线、可降级：
 
@@ -129,8 +131,14 @@ digup download-model --to /path/to/models --answer
 DIGUP_MODELS=/path/to/models digup index ~/Documents --index /path/to/index
 DIGUP_MODELS=/path/to/models digup search "青岚站备用电池的校准电压" --index /path/to/index
 
-# 找相似与聚类
+# 找相似
 DIGUP_MODELS=/path/to/models digup similar ~/Documents/report.pdf --index /path/to/index
+
+# 查看媒体向量热点；暂停/恢复某个目录的新增图片/音频/视频语义向量
+digup media status --index /path/to/index
+digup media impact ~/Pictures/generated --index /path/to/index
+digup media pause ~/Pictures/generated --index /path/to/index
+digup media resume ~/Pictures/generated --index /path/to/index
 
 # 本地问答；回答末的 [1] [2] 是引用编号
 DIGUP_MODELS=/path/to/models digup ask "青岚站备用电池的校准电压是多少？" --index /path/to/index
@@ -193,7 +201,7 @@ digup eval evals/chinese.json --index /path/to/test-index
 - [SQLite](https://www.sqlite.org/) FTS5
 - [PDFium](https://pdfium.googlesource.com/pdfium/) / [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)
 - [ffmpeg](https://ffmpeg.org/) 与 [dav1d](https://code.videolan.org/videolan/dav1d)
-- [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) / [RapidOCR](https://github.com/RapidAI/RapidOCR) PP-OCRv6 Small 与 [simd-paddle-ocr-rs](https://github.com/mg-chao/simd-paddle-ocr-rs)
+- [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) / [RapidOCR](https://github.com/RapidAI/RapidOCR) PP-OCRv6 Tiny detector + Small recognizer 与 [simd-paddle-ocr-rs](https://github.com/mg-chao/simd-paddle-ocr-rs)
 - [OpenCC](https://github.com/BYVoid/OpenCC) `TSCharacters.txt`：内嵌单字繁简映射，保证三端中文归一行为一致
 - [jieba](https://github.com/fxsjy/jieba) `dict.txt`：内嵌压缩中文词频表，用于三端一致的查询分词
 - [Tauri](https://tauri.app/)

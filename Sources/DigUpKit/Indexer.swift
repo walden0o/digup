@@ -81,12 +81,15 @@ public final class Indexer {
         self.store = store
         self.options = options
         self.makeEmbedder = makeEmbedder
-        // One folder per process ($TMPDIR/DigUp-<pid>, which the helper clears up after a process that died), and one
-        // in it per indexer: the helper runs two (the main index and the code index), and each clears its own away.
+        // One folder per indexer ($TMPDIR/DigUp-<pid>-<uuid>, which the helper clears up after a process that died).
+        // Flattening it lets each indexer remove its whole scratch folder rather than leave an empty process folder.
         scratch = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DigUp-\(ProcessInfo.processInfo.processIdentifier)")
-            .appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            .appendingPathComponent("DigUp-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)")
+        do {
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        } catch {
+            throw FailureText.Message(error)
+        }
         mediaVectorPolicy = (try? store.mediaVectorPolicySnapshot()) ?? MediaVectorPolicySnapshot()
     }
 

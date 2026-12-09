@@ -11,6 +11,7 @@ import Testing
         ])
         #expect(FailureText.describe(cocoa) == "Not enough temporary disk space for indexing")
         #expect(FailureText.describe(posix) == "Not enough temporary disk space for indexing")
+        #expect("\(FailureText.Message(cocoa))" == "Not enough temporary disk space for indexing")
         #expect(FailureText.isNoSpaceDetail(FailureText.noSpace))
         #expect(FailureText.isNoSpaceDetail("Error Domain=NSCocoaErrorDomain Code=640 ..."))
         #expect(FailureText.isNoSpaceDetail("copy failed: No space left on device"))

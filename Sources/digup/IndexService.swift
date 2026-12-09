@@ -203,12 +203,16 @@ final class IndexService: @unchecked Sendable {
         return yielded ? Set((try? part.store.pending(limit: nil, only: files).map(\.id)) ?? []) : []
     }
 
-    /// Scratch folders ($TMPDIR/DigUp-<pid>) of indexing processes that are gone (killed mid-batch).
+    /// Scratch folders ($TMPDIR/DigUp-<pid>-<uuid>, and the older DigUp-<pid> directories) of indexing processes
+    /// that are gone (killed mid-batch).
     private func removeStaleScratchFolders() {
         let temp = FileManager.default.temporaryDirectory
         for name in (try? FileManager.default.contentsOfDirectory(atPath: temp.path)) ?? [] {
-            guard name.hasPrefix("DigUp-"), let pid = Int32(name.dropFirst("DigUp-".count)),
-                  pid != ProcessInfo.processInfo.processIdentifier, Self.isGone(pid) else { continue }
+            guard name.hasPrefix("DigUp-") else { continue }
+            let suffix = name.dropFirst("DigUp-".count)
+            guard let pidText = suffix.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false).first,
+                  let pid = Int32(pidText), pid != ProcessInfo.processInfo.processIdentifier,
+                  Self.isGone(pid) else { continue }
             try? FileManager.default.removeItem(at: temp.appendingPathComponent(name))
         }
     }

@@ -4,6 +4,12 @@ import Foundation
 public enum FailureText {
     public static let noSpace = "Not enough temporary disk space for indexing"
 
+    /// `describe` as an error, for initialization failures that don't pass through a per-file outcome.
+    public struct Message: Error, CustomStringConvertible {
+        public let description: String
+        public init(_ error: Error) { description = FailureText.describe(error) }
+    }
+
     /// `error` shortened when its cause is clear. Foundation's no-space error includes the whole UserInfo chain and
     /// the temporary filename; what the person needs is the cause, not the temporary filename.
     public static func describe(_ error: Error) -> String {

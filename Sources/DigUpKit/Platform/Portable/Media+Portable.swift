@@ -43,6 +43,34 @@ enum FFmpeg {
         }
     }
 
+    /// Runs ffmpeg while it writes media pieces into `folder`, watching their total size. Unlike `run`, this is for
+    /// image2-style output: there is no useful stdout stream, and waiting on a pipe would prevent the quota scan.
+    static func runWritingFiles(_ tool: String?, _ arguments: [String], folder: URL, quota: MediaTempQuota) throws {
+        guard let tool else { throw ExtractError.unreadable("ffmpeg isn't installed (audio and video need it)") }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        do {
+            while process.isRunning {
+                try quota.scan(folder)
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        } catch {
+            process.terminate()
+            process.waitUntilExit()
+            throw error
+        }
+        process.waitUntilExit()
+        try quota.scan(folder)
+        guard process.terminationStatus == 0 else {
+            throw ExtractError.unreadable("\((tool as NSString).lastPathComponent) failed (\(process.terminationStatus))")
+        }
+    }
+
     /// The whole standard output, as text.
     static func output(_ tool: String?, _ arguments: [String]) throws -> String {
         var data = Data()
@@ -106,13 +134,13 @@ extension AudioExtractor {
     /// Decodes audio (a file, or a video's soundtrack) to 16 kHz mono through ffmpeg and writes `window`-second WAV
     /// pieces `hop` seconds apart, skipping silent ones; one model input ignores anything past 30 s, so windows stay
     /// ≤ 30 s. Streams: memory stays at one window, even for a 3-hour podcast.
-    static func windows(of url: URL, window: Double, hop: Double, minimum: Double = 2, to folder: URL) async throws
-        -> (pieces: [MediaPiece], duration: Double) {
-        try windowsSync(of: url, window: window, hop: hop, minimum: minimum, to: folder)
+    static func windows(of url: URL, window: Double, hop: Double, minimum: Double = 2, to folder: URL,
+                        quota: MediaTempQuota? = nil) async throws -> (pieces: [MediaPiece], duration: Double) {
+        try windowsSync(of: url, window: window, hop: hop, minimum: minimum, to: folder, quota: quota)
     }
 
-    static func windowsSync(of url: URL, window: Double, hop: Double, minimum: Double = 2, to folder: URL) throws
-        -> (pieces: [MediaPiece], duration: Double) {
+    static func windowsSync(of url: URL, window: Double, hop: Double, minimum: Double = 2, to folder: URL,
+                            quota: MediaTempQuota? = nil) throws -> (pieces: [MediaPiece], duration: Double) {
         guard MediaInfo.streams(of: url).audio else { return ([], 0) }
         let duration = MediaInfo.duration(of: url) ?? 0
         let windowSamples = Int(window * sampleRate), hopSamples = Int(hop * sampleRate)
@@ -124,6 +152,7 @@ extension AudioExtractor {
             guard rms(slice) > 0.003 else { return }   // ≈ −50 dBFS: silence isn't worth a vector
             let out = folder.appendingPathComponent(UUID().uuidString + ".wav")
             try writeWAV(slice, to: out)
+            try quota?.observe(out)
             pieces.append(MediaPiece(path: out.path, start: Double(offset) / sampleRate,
                                      end: Double(offset + count) / sampleRate))
         }
@@ -157,13 +186,13 @@ extension AudioExtractor {
 extension VideoExtractor {
     /// Samples a frame every `interval` seconds through ffmpeg and keeps one per shot: a frame that looks like the
     /// previous kept one (8×8 average hash within 4 bits) only extends it.
-    static func keyframes(of url: URL, every interval: Double, maxPixel: Int, maxFrames: Int = 1200, to folder: URL)
-        async throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
-        try keyframesSync(of: url, every: interval, maxPixel: maxPixel, maxFrames: maxFrames, to: folder)
+    static func keyframes(of url: URL, every interval: Double, maxPixel: Int, maxFrames: Int = 1200, to folder: URL,
+                          quota: MediaTempQuota? = nil) async throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
+        try keyframesSync(of: url, every: interval, maxPixel: maxPixel, maxFrames: maxFrames, to: folder, quota: quota)
     }
 
-    static func keyframesSync(of url: URL, every interval: Double, maxPixel: Int, maxFrames: Int = 1200, to folder: URL)
-        throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
+    static func keyframesSync(of url: URL, every interval: Double, maxPixel: Int, maxFrames: Int = 1200, to folder: URL,
+                              quota: MediaTempQuota? = nil) throws -> (frames: [MediaPiece], duration: Double, hasAudio: Bool) {
         let streams = MediaInfo.streams(of: url)
         let duration = MediaInfo.duration(of: url) ?? 0
         guard duration > 0, streams.video else { return ([], duration, streams.audio) }
@@ -174,28 +203,39 @@ extension VideoExtractor {
         // last frame at or before it (its default gives the last before the slot's middle, half a step later). Every
         // frame is decoded anyway, so reading from the start costs nothing over seeking to `first`, and an MPEG-TS has
         // no index: a seek there lands past the keyframe, and nothing decodes until the next one.
-        try FFmpeg.run(FFmpeg.ffmpeg, ["-v", "error", "-nostdin", "-i", url.path, "-an", "-vf",
-                                       "fps=fps=\(1 / step):start_time=\(first):round=up,"
-                                       + "scale=\(maxPixel):\(maxPixel):force_original_aspect_ratio=decrease",
-                                       "-q:v", "3", "-f", "image2", folder.appendingPathComponent(prefix + "%06d.jpg").path]) { _ in }
+        let arguments = ["-v", "error", "-nostdin", "-i", url.path, "-an", "-vf",
+                         "fps=fps=\(1 / step):start_time=\(first):round=up,"
+                         + "scale=\(maxPixel):\(maxPixel):force_original_aspect_ratio=decrease",
+                         "-q:v", "3", "-f", "image2", folder.appendingPathComponent(prefix + "%06d.jpg").path]
+        if let quota {
+            try FFmpeg.runWritingFiles(FFmpeg.ffmpeg, arguments, folder: folder, quota: quota)
+        } else {
+            try FFmpeg.run(FFmpeg.ffmpeg, arguments) { _ in }
+        }
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix(prefix) }.sorted()
         var frames: [MediaPiece] = []
         var lastHash: UInt64?
         for (index, name) in names.enumerated() {
-            let path = folder.appendingPathComponent(name).path
+            let file = folder.appendingPathComponent(name)
+            let path = file.path
             let start = first + Double(index) * step
             guard start < duration else {   // fps can fill a slot past the end
+                try quota?.observe(file)
                 try? FileManager.default.removeItem(atPath: path)
+                quota?.remove(file)
                 continue
             }
             if let image = RGBImage.load(path) {
                 let hash = image.averageHash()
                 if let lastHash, (hash ^ lastHash).nonzeroBitCount <= 4 {
+                    try quota?.observe(file)
                     try? FileManager.default.removeItem(atPath: path)
+                    quota?.remove(file)
                     continue
                 }
                 lastHash = hash
             }
+            try quota?.observe(file)
             frames.append(MediaPiece(path: path, start: start, end: duration))
         }
         // Each kept frame stands for the stretch until the next kept frame.

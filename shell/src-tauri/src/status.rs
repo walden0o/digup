@@ -33,6 +33,8 @@ pub struct Status {
     pub unfinished: u64,
     /// Text rows whose meaning vectors are still queued for phase 2.
     pub vector_queue: u64,
+    /// Media rows whose new meaning vectors are paused by folder rules (including recoverable missing work).
+    pub media_vectors_paused: u64,
     /// Chosen folders that aren't there now (an unplugged drive), and ones DigUp can't read: skipped, files kept.
     pub missing: Vec<String>,
     /// What the last sync left out under each chosen folder, by reason (the helper's `left_out`), for Settings.
@@ -59,6 +61,7 @@ impl Status {
             self.pending = count("pending");
             self.unfinished = count("unfinished");
             self.vector_queue = count("vector_queue");
+            self.media_vectors_paused = count("media_vectors_paused");
         }
         match event["event"].as_str().unwrap_or_default() {
             "scanning" if !matches!(self.activity, Activity::Failed(_)) => self.activity = Activity::Scanning,
@@ -229,6 +232,7 @@ impl Status {
             "pending": self.pending,
             "unfinished": self.unfinished,
             "vectorQueue": self.vector_queue,
+            "mediaVectorsPaused": self.media_vectors_paused,
             "measuring": self.measuring,
             "paused": self.paused,
             "heldUntil": self.held_until,

@@ -123,6 +123,7 @@ struct MediaVectorStatusSnapshot: Sendable {
     var rules: [MediaVectorPolicy]
     var hotspots: [MediaVectorWorkHotspot]
     var counts: MediaVectorQueueCounts
+    var unreachableRules: Set<String> = []
 }
 
 @MainActor @Observable
@@ -167,9 +168,12 @@ final class SettingsState {
             mediaStatus = await Task.detached { () -> MediaVectorStatusSnapshot? in
                 do {
                     let store = try IndexStore(directory: directory)
-                    return try MediaVectorStatusSnapshot(rules: store.mediaVectorPolicies(includeDisabled: false),
+                    let rules = try store.mediaVectorPolicies(includeDisabled: false)
+                    let unreachable = Set(rules.filter { !FileManager.default.fileExists(atPath: $0.path) }.map(\.path))
+                    return try MediaVectorStatusSnapshot(rules: rules,
                                                          hotspots: store.mediaVectorWorkHotspots(roots: mediaRoots),
-                                                         counts: store.mediaVectorQueueCounts())
+                                                         counts: store.mediaVectorQueueCounts(),
+                                                         unreachableRules: unreachable)
                 } catch {
                     return nil
                 }
@@ -511,7 +515,7 @@ private struct MediaVectorSettings: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                            if !FileManager.default.fileExists(atPath: rule.path) {
+                            if status.unreachableRules.contains(rule.path) {
                                 Text("Not reachable now — the drive may be offline or the mount point changed.")
                                     .font(.system(size: 10))
                                     .foregroundStyle(.orange)

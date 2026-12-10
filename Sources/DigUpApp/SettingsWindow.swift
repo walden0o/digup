@@ -511,6 +511,12 @@ private struct MediaVectorSettings: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
+                            if !FileManager.default.fileExists(atPath: rule.path) {
+                                Text("Not reachable now — the drive may be offline or the mount point changed.")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.orange)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         Spacer()
                         Button("Resume") { state.setMediaPaused(false, at: rule.path) }

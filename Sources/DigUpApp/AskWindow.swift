@@ -174,7 +174,8 @@ final class AskState {
     /// The answer with its citations as links (`digup-cite:N`).
     var attributedAnswer: AttributedString {
         var text = AttributedString()
-        for part in Answering.parts(of: answer, count: sources.count) {
+        let clean = Answering.normalizingCitations(in: answer, count: sources.count)
+        for part in Answering.parts(of: clean, count: sources.count) {
             switch part {
             case .text(let plain):
                 text += AttributedString(plain)

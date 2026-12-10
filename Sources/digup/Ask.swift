@@ -44,6 +44,7 @@ func ask(_ args: Arguments) throws {
         }
         return true
     }
+    answer = Answering.normalizingCitations(in: answer, count: sources.count)
     let cited = Answering.cited(in: answer, count: sources.count)
     if json {
         try printJSON(["question": question, "answer": answer, "sources": sources.map(sourceFields), "cited": cited,

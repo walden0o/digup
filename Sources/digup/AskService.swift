@@ -118,6 +118,7 @@ func askService(_ args: Arguments) -> Int32 {
                     emit(["id": id, "text": text])
                     return !requests.cancelled
                 }
+                answer = Answering.normalizingCitations(in: answer, count: sources.count)
                 let cited = Answering.cited(in: answer, count: sources.count)
                 emit(["id": id, "ok": true, "done": true, "cancelled": requests.cancelled, "answer": answer,
                       "sources": sources.map(sourceFields), "cited": cited,

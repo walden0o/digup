@@ -516,7 +516,7 @@ private struct MediaVectorSettings: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             if status.unreachableRules.contains(rule.path) {
-                                Text("Not reachable now — the drive may be offline or the mount point changed.")
+                                Text("Not reachable now (offline or moved). The rule still applies if this path returns.")
                                     .font(.system(size: 10))
                                     .foregroundStyle(.orange)
                                     .fixedSize(horizontal: false, vertical: true)

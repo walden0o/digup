@@ -230,7 +230,7 @@ function renderMedia() {
     text.append(element("div", "name", `Paused · ${(rule.modalities || []).join("/")}`),
                 element("div", "path", shown(rule.path)));
     if (rule.reachable === false) {
-      text.append(element("div", "states", "Not reachable now — the drive may be offline or the mount point changed."));
+      text.append(element("div", "states", "Not reachable now (offline or moved). The rule still applies if this path returns."));
     }
     const side = element("div", "side");
     const resume = element("button", "", "Resume");

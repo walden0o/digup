@@ -26,6 +26,7 @@ extension Rules {
     static func classify(_ url: URL, values: URLResourceValues?, options: IndexOptions) -> Classification {
         let ext = url.pathExtension.lowercased()
         if options.excludedExtensions.contains(ext) { return .skip("excluded type") }
+        if isSecret(url.lastPathComponent) { return .skip("key or password file") }
         if protectedExtensions.contains(ext) { return .skip("copy-protected") }
         // .ts / .mts are usually TypeScript. Only a real transport stream is video.
         if ext == "ts" || ext == "mts" || ext == "m2ts" {
@@ -38,7 +39,7 @@ extension Rules {
             if FileSystem.info(of: url.path)?.dataless == true { return .skip("in the cloud, not downloaded") }
             #endif
             if isMPEGTransportStream(url) { return .index(.video) }
-            if ext == "m2ts" { return .ignore }
+            if ext == "m2ts" { return .index(.file) }
             return options.includeLooseCode || options.includeCode ? .index(.doc) : .skip("code or data file")
         }
         if docExtensions.contains(ext) { return .index(.doc) }
@@ -54,7 +55,9 @@ extension Rules {
         if imageExtensions.contains(ext) { return .index(isScreenshot(url) ? .screenshot : .image) }
         if videoExtensions.contains(ext) { return .index(.video) }
         if audioExtensions.contains(ext) { return .index(.audio) }
-        return .ignore
+        // Installers, archives and other unknown binaries are still files someone may look for by name. The crawl
+        // records only their name and metadata; nothing here opens their bytes.
+        return .index(.file)
     }
 
     /// Only macOS marks screenshots; elsewhere their names tell (`screenshotPrefixes` covers Snipping Tool, Win+PrtScn,

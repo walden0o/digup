@@ -11,7 +11,7 @@
 | 中文与国内网络 | 支持通过 `DIGUP_HF_ENDPOINT` 或 `hfEndpoint` 使用 Hugging Face 镜像（如 `https://hf-mirror.com`）；修复中日韩语义索引相关问题；改进中文连写查询的关键词召回，整句没有索引命中时按相邻字对回退；修复长中文页和只命中文件名时的问答取段问题。 |
 | 搜索结果可解释 | 关键词命中高亮、句级命中预览、小索引下的语义分数 z-gate，减少“为什么给我这个结果”的不确定感。 |
 | 相似文件与音乐标签 | `digup similar` / macOS 结果右键 Find Similar；音乐文件的 artist/title/album/genre 标签索引。 |
-| 文档覆盖 | 老格式 `.doc/.xls/.ppt` 和损坏/异形 Office 文件可通过本机安装的 LibreOffice 兜底转换；Windows/Linux 使用 PDFium、miniz、stb 等便携解析层。 |
+| 文档覆盖 | 老格式 `.doc/.xls/.ppt` 和损坏/异形 Office 文件可通过本机安装的 LibreOffice 兜底转换；Windows/Linux 使用 PDFium、miniz、stb 等便携解析层。未知类型、压缩包、安装包只做文件名索引，不读取内容、不做语义向量。 |
 | 本地问答 | `digup ask` CLI 和 macOS Ask 窗口：先从索引检索段落，再由本机 Qwen2.5-3B-Instruct 生成带编号引用的回答；macOS 引用可打开内置 PDF 查看器并跳到对应页、高亮相关文字。 |
 | 性能与算力治理 | 第二阶段图片/扫描页向量与 extraction 重叠，扫描页渲染结果复用；混合 OCR 检测模型显著降低截图/扫描页成本。可按目录暂停新增图片/音频/视频语义向量，保留文件名、正文和 OCR 文本搜索，GUI 可查看热点、预览影响并恢复。 |
 | 模型分发 | 搜索模型和答案模型都固定版本、固定字节数和 SHA-256；下载支持断点续传。答案模型只在使用 Ask 时按需下载。 |
@@ -22,7 +22,7 @@
 | 能力 | macOS | Windows | Linux |
 |---|---:|---:|---:|
 | 语义搜索：照片、截图、PDF、文档、音频、视频 | ✅ | ✅ | ✅ |
-| 文件名和正文关键词搜索 | ✅ | ✅ | ✅ |
+| 文件名和正文关键词搜索（含未知类型/压缩包/安装包的文件名） | ✅ | ✅ | ✅ |
 | 中文连写查询关键词召回改进 | ✅ | ✅ | ✅ |
 | 代码搜索 | ✅ | ✅ | ✅ |
 | 音乐标签索引 | ✅ | ✅ | ✅ |
@@ -219,7 +219,7 @@ MIT。原始项目版权见 `LICENSE`；fork 的后续改动同样按 MIT 发布
 
 ## English summary
 
-捞起 (working technical codename: digup) is a local-first, cross-platform multimodal file search fork of [ARahim3/DigUp](https://github.com/ARahim3/DigUp). It searches photos, screenshots, PDFs, documents, spreadsheets, slides, audio, video and code by meaning, with local EmbeddingGemma 2 inference, keyword fallback, citations for local question answering, and no upload of user files.
+捞起 (working technical codename: digup) is a local-first, cross-platform multimodal file search fork of [ARahim3/DigUp](https://github.com/ARahim3/DigUp). It searches photos, screenshots, PDFs, documents, spreadsheets, slides, audio, video and code by meaning, with local EmbeddingGemma 2 inference, keyword fallback, citations for local question answering, and no upload of user files. Installers, archives and unknown file types are indexed by name only, never read for content or embedded.
 
 This fork adds Chinese-oriented retrieval fixes, Hugging Face mirror support, sentence/hit highlighting, Find Similar, music-tag indexing, LibreOffice fallback parsing, and a local RAG layer using Qwen2.5-3B-Instruct. The CLI already exposes search/similar/ask across platforms. The product direction is now to subtract unproven experimental surface first, then make the retained core consistent across macOS, Windows and Linux; the experimental Explore cluster view has been removed, while Ask remains a citation-first answer layer rather than a multi-turn assistant.
 

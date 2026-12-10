@@ -3,6 +3,8 @@ import Foundation
 /// What a file is, for indexing and for grouping results.
 public enum FileKind: String, CaseIterable, Sendable, Codable {
     case screenshot, image, pdf, doc, audio, video
+    /// Any other regular file. Only its name and folder are indexed; its bytes are never read or embedded.
+    case file
     /// Source code, a repo's docs and notebooks: only in the code index (`IndexOptions.code`).
     case code
 

@@ -612,6 +612,7 @@ function countsText(kinds) {
     part((kinds.image || 0) + (kinds.screenshot || 0), "picture", "pictures"),
     part(kinds.pdf, "PDF", "PDFs"),
     part(kinds.doc, "document", "documents"),
+    part(kinds.file, "other file", "other files"),
     part(kinds.audio, "recording", "recordings"),
     part(kinds.video, "video", "videos"),
     part(kinds.code, "file of code", "files of code"),

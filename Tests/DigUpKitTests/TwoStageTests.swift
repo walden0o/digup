@@ -39,6 +39,59 @@ import Testing
         return count
     }
 
+    @Test func unknownInstallerIsNameIndexedWithoutContentOrVectorWork() throws {
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let installer = files.appendingPathComponent("google-chrome-stable_current_amd64.deb")
+        try Data("zzcontentsecret".utf8).write(to: installer)
+        let store = try store("filename-only-index")
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { FakeEmbedder() })
+
+        let first = try indexer.sync([files])
+        #expect(first.added == 1)
+        #expect(first.queued.isEmpty)
+        let root = FolderSelection.realPath(files.standardizedFileURL.path)
+        let row = try #require(store.files(under: [root]).first)
+        #expect(row.kind == .file)
+        #expect(row.state == "done")
+        #expect(try found(store, "google") == [installer.path])
+        #expect(try found(store, "chrome") == [installer.path])
+        #expect(try found(store, "zzcontentsecret").isEmpty)
+        #expect(try tableCount(store, "segments") == 1)
+        #expect(try store.vectorQueueCount() == 0)
+        #expect(try store.counts().vectors == 0)
+
+        try Data("zzcontentsecret changed".utf8).write(to: installer)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(10)],
+                                              ofItemAtPath: installer.path)
+        let again = try indexer.sync([files])
+        #expect(again.changed == 0)
+        #expect(again.unchanged == 1)
+        #expect(again.queued.isEmpty)
+        let reread = try #require(store.files(under: [root]).first)
+        #expect(reread.state == "done")
+        #expect(reread.size == Int64("zzcontentsecret changed".utf8.count))
+
+        // Renaming onto a document extension changes the kind: the old filename-only state must not suppress content
+        // indexing, and the rename itself must not lose the row.
+        let text = files.appendingPathComponent("installer-notes.txt")
+        try FileManager.default.moveItem(at: installer, to: text)
+        let renamed = try indexer.sync([files])
+        #expect(renamed.moved == 1)
+        #expect(renamed.changed == 1)
+        #expect(renamed.queued == [row.id])
+        #expect(try indexer.run(only: Set(renamed.queued)) == ["done": 1])
+        #expect(try found(store, "zzcontentsecret") == [text.path])
+
+        let binary = files.appendingPathComponent("installer-notes.bin")
+        try FileManager.default.moveItem(at: text, to: binary)
+        let back = try indexer.sync([files])
+        #expect(back.moved == 1)
+        #expect(back.changed == 1)
+        #expect(back.queued.isEmpty)
+        #expect(try found(store, "zzcontentsecret").isEmpty)
+        #expect(try store.files(under: [root]).first?.state == "done")
+    }
+
     @Test func noSpaceFailureIsRetriedByTheNextSync() throws {
         _ = try document(text: "A short note that would need no temporary media files.")
         let store = try store("lowdisk-index")

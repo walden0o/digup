@@ -73,6 +73,8 @@ public enum Estimator {
             let before = estimate.seconds
             defer { estimate.kindSeconds[file.kind, default: 0] += estimate.seconds - before }
             switch file.kind {
+            case .file:
+                break   // name and folder only: no extraction, no vector work
             case .image: estimate.seconds += costs.image
             case .screenshot: estimate.seconds += costs.screenshot
             case .pdf:

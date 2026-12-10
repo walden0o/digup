@@ -8,10 +8,12 @@ nonisolated final class FolderWatcher: @unchecked Sendable {
     private var stream: FSEventStreamRef?
     private let handler: @Sendable ([Change]) -> Void
 
-    /// A path that changed, and whether it's a folder.
+    /// A path that changed, whether it's a folder, and whether its name or existence may have changed. FSEvents
+    /// reports content writes separately; filename-only files don't need a sync for those.
     struct Change: Sendable {
         let path: String
         let isFolder: Bool
+        let nameMayHaveChanged: Bool
     }
 
     init?(paths: [String], latency: TimeInterval, queue: DispatchQueue,
@@ -59,7 +61,12 @@ private nonisolated func folderWatcherCallback(
     let watcher = Unmanaged<FolderWatcher>.fromOpaque(info).takeUnretainedValue()
     let list = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
     watcher.received(list.enumerated().map { index, path in
-        FolderWatcher.Change(path: path,
-                             isFolder: flags[index] & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir) != 0)
+        let event = flags[index]
+        let nameFlags = FSEventStreamEventFlags(kFSEventStreamEventFlagItemCreated)
+            | FSEventStreamEventFlags(kFSEventStreamEventFlagItemRemoved)
+            | FSEventStreamEventFlags(kFSEventStreamEventFlagItemRenamed)
+        return FolderWatcher.Change(path: path,
+                                    isFolder: event & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir) != 0,
+                                    nameMayHaveChanged: event & nameFlags != 0)
     })
 }

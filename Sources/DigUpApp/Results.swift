@@ -153,18 +153,19 @@ struct ResultRow: Identifiable, Equatable {
 
 /// How results are grouped in the panel, and the kind filters in the window.
 enum ResultGroupKind: CaseIterable {
-    case screenshots, images, documents, video, audio
+    case screenshots, images, documents, otherFiles, video, audio
     /// Code search's results (the code index; a search of it never shows anything else).
     case code
 
-    /// The kinds of files the main index holds: the window's kind filters, ⌘2 to ⌘6.
-    static let files: [ResultGroupKind] = [.screenshots, .images, .documents, .video, .audio]
+    /// The kinds of files the main index holds: the window's kind filters, ⌘2 to ⌘7.
+    static let files: [ResultGroupKind] = [.screenshots, .images, .documents, .video, .audio, .otherFiles]
 
     init(_ kind: FileKind) {
         switch kind {
         case .screenshot: self = .screenshots
         case .image: self = .images
         case .pdf, .doc: self = .documents
+        case .file: self = .otherFiles
         case .video: self = .video
         case .audio: self = .audio
         case .code: self = .code
@@ -176,6 +177,7 @@ enum ResultGroupKind: CaseIterable {
         case .screenshots: "Screenshots"
         case .images: "Images"
         case .documents: "Documents"
+        case .otherFiles: "Files"
         case .video: "Video"
         case .audio: "Audio"
         case .code: "Code"
@@ -187,6 +189,7 @@ enum ResultGroupKind: CaseIterable {
         case .screenshots: FileKind.screenshot.symbol
         case .images: FileKind.image.symbol
         case .documents: FileKind.doc.symbol
+        case .otherFiles: FileKind.file.symbol
         case .video: FileKind.video.symbol
         case .audio: FileKind.audio.symbol
         case .code: FileKind.code.symbol
@@ -198,6 +201,7 @@ enum ResultGroupKind: CaseIterable {
         case .screenshots: [.screenshot]
         case .images: [.image]
         case .documents: [.pdf, .doc]
+        case .otherFiles: [.file]
         case .video: [.video]
         case .audio: [.audio]
         case .code: [.code]
@@ -254,6 +258,7 @@ extension FileKind {
         case .image: "Image"
         case .pdf: "PDF"
         case .doc: "Document"
+        case .file: "File"
         case .audio: "Audio"
         case .video: "Video"
         case .code: "Code"
@@ -266,6 +271,7 @@ extension FileKind {
         case .image: "photo"
         case .pdf: "doc.richtext"
         case .doc: "doc.text"
+        case .file: "doc"
         case .audio: "waveform"
         case .video: "film"
         case .code: "chevron.left.forwardslash.chevron.right"

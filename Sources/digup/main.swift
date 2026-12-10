@@ -483,6 +483,7 @@ func media(_ args: Arguments) throws {
                 ["path": rule.path,
                  "modalities": MediaVectorKind.allCases.filter(rule.modalities.contains).map(\.rawValue),
                  "enabled": rule.enabled,
+                 "reachable": FileManager.default.fileExists(atPath: rule.path),
                  "updated_at": rule.updatedAt]
             }
             let hotspotRows: [[String: Any]] = hotspots.map { spot in
@@ -516,7 +517,8 @@ func media(_ args: Arguments) throws {
             print("rules:")
             for rule in rules {
                 let kinds = MediaVectorKind.allCases.filter(rule.modalities.contains).map(\.rawValue).joined(separator: ",")
-                print("  \(rule.enabled ? "paused" : "resumed")  \(kinds)  \(tilde(rule.path))")
+                let reachable = FileManager.default.fileExists(atPath: rule.path) ? "" : "  (not reachable now)"
+                print("  \(rule.enabled ? "paused" : "resumed")  \(kinds)  \(tilde(rule.path))\(reachable)")
             }
         }
         print("media vector work: \(number(counts.active)) active · \(number(counts.paused)) paused"

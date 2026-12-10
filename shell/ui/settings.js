@@ -229,6 +229,9 @@ function renderMedia() {
     const text = element("div", "text");
     text.append(element("div", "name", `Paused · ${(rule.modalities || []).join("/")}`),
                 element("div", "path", shown(rule.path)));
+    if (rule.reachable === false) {
+      text.append(element("div", "states", "Not reachable now (offline or moved). The rule still applies if this path returns."));
+    }
     const side = element("div", "side");
     const resume = element("button", "", "Resume");
     resume.onclick = () => changeMediaRule("media_resume", rule.path);

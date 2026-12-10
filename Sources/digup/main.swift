@@ -486,11 +486,14 @@ func media(_ args: Arguments) throws {
                  "updated_at": rule.updatedAt]
             }
             let hotspotRows: [[String: Any]] = hotspots.map { spot in
-                ["path": spot.path, "active": spot.active, "paused": spot.paused,
-                 "active_images": spot.activeImages, "paused_images": spot.pausedImages,
-                 "active_media": spot.activeMedia, "paused_media": spot.pausedMedia,
-                 "active_audio": spot.activeAudio, "paused_audio": spot.pausedAudio,
-                 "active_video": spot.activeVideo, "paused_video": spot.pausedVideo]
+                var row: [String: Any] = ["path": spot.path, "active": spot.active, "paused": spot.paused,
+                                          "depth": spot.depth,
+                                          "active_images": spot.activeImages, "paused_images": spot.pausedImages,
+                                          "active_media": spot.activeMedia, "paused_media": spot.pausedMedia,
+                                          "active_audio": spot.activeAudio, "paused_audio": spot.pausedAudio,
+                                          "active_video": spot.activeVideo, "paused_video": spot.pausedVideo]
+                if let parent = spot.parent { row["parent"] = parent }
+                return row
             }
             let object: [String: Any] = [
                 "revision": revision,

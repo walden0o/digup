@@ -111,10 +111,13 @@ public struct MediaVectorWorkHotspot: Sendable {
     public let pausedAudio: Int
     public let activeVideo: Int
     public let pausedVideo: Int
+    /// The nearest hotspot in the same result whose folder contains this one, for transparent nested display.
+    public let parent: String?
+    public let depth: Int
 
     public init(path: String, active: Int, paused: Int, activeImages: Int, pausedImages: Int,
                 activeMedia: Int, pausedMedia: Int, activeAudio: Int = 0, pausedAudio: Int = 0,
-                activeVideo: Int = 0, pausedVideo: Int = 0) {
+                activeVideo: Int = 0, pausedVideo: Int = 0, parent: String? = nil, depth: Int = 0) {
         self.path = path
         self.active = active
         self.paused = paused
@@ -126,6 +129,8 @@ public struct MediaVectorWorkHotspot: Sendable {
         self.pausedAudio = pausedAudio
         self.activeVideo = activeVideo
         self.pausedVideo = pausedVideo
+        self.parent = parent
+        self.depth = depth
     }
 
     public var total: Int { active + paused }

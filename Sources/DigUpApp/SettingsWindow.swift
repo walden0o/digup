@@ -526,6 +526,11 @@ private struct MediaVectorSettings: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
+                            if let parent = spot.parent {
+                                Text("Nested inside “\((parent as NSString).lastPathComponent)”")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
@@ -536,6 +541,7 @@ private struct MediaVectorSettings: View {
                             Button("Pause new vectors") { state.setMediaPaused(true, at: spot.path) }
                         }
                     }
+                    .padding(.leading, CGFloat(spot.depth) * 16)
                 }
                 if let problem = state.mediaProblem {
                     Text(problem)

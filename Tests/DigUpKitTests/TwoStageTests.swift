@@ -916,6 +916,31 @@ import Testing
         #expect(IndexStore.mediaHotspotFolder(for: "/tmp/example/output/run", rootSpellings: ["/"]) == "/tmp/example")
     }
 
+    @Test func nestedMediaHotspotsKeepPreciseCountsAndShowAncestry() throws {
+        let root = files.appendingPathComponent("media-hotspot-nesting-root")
+        let shallow = root.appendingPathComponent("project")
+        let deep = root.appendingPathComponent("project/output/run/img")
+        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+        let fixture = ImageTests.pictures.appendingPathComponent("blank-300.png")
+        try FileManager.default.copyItem(at: fixture, to: shallow.appendingPathComponent("shallow.png"))
+        try FileManager.default.copyItem(at: fixture, to: deep.appendingPathComponent("deep.png"))
+        let store = try store("media-hotspot-nesting-index")
+        let indexer = try Indexer(store: store, options: IndexOptions(), makeEmbedder: { FakeEmbedder() })
+        indexer.defersVectors = true
+
+        #expect(try indexer.sync([root]).added == 2)
+        #expect(try indexer.run() == ["done": 2])
+        let spots = try store.mediaVectorWorkHotspots(roots: [root.path])
+        #expect(spots.count == 2)
+        #expect(spots.first?.path == shallow.path)
+        #expect(spots.first?.activeImages == 1)
+        #expect(spots.first?.parent == nil)
+        #expect(spots.last?.path == root.appendingPathComponent("project/output").path)
+        #expect(spots.last?.activeImages == 1)
+        #expect(spots.last?.parent == shallow.path)
+        #expect(spots.last?.depth == 1)
+    }
+
     @Test func movingAPendingImageIntoAPausedFolderPausesItsVectorJob() throws {
         let root = files.appendingPathComponent("media-policy-move-job")
         let active = root.appendingPathComponent("active")

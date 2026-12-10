@@ -242,10 +242,12 @@ function renderMedia() {
     const active = spot.active || 0;
     if (!active) continue;
     const row = element("div", "row");
+    row.style.paddingLeft = `${12 + (spot.depth || 0) * 16}px`;
     const text = element("div", "text");
     const detail = mediaBreakdown(spot, mediaStatus.queue?.active || 0);
     text.append(element("div", "name", nameOf(spot.path)),
                 element("div", "path", shown(spot.path)));
+    if (spot.parent) text.append(element("div", "states", `Nested inside “${nameOf(spot.parent)}”`));
     const side = element("div", "side");
     const pause = element("button", "", "Pause new vectors");
     pause.onclick = () => changeMediaRule("media_pause", spot.path);

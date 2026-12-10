@@ -1410,10 +1410,52 @@ public final class IndexStore {
                                                    activeVideo: counts.activeVideo,
                                                    pausedVideo: counts.pausedVideo))
         }
-        hotspots.sort { left, right in
-            left.total == right.total ? left.path < right.path : left.total > right.total
+        // Nested hotspots are disjoint counts, but showing them as unrelated rows makes users think the work is
+        // duplicated. Keep the precise rows and expose their nearest hotspot parent instead of merging them away.
+        let hotspotPaths = Set(hotspots.map(\.path))
+        var parentByPath: [String: String] = [:]
+        for spot in hotspots {
+            var ancestor = FolderSelection.parent(spot.path)
+            while !ancestor.isEmpty {
+                if hotspotPaths.contains(ancestor) {
+                    parentByPath[spot.path] = ancestor
+                    break
+                }
+                let next = FolderSelection.parent(ancestor)
+                if next == ancestor { break }
+                ancestor = next
+            }
         }
-        return Array(hotspots.prefix(limit))
+        func depth(of path: String) -> Int {
+            var depth = 0, path = path
+            while let parent = parentByPath[path] {
+                depth += 1
+                path = parent
+            }
+            return depth
+        }
+        hotspots = hotspots.map { spot in
+            MediaVectorWorkHotspot(path: spot.path, active: spot.active, paused: spot.paused,
+                                   activeImages: spot.activeImages, pausedImages: spot.pausedImages,
+                                   activeMedia: spot.activeMedia, pausedMedia: spot.pausedMedia,
+                                   activeAudio: spot.activeAudio, pausedAudio: spot.pausedAudio,
+                                   activeVideo: spot.activeVideo, pausedVideo: spot.pausedVideo,
+                                   parent: parentByPath[spot.path], depth: depth(of: spot.path))
+        }
+        var children: [String?: [MediaVectorWorkHotspot]] = [:]
+        for spot in hotspots { children[spot.parent, default: []].append(spot) }
+        for key in children.keys {
+            children[key]?.sort { left, right in
+                left.total == right.total ? left.path < right.path : left.total > right.total
+            }
+        }
+        var ordered: [MediaVectorWorkHotspot] = []
+        func visit(_ spot: MediaVectorWorkHotspot) {
+            ordered.append(spot)
+            for child in children[spot.path] ?? [] { visit(child) }
+        }
+        for root in children[nil] ?? [] { visit(root) }
+        return Array(ordered.prefix(limit))
     }
 
     /// The bounded root-relative prefix a hotspot represents. Two components balance actionability with merging:

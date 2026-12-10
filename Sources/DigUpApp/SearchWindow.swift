@@ -129,7 +129,8 @@ final class SearchWindowController: NSObject, NSWindowDelegate {
             toggleQuickLook()
         case 16 where modifiers == .command:   // ⌘Y
             toggleQuickLook()
-        case 18, 19, 20, 21, 23, 22, 26 where modifiers == .command:   // ⌘1 all, ⌘2…⌘7 one kind
+        case 18, 19, 20, 21, 23, 22, 26:   // ⌘1 all, ⌘2…⌘7 one kind
+            guard modifiers == .command else { return false }
             let kinds: [ResultGroupKind?] = [nil] + ResultGroupKind.files
             let index = [18, 19, 20, 21, 23, 22, 26].firstIndex(of: Int(event.keyCode)) ?? 0   // key codes of 1…7
             search.filter = kinds[index]

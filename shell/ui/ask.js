@@ -70,6 +70,44 @@ function citation(number) {
   return state.sources.find((source) => source.number === number);
 }
 
+// The small answer model sometimes starts with a citation or repeats the same one. Clean only that noise: citations
+// before the answer move to the end, and a passage is shown as cited at most once. Answer text itself is never dropped.
+function normalizeCitations(text, count) {
+  const trimmed = text.trim(), lower = trimmed.toLowerCase();
+  if (trimmed.startsWith("资料中没有相关信息") || lower.startsWith("the files don't say")
+      || lower.startsWith("the passages don't contain")) {
+    return trimmed.replace(/\[(\d{1,2})\]/g, "").trim();
+  }
+  const pattern = /\[(\d{1,2})\]/g;
+  let out = "", at = 0, match;
+  let started = false;
+  const seen = new Set(), leading = [];
+  while ((match = pattern.exec(text))) {
+    const before = text.slice(at, match.index);
+    out += before;
+    if (/\S/.test(before)) started = true;
+    const number = Number(match[1]);
+    if (number < 1 || number > count) {
+      out += match[0];
+    } else if (!started) {
+      leading.push(number);
+    } else if (!seen.has(number)) {
+      seen.add(number);
+      out += match[0];
+    }
+    at = pattern.lastIndex;
+  }
+  const rest = text.slice(at);
+  out += rest;
+  out = out.trim();
+  for (const number of leading) {
+    if (seen.has(number)) continue;
+    out += (out ? " " : "") + `[${number}]`;
+    seen.add(number);
+  }
+  return out.trim();
+}
+
 function openSource(source) {
   if (!source) return;
   const pdf = source.kind === "pdf" || source.kind === "doc";
@@ -83,7 +121,7 @@ function openSource(source) {
 
 function renderAnswer() {
   $answer.replaceChildren();
-  const text = state.answer;
+  const text = normalizeCitations(state.answer, state.sources.length);
   const pattern = /\[(\d{1,2})\]/g;
   let at = 0, match;
   while ((match = pattern.exec(text))) {

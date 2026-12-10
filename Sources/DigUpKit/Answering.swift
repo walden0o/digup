@@ -131,7 +131,9 @@ public enum Answering {
     static let system = """
         你是 DigUp 的本地文件问答助手。只根据用户给出的资料回答问题,不要使用资料以外的知识,不要编造。
         先用完整的句子写出答案本身(数字、名称、日期照资料原样写出),再在句末用方括号标出它来自哪条资料的编号,例如 [1] 或 [2][3]。不要只回答编号。
-        资料里找不到答案时,直接说明资料中没有相关信息。
+        引用编号只能放在句末,不能放在句首或句中;同一句话不要重复引用同一编号。
+        例如,若资料写“会议在周五下午三点开始”,答案是“会议在周五下午三点开始。[1]”,而不是“周五下午三点来自[1]”。
+        资料里找不到答案时,直接说明资料中没有相关信息,不要引用编号。
         用提问所用的语言回答(中文问题用中文回答,English questions in English),简洁、直接。
         """
 
@@ -139,8 +141,9 @@ public enum Answering {
         You are DigUp's assistant for questions about local files. Answer only from the passages the user gives: \
         no outside knowledge, nothing made up. Write the answer itself in full sentences (numbers, names and dates \
         as the passages write them), then cite the passage it comes from in square brackets at the end of the \
-        sentence, e.g. [1] or [2][3]. Never answer with only a number. If the passages don't contain the answer, \
-        say that the files don't say. Answer in the question's language, briefly and directly.
+        sentence, e.g. [1] or [2][3]. Never answer with only a number. Put citations only at the end of a sentence, \
+        never at its start or inside it, and never cite the same passage twice in one sentence. If the passages \
+        don't contain the answer, say that the files don't say, without citing a passage. Answer in the question's language, briefly and directly.
         """
 
     /// The chat for one question: the rules, then the numbered passages and the question. In Chinese for a question
@@ -157,7 +160,7 @@ public enum Answering {
         return [
             ChatMessage(role: "system", content: system),
             ChatMessage(role: "user", content: "资料:\n\n\(passages)\n\n问题:\(question)\n\n"
-                        + "(只依据上面的资料,用完整的句子回答,并在句末用 [编号] 标出出处。)"),
+                        + "(只依据上面的资料,用完整的句子回答,并在句末用资料编号标出出处,例如 [1]。)"),
         ]
     }
 
@@ -176,6 +179,47 @@ public enum Answering {
             .filter { $0.count >= 4 }
         var seen = Set<String>()
         return Array(phrases.filter { seen.insert($0).inserted }.sorted { $0.count > $1.count }.prefix(limit))
+    }
+
+    /// The answer with small-model citation noise cleaned up. A citation before the answer has no sentence to belong
+    /// to, so it moves to the end; later repeats of a number already cited are dropped. The surviving citation text
+    /// is normalized to `[n]`, which `parts` reads back. This is display cleanup only: it never drops answer text.
+    public static func normalizingCitations(in answer: String, count: Int) -> String {
+        let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let noEvidence = trimmed.hasPrefix("资料中没有相关信息") || lower.hasPrefix("the files don't say")
+            || lower.hasPrefix("the passages don't contain")
+        if noEvidence {
+            return parts(of: answer, count: count).map { part -> String in
+                if case .text(let text) = part { return text }
+                return ""
+            }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var out = ""
+        var seen = Set<Int>()
+        var leading: [Int] = []
+        var started = false
+        for part in parts(of: answer, count: count) {
+            switch part {
+            case .text(let text):
+                out += text
+                if text.contains(where: { !$0.isWhitespace }) { started = true }
+            case .cite(let number):
+                guard started else {
+                    leading.append(number)
+                    continue
+                }
+                guard seen.insert(number).inserted else { continue }
+                out += "[\(number)]"
+            }
+        }
+        out = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        for number in leading where !seen.contains(number) {
+            if !out.isEmpty { out += " " }
+            out += "[\(number)]"
+            seen.insert(number)
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// The answer split at its citations: "[1]", "[1, 2]", "[1][2]", "【1】", "[1、2]". Numbers outside

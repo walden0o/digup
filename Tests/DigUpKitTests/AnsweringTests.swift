@@ -67,6 +67,8 @@ import Testing
         #expect(messages[1].content.contains("[1] 租房合同.txt\n月租金6800元"))
         #expect(messages[1].content.contains("[2] b.md\nHangzhou"))
         #expect(messages[1].content.contains("问题:月租金多少?"))
+        // A meta-placeholder written as a literal bracketed example is one a small model can copy into the answer.
+        #expect(!messages[1].content.contains("[编号]"))
     }
 
     @Test func radicalsFoldAfterTheMatchIsFound() {
@@ -86,6 +88,18 @@ import Testing
         #expect(sources[0].text.contains("Ｇｒｏｋｉｐｅｄｉａ is hosted in Hangzhou"))
         #expect(sources[0].text.contains("10⁶"))
         #expect(!sources[0].text.hasPrefix("ordinary"))
+    }
+
+    @Test func citationNoiseIsNormalizedWithoutDroppingTheAnswer() {
+        #expect(Answering.normalizingCitations(in: "47.6 伏来自[1]。 [1]", count: 1) == "47.6 伏来自[1]。")
+        let english = "[1] The calibration voltage is 47.6 volts. [1] [1]"
+        #expect(Answering.normalizingCitations(in: english, count: 1)
+                == "The calibration voltage is 47.6 volts. [1]")
+        #expect(Answering.normalizingCitations(in: "[2] The answer is ready.", count: 2)
+                == "The answer is ready. [2]")
+        #expect(Answering.normalizingCitations(in: "One [1] two [2][1] three", count: 2) == "One [1] two [2] three")
+        #expect(Answering.normalizingCitations(in: "Unknown [9] stays", count: 2) == "Unknown [9] stays")
+        #expect(Answering.normalizingCitations(in: "资料中没有相关信息。[1]", count: 1) == "资料中没有相关信息。")
     }
 
     @Test func citationsSplitTheAnswer() {

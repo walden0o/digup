@@ -221,7 +221,11 @@ import Testing
         try write("short/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc5")
         try write("short/notes.md", "keep")
         for options in [IndexOptions(), codeOptions] {
-            #expect(crawlNames(options) == ["ordinary/notes.md", "short/notes.md"])
+            // Only the exact signature makes a cache directory. Malformed tags are filename-only files in the main
+            // index now; the code index still leaves unknown types out.
+            let expected = options.code ? ["ordinary/notes.md", "short/notes.md"]
+                : ["ordinary/CACHEDIR.TAG", "ordinary/notes.md", "short/CACHEDIR.TAG", "short/notes.md"]
+            #expect(crawlNames(options) == expected)
             let root = folder.appendingPathComponent("cache")
             #expect(Crawler.crawl([root], options: options).candidates.isEmpty)
             #expect(!Rules.isWalked(root.path + "/nested/notes.md", root: folder.path, home: "", excluded: []))

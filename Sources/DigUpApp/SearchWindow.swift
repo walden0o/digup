@@ -129,11 +129,11 @@ final class SearchWindowController: NSObject, NSWindowDelegate {
             toggleQuickLook()
         case 16 where modifiers == .command:   // ⌘Y
             toggleQuickLook()
-        case 18...23 where modifiers == .command:   // ⌘1 all, ⌘2…⌘6 one kind
+        case 18...23, 26 where modifiers == .command:   // ⌘1 all, ⌘2…⌘7 one kind
             let kinds: [ResultGroupKind?] = [nil] + ResultGroupKind.files
-            let index = [18, 19, 20, 21, 23, 22].firstIndex(of: Int(event.keyCode)) ?? 0   // key codes of 1…6
+            let index = [18, 19, 20, 21, 23, 22, 26].firstIndex(of: Int(event.keyCode)) ?? 0   // key codes of 1…7
             search.filter = kinds[index]
-        case 26 where modifiers == .command && app.model.hasCode:   // ⌘7: code
+        case 28 where modifiers == .command && app.model.hasCode:   // ⌘8: code
             search.filter = .code
         case 8 where modifiers == .command && search.navigated:   // ⌘C
             guard let row = search.selectedRow else { return false }
@@ -546,7 +546,7 @@ private struct KindFilters: View {
             if showsCode {
                 Divider().frame(height: 16).padding(.horizontal, 4)
                 chip(title: "Code", symbol: FileKind.code.symbol, count: search.isCode ? search.counts[.code] : nil,
-                     selected: search.isCode, shortcut: 7) {
+                     selected: search.isCode, shortcut: 8) {
                     search.filter = search.filter == .code ? nil : .code
                 }
             }

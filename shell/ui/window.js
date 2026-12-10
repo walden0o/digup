@@ -13,18 +13,19 @@ const FILTERS = [
   { key: "documents", title: "Documents", kinds: ["pdf", "doc"], icon: "doc" },
   { key: "video", title: "Video", kinds: ["video"], icon: "video" },
   { key: "audio", title: "Audio", kinds: ["audio"], icon: "audio" },
+  { key: "files", title: "Files", kinds: ["file"], icon: "doc" },
 ];
-const FILTER_OF_KIND = { screenshot: "screenshots", image: "images", pdf: "documents", doc: "documents", video: "video",
-                         audio: "audio" };
+const FILTER_OF_KIND = { screenshot: "screenshots", image: "images", pdf: "documents", doc: "documents", file: "files",
+                         video: "video", audio: "audio" };
 const EXAMPLES = [
   ["a screenshot of an error message", "screenshots"], ["receipt", "documents"], ["whiteboard notes", "images"],
   ["someone laughing", "audio"], ["a dog on the beach", "video"], ["slides about the budget", "documents"],
 ];
 /// What the home counts, in this order: "136 screenshots, 104 images, 25 PDFs…"
-const KIND_ORDER = ["screenshot", "image", "pdf", "doc", "audio", "video", "code"];
+const KIND_ORDER = ["screenshot", "image", "pdf", "doc", "audio", "video", "file", "code"];
 const COUNTED = { screenshot: ["screenshot", "screenshots"], image: ["image", "images"], pdf: ["PDF", "PDFs"],
-                  doc: ["document", "documents"], audio: ["audio file", "audio files"], video: ["video", "videos"],
-                  code: ["code file", "code files"] };
+                  doc: ["document", "documents"], file: ["file", "files"], audio: ["audio file", "audio files"],
+                  video: ["video", "videos"], code: ["code file", "code files"] };
 const SEARCH_ICON = '<svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="M15 15 L20.5 20.5"/></svg>';
 
 const $ = (id) => document.getElementById(id);
@@ -202,7 +203,7 @@ function renderBar() {
   if (state.info.hasCode) {
     $kinds.append(element("span", "divider"));
     $kinds.append(chip("Code", "code", code ? state.counts.code : null, code,
-                       () => setFilter(state.filter === "code" ? null : "code"), 7));
+                       () => setFilter(state.filter === "code" ? null : "code"), 8));
   }
 }
 
@@ -1044,12 +1045,12 @@ document.addEventListener("keydown", (event) => {
   }
   if (modifier && !event.altKey && !event.shiftKey) {
     const number = Number(event.key);
-    if (number >= 1 && number <= 6) {
+    if (number >= 1 && number <= 7) {
       event.preventDefault();
       setFilter(number === 1 ? null : FILTERS[number - 2].key);
       return;
     }
-    if (number === 7 && state.info.hasCode) {
+    if (number === 8 && state.info.hasCode) {
       event.preventDefault();
       setFilter("code");
       return;

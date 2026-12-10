@@ -137,6 +137,7 @@ extension FileKind {
         case .image: one ? "image" : "images"
         case .pdf: one ? "PDF" : "PDFs"
         case .doc: one ? "document" : "documents"
+        case .file: one ? "file" : "files"
         case .audio: one ? "audio file" : "audio files"
         case .video: one ? "video" : "videos"
         case .code: one ? "code file" : "code files"

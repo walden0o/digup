@@ -29,11 +29,14 @@ import Testing
         }
         try handle.truncate(atOffset: 1 << 31)
         try handle.close()
-        // Unsupported files must not crash discovery before classification either.
+        // Unknown binary types are filename-indexed now, and must not crash discovery before classification either.
         try fm.moveItem(at: large, to: root.appendingPathComponent("large.bin", isDirectory: false))
         let report = Crawler.crawl([root], options: IndexOptions())
-        #expect(report.candidates.map { URL(fileURLWithPath: $0.path).lastPathComponent } == ["notes.txt"])
-        #expect(report.skipped["other type"] == 1)
+        let byName = Dictionary(uniqueKeysWithValues: report.candidates.map {
+            (URL(fileURLWithPath: $0.path).lastPathComponent, $0.kind)
+        })
+        #expect(byName == ["large.bin": .file, "notes.txt": .doc])
+        #expect(report.skipped["other type"] == nil)
     }
 
     @Test func skippedDirectoriesDoNotHideTheirSiblings() throws {

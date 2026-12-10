@@ -731,17 +731,33 @@ public final class IndexStore {
         return out
     }
 
-    /// Adds a file (pending) and returns its id.
+    /// Adds a file and its name row. Filename-only files are done at once: there is no content extraction to wait for.
     @discardableResult
     public func insert(_ file: Candidate) throws -> Int64 {
         try db.transaction {   // the row and its name entry together
-            try db.run("INSERT INTO files(path, kind, size, mtime, inode, device) VALUES(?, ?, ?, ?, ?, ?)",
-                       [.text(file.path), .text(file.kind.rawValue), .int(file.size), .double(file.mtime),
-                        .int(Int64(bitPattern: file.inode)), .int(Int64(bitPattern: file.device))])
+            let nameOnly = file.kind == .file
+            try db.run("""
+                INSERT INTO files(path, kind, size, mtime, inode, device, state, indexed_at)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                """, [.text(file.path), .text(file.kind.rawValue), .int(file.size), .double(file.mtime),
+                       .int(Int64(bitPattern: file.inode)), .int(Int64(bitPattern: file.device)),
+                       .text(nameOnly ? "done" : "pending"),
+                       nameOnly ? .double(Date().timeIntervalSince1970) : .null])
             let id = db.lastInsertID
             try addNameRow(file: id, path: file.path)
             return id
         }
+    }
+
+    /// Refreshes a filename-only row's metadata after the bytes changed. Its searchable text is only the path, which
+    /// did not change, so the name segment and the done state stay as they are.
+    public func updateNameOnly(_ id: Int64, as file: Candidate) throws {
+        try db.run("""
+            UPDATE files SET kind = ?, size = ?, mtime = ?, inode = ?, device = ?, state = 'done', detail = NULL,
+                info = NULL, indexed_at = ? WHERE id = ?
+            """, [.text(file.kind.rawValue), .int(file.size), .double(file.mtime),
+                   .int(Int64(bitPattern: file.inode)), .int(Int64(bitPattern: file.device)),
+                   .double(Date().timeIntervalSince1970), .int(id)])
     }
 
     /// The file changed on disk: drop what was extracted from it and queue it again.

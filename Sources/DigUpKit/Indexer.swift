@@ -136,7 +136,15 @@ public final class Indexer {
         try store.db.transaction {
             for file in crawl.candidates {
                 if let row = byPath[file.path] {
-                    if row.size != file.size || abs(row.mtime - file.mtime) > 0.001 || row.kind != file.kind {
+                    if row.kind == .file && file.kind == .file {
+                        // Filename-only rows have nothing to re-extract when bytes change: the searchable text is the
+                        // unchanged path. Refresh the displayed metadata, but never put them through the model pipeline.
+                        if row.size != file.size || abs(row.mtime - file.mtime) > 0.001 || row.inode != file.inode
+                            || row.device != file.device || row.state != "done" {
+                            try store.updateNameOnly(row.id, as: file)
+                        }
+                        summary.unchanged += 1
+                    } else if row.size != file.size || abs(row.mtime - file.mtime) > 0.001 || row.kind != file.kind {
                         try store.requeue(row.id, as: file)
                         summary.changed += 1
                         summary.queued.append(row.id)
@@ -156,10 +164,22 @@ public final class Indexer {
                 } else if let row = byInode["\(file.device):\(file.inode)"], !seen.contains(row.path),
                           !movedFrom.contains(row.path), row.size == file.size, abs(row.mtime - file.mtime) < 0.001 {
                     try store.move(row.id, to: file.path)
+                    if row.kind != file.kind {
+                        // Renaming can change what the file is (notes.txt → package.bin). Drop the old kind's extracted
+                        // text/vectors; a filename-only target settles immediately instead of entering the pipeline.
+                        try store.requeue(row.id, as: file)
+                        if file.kind == .file {
+                            try store.finish(row.id, state: "done")
+                        } else {
+                            summary.queued.append(row.id)
+                        }
+                        summary.changed += 1
+                    }
                     movedFrom.insert(row.path)
                     summary.moved += 1
                 } else {
-                    summary.queued.append(try store.insert(file))
+                    let id = try store.insert(file)
+                    if file.kind != .file { summary.queued.append(id) }
                     summary.added += 1
                 }
             }
@@ -1175,6 +1195,12 @@ public final class Indexer {
                         ? try audioWindows(of: url, window: window, hop: hop, to: folder, quota: quota).pieces
                         : []
                     prepared.payload = .video(frames: frames, sound: sound, duration: duration)
+                }
+            case .file:
+                // Normally these rows are already done when the crawl inserts them. This is the recovery path for a
+                // type transition or an interrupted older write: keep the existing name row and settle the file.
+                for slot in batch.indices {
+                    prepared.outcomes[slot] = Outcome(state: "done", detail: nil)
                 }
             case .code:
                 prepared.payload = .code(try CodeExtractor.read(url, options: options))

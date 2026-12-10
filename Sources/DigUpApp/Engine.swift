@@ -490,7 +490,8 @@ nonisolated final class Engine: @unchecked Sendable {
         let types = Set(lock.withLock { excludedTypes })
         let paths = changes.filter { change in
             watchedRoots.contains { Rules.isWalked(change.path, root: $0, home: home, excluded: watchedSkips) }
-                && Rules.changeMayMatter(change.path, isFolder: change.isFolder, excludedExtensions: types)
+                && Rules.changeMayMatter(change.path, isFolder: change.isFolder, excludedExtensions: types,
+                                         nameMayHaveChanged: change.nameMayHaveChanged)
         }.map(\.path)
         guard !paths.isEmpty else { return }
         log("watch: \(paths.count) changed (\((paths.first as NSString?)?.lastPathComponent ?? ""))")

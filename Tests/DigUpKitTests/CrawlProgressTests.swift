@@ -33,10 +33,12 @@ import Testing
         #expect(observed.candidates.map(\.path) == baseline.candidates.map(\.path))
         #expect(observed.skipped == baseline.skipped)
         #expect(observed.skippedFolders == baseline.skippedFolders)
-        #expect(observed.skipped == ["other type": 1])   // folders are counted in skippedFolders, not as files
+        #expect(observed.skipped.isEmpty)   // folders are counted in skippedFolders, not as files
         #expect(observed.skippedFolders == ["excluded folder": 1])
         #expect(observed.leftOut[root.path]?["folders excluded folder"] == 1)
-        #expect(observed.candidates.map(\.path) == [FolderSelection.realPath(root.appendingPathComponent("keep.txt").path)])
+        let candidates = Dictionary(uniqueKeysWithValues: observed.candidates.map { ($0.path, $0.kind) })
+        #expect(candidates[FolderSelection.realPath(root.appendingPathComponent("keep.txt").path)] == .doc)
+        #expect(candidates[FolderSelection.realPath(root.appendingPathComponent("other.xyz").path)] == .file)
         #expect(updates.first == CrawlProgress(checked: 0, root: root.standardizedFileURL.path))
         #expect(updates.last == CrawlProgress(checked: 3, root: nil))
         #expect(updates.map(\.checked) == updates.map(\.checked).sorted())

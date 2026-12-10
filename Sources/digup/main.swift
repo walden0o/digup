@@ -52,7 +52,7 @@ let usage = """
       --index DIR          index folder (default: DigUp's Application Support folder; see `digup status`)
       --code               estimate, index or show the code index of these folders (code.sqlite in the index
                            folder): source files, their repos' docs and notebooks, minus what git ignores
-      --kind K,K           screenshot, image, pdf, doc, audio, video
+      --kind K,K           screenshot, image, pdf, doc, file, audio, video
       --include-code       also index loose source code and data files as documents (outside code projects)
       --no-loose-code      don't index loose source files outside code projects (Settings can turn this off)
       --include-datasets   don't skip folders that look like datasets
@@ -164,7 +164,7 @@ struct Arguments {
         guard let list = values["--kind"] else { return nil }
         return Set(try list.split(separator: ",").map {
             guard let kind = FileKind(rawValue: $0.trimmingCharacters(in: .whitespaces)) else {
-                throw CLIError("unknown kind \($0); use screenshot, image, pdf, doc, audio, video")
+                throw CLIError("unknown kind \($0); use screenshot, image, pdf, doc, file, audio, video")
             }
             return kind
         })

@@ -10,13 +10,14 @@ extension Rules {
     public static func classify(_ url: URL, type: UTType?, options: IndexOptions) -> Classification {
         let ext = url.pathExtension.lowercased()
         if options.excludedExtensions.contains(ext) { return .skip("excluded type") }
+        if isSecret(url.lastPathComponent) { return .skip("key or password file") }
         if protectedExtensions.contains(ext) { return .skip("copy-protected") }
         // .ts / .mts are usually TypeScript, which Spotlight calls MPEG-2 video. Only a real transport stream is video.
         if ext == "ts" || ext == "mts" || ext == "m2ts" {
             // The look inside would download a cloud placeholder; the crawl leaves placeholders alone anyway.
             if FileSystem.info(of: url.path)?.dataless == true { return .skip("in the cloud, not downloaded") }
             if isMPEGTransportStream(url) { return .index(.video) }
-            if ext == "m2ts" { return .ignore }
+            if ext == "m2ts" { return .index(.file) }
             return options.includeLooseCode || options.includeCode ? .index(.doc) : .skip("code or data file")
         }
         if docExtensions.contains(ext) { return .index(.doc) }
@@ -26,15 +27,18 @@ extension Rules {
             return options.includeLooseCode || options.includeCode ? .index(.doc) : .skip("code or data file")
         }
         if codeExtensions.contains(ext) { return options.includeCode ? .index(.doc) : .skip("code or data file") }
-        guard let type else { return .ignore }
-        if type.conforms(to: .sourceCode) || type.conforms(to: .script) {
-            return options.includeLooseCode || options.includeCode ? .index(.doc) : .skip("code or data file")
+        if let type {
+            if type.conforms(to: .sourceCode) || type.conforms(to: .script) {
+                return options.includeLooseCode || options.includeCode ? .index(.doc) : .skip("code or data file")
+            }
+            if type.conforms(to: .pdf) { return .index(.pdf) }
+            if type.conforms(to: .image) { return .index(isScreenshot(url) ? .screenshot : .image) }
+            if type.conforms(to: .movie) { return .index(.video) }
+            if type.conforms(to: .audio) { return .index(.audio) }
         }
-        if type.conforms(to: .pdf) { return .index(.pdf) }
-        if type.conforms(to: .image) { return .index(isScreenshot(url) ? .screenshot : .image) }
-        if type.conforms(to: .movie) { return .index(.video) }
-        if type.conforms(to: .audio) { return .index(.audio) }
-        return .ignore
+        // Installers, archives and other unknown binaries are still files someone may look for by name. The crawl
+        // records only their name and metadata; nothing here opens their bytes.
+        return .index(.file)
     }
 
     /// What the crawl asks, with the type among the file's resource values.
@@ -46,7 +50,8 @@ extension Rules {
     /// removed with what's in it), or a file of a type the crawl indexes that isn't inside a bundle (which the crawl
     /// skips whole). A database rewritten every few seconds asked for a full sync each time, which found nothing new
     /// and took minutes on a big folder: MongoDB's diagnostic.data on the Desktop kept the helper busy all day.
-    public static func changeMayMatter(_ path: String, isFolder: Bool, excludedExtensions: Set<String>) -> Bool {
+    public static func changeMayMatter(_ path: String, isFolder: Bool, excludedExtensions: Set<String>,
+                                       nameMayHaveChanged: Bool = true) -> Bool {
         let url = URL(fileURLWithPath: path)
         // Only folders with an extension can be bundles, so most changes ask the file system nothing.
         var folder = isFolder ? url : url.deletingLastPathComponent()
@@ -60,8 +65,10 @@ extension Rules {
         if isFolder { return true }
         var options = IndexOptions()
         options.excludedExtensions = excludedExtensions
-        if case .index = classify(url, type: UTType(filenameExtension: url.pathExtension), options: options) {
-            return true
+        if case .index(let kind) = classify(url, type: UTType(filenameExtension: url.pathExtension), options: options) {
+            // A filename-only row's bytes are never read. Rewriting them changes nothing searchable; creation,
+            // deletion and renaming do.
+            return kind != .file || nameMayHaveChanged
         }
         return false
     }
